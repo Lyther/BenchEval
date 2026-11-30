@@ -48,7 +48,7 @@ Unknown benchmark/runtime/agent/provider ids fail before subprocess. Datasets/im
 
 ## Layout
 
-- `config/benchmarks.yaml` — product catalog (**10** rows; **4** Tier-0 executables)
+- `config/benchmarks.yaml` — product catalog (**11** rows; **4** Tier-0 executables)
 - `config/studies/` — closed benchmark-exposure study intent; no executable callbacks
 - `config/runtimes/` · `config/agents/` · `config/providers/` · `config/slices/` · `config/models.yaml`
 - Wheel install is self-contained: public config ships as `bencheval/_bundled/config/`; `BENCHEVAL_HOME` is an optional override
