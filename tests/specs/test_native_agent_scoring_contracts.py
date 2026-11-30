@@ -4,10 +4,11 @@ identity and no score inferred from the agent process.
 
 Architecture §23.6 / roadmap CF2.2. Expected values come from the accepted
 design text, the shipped profile ``config/agents/terminus-2.yaml`` (admitted
-2026-09-09 for exactly the CF2.3 combination; its pre-admission ``draft`` state
-is rebuilt through the real loader where the draft gates are the subject), the
-CF1 model binding (``qwen3.5:397b`` on the direct Ollama Cloud endpoint), and
-the read-only probe of Harbor 0.17.1 on dev-box-cpu (2026-09-08): ``--agent``
+2026-09-09 for exactly the CF2.3 combination, ``draft`` again since 2026-11-30
+when the Ollama Cloud subscription ended; tests whose subject is admission
+build each state through the real loader), the CF1 model binding
+(``qwen3.5:397b`` on the direct Ollama Cloud endpoint), and the read-only
+probe of Harbor 0.17.1 on dev-box-cpu (2026-09-08): ``--agent``
 takes an upstream name, ``--agent-kwarg`` values are ``json.loads``-typed with a
 plain-string fallback, Terminus-2 runs host-side through LiteLLM with
 ``model_name``/``api_base`` kwargs and accepts ``temperature`` /
@@ -24,8 +25,9 @@ SUBSTITUTE_JUSTIFICATION
 - necessity: forged/missing/zero results, a profile edited after planning, and
   secret placement must be forced deterministically without a container or a
   charged model call
-- real-option: none for the negative cases; the shipped profile and the
-  shipped model registry are used directly for the positive planning cases
+- real-option: none for the negative cases; the shipped model registry is
+  used directly, and each admission state is the shipped profile with only
+  ``admission`` set
 - proof-limit: proves dispatch, argv/env shape, identity checks, evidence axes,
   and retention; the real official reward is CF2.3's proof
 - real-proof: CF2.3 ``run-20260908-150221-437459-86b913ba`` (official reward
@@ -87,39 +89,51 @@ _TUNED_KWARGS: dict[str, object] = {
 }
 
 
-def _catalog_with_kwargs(tmp_path: Path, kwargs: dict[str, object]) -> AgentCatalog:
-    d = tmp_path / "agents"
+def _profile_json(admission: str, kwargs: dict[str, object] | None = None) -> str:
+    """The shipped profile with ``admission`` set and, if given, its ``kwargs`` replaced."""
+    raw = load_agent_catalog().by_id(_AGENT).model_dump(mode="json")
+    raw["admission"] = admission
+    if kwargs is not None:
+        raw["agent"]["kwargs"] = kwargs
+    return json.dumps(raw)
+
+
+def _profile_catalog(
+    d: Path, admission: str, kwargs: dict[str, object] | None = None
+) -> AgentCatalog:
     d.mkdir(parents=True)
     (d / "momo.yaml").write_bytes((default_agents_dir() / "momo.yaml").read_bytes())
-    raw = load_agent_catalog().by_id(_AGENT).model_dump(mode="json")
-    raw["agent"]["kwargs"] = kwargs
-    (d / "terminus-2.yaml").write_text(json.dumps(raw), encoding="utf-8")
+    (d / "terminus-2.yaml").write_text(_profile_json(admission, kwargs), encoding="utf-8")
     return load_agent_catalog(d)
+
+
+def _catalog_with_kwargs(tmp_path: Path, kwargs: dict[str, object]) -> AgentCatalog:
+    """The admitted profile with other native kwargs."""
+    return _profile_catalog(tmp_path / "agents", "admitted", kwargs)
+
+
+def _admitted_catalog(tmp_path: Path) -> AgentCatalog:
+    """The profile as admitted 2026-09-09 for the CF2.3 combination (until 2026-11-30)."""
+    return _profile_catalog(tmp_path / "admitted-agents", "admitted")
 
 
 def _draft_catalog(tmp_path: Path) -> AgentCatalog:
-    """The shipped profile with its admission reverted to ``draft`` (pre-admission state)."""
-    d = tmp_path / "draft-agents"
-    d.mkdir(parents=True)
-    (d / "momo.yaml").write_bytes((default_agents_dir() / "momo.yaml").read_bytes())
-    raw = load_agent_catalog().by_id(_AGENT).model_dump(mode="json")
-    raw["admission"] = "draft"
-    (d / "terminus-2.yaml").write_text(json.dumps(raw), encoding="utf-8")
-    return load_agent_catalog(d)
+    """The profile in ``draft``: before admission, and shipped since 2026-11-30."""
+    return _profile_catalog(tmp_path / "draft-agents", "draft")
 
 
-def _bundle_with_draft_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A BENCHEVAL_HOME config bundle whose only delta is ``terminus-2`` back in draft."""
+def _bundle_with_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, admission: str) -> Path:
+    """A BENCHEVAL_HOME config bundle whose ``terminus-2`` has ``admission``."""
     root = repo_root()
-    bundle = tmp_path / "bundle"
+    bundle = tmp_path / f"bundle-{admission}"
     (bundle / "config").mkdir(parents=True)
     for name in _BUNDLE_FILES:
         (bundle / "config" / name).write_bytes((root / "config" / name).read_bytes())
     for sub in _BUNDLE_DIRS:
         shutil.copytree(root / "config" / sub, bundle / "config" / sub)
-    raw = load_agent_catalog().by_id(_AGENT).model_dump(mode="json")
-    raw["admission"] = "draft"
-    (bundle / "config" / "agents" / "terminus-2.yaml").write_text(json.dumps(raw), encoding="utf-8")
+    (bundle / "config" / "agents" / "terminus-2.yaml").write_text(
+        _profile_json(admission), encoding="utf-8"
+    )
     monkeypatch.setenv("BENCHEVAL_HOME", str(bundle))
     return bundle
 
@@ -220,7 +234,7 @@ def _kwarg_tokens(cmd: tuple[str, ...]) -> set[str]:
 
 def test_harbor_agent_profile_is_a_discriminated_native_binding(tmp_path: Path) -> None:
     shipped = load_agent_catalog().by_id(_AGENT)
-    assert shipped.admission == "admitted"
+    assert shipped.admission == "draft"
     assert shipped.agent.kind == "harbor"
     assert shipped.agent.harbor_agent == _AGENT
     assert shipped.agent.version_pin == "2.0.0"
@@ -295,6 +309,7 @@ def test_admission_preserves_the_cf23_binding_and_permits_an_ordinary_plan(
         runtime_id=None,
         agent_id=_AGENT,
         model_id=_QWEN_ID,
+        agent_catalog=_admitted_catalog(tmp_path),
     )
     assert ordinary.diagnostic is False
     assert ordinary.comparison_validity == "adapter_smoke"
@@ -305,8 +320,8 @@ def test_admission_preserves_the_cf23_binding_and_permits_an_ordinary_plan(
     assert ordinary.model_binding_snapshot.api_model == _QWEN_API
     assert ordinary.model_binding_snapshot.base_url == _ENDPOINT
     assert ordinary.provider_id == "ollama-cloud"
-    # The same profile in its pre-admission state plans only as diagnostic
-    # evidence, on the identical actor binding.
+    # The same profile in draft plans only as diagnostic evidence, on the
+    # identical actor binding.
     draft = plan_control_plane(
         benchmark_id="terminal-bench",
         slice_id="tier1-one",
@@ -437,7 +452,10 @@ def test_agent_plan_snapshots_actor_and_model_bindings(tmp_path: Path) -> None:
 def test_console_shares_the_admission_gates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The console reads the catalog planning reads, here from config bundles
+    # that differ only in the profile's admission.
     ops = OperatorOperations()
+    _bundle_with_profile(tmp_path, monkeypatch, "admitted")
     preview = ops.plan(
         PlanRequestDTO(
             benchmark_id="terminal-bench",
@@ -460,9 +478,8 @@ def test_console_shares_the_admission_gates(
                 diagnostic=True,
             )
         )
-    # The console reads the catalog planning reads: with the profile reverted
-    # to draft in a config bundle, the draft gate applies unchanged.
-    _bundle_with_draft_profile(tmp_path, monkeypatch)
+    # In draft, the draft gate applies unchanged.
+    _bundle_with_profile(tmp_path, monkeypatch, "draft")
     with pytest.raises(BenchEvalError, match="draft"):
         ops.plan(
             PlanRequestDTO(
@@ -568,6 +585,7 @@ def test_official_zero_reward_is_a_wrong_solution_not_an_infrastructure_failure(
         artifacts_dir=tmp_path / "art",
         harbor_process_runner=runner,
         run_id="cf2-zero",
+        agent_catalog=_admitted_catalog(tmp_path),
     )
     (row,) = read_evidence_jsonl(evidence)
     assert row.agent_id == _AGENT and row.runtime_id is None
@@ -584,6 +602,7 @@ def test_forged_or_missing_agent_result_cannot_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _launch_env(monkeypatch)
+    catalog = _admitted_catalog(tmp_path)
     cases = {
         "wrong-version": _trial_result(1.0, version="9.9.9"),
         "wrong-agent": _trial_result(1.0, name="oracle"),
@@ -598,6 +617,7 @@ def test_forged_or_missing_agent_result_cannot_pass(
             artifacts_dir=tmp_path / label / "art",
             harbor_process_runner=runner,
             run_id=f"cf2-{label}",
+            agent_catalog=catalog,
         )
         (row,) = read_evidence_jsonl(evidence)
         assert row.agent_id == _AGENT and row.runtime_id is None
@@ -618,6 +638,7 @@ def test_profile_changed_after_planning_is_refused_before_launch(
         runtime_id=None,
         agent_id=_AGENT,
         model_id=_QWEN_ID,
+        agent_catalog=_admitted_catalog(tmp_path),
     )
     runner = _Recorder(_trial_result(1.0))
     evidence = tmp_path / "evidence.jsonl"
@@ -662,6 +683,7 @@ def test_admitted_agent_run_is_ordinary_evidence_and_draft_stays_diagnostic(
         artifacts_dir=tmp_path / "ordinary",
         harbor_process_runner=runner,
         run_id="cf2-admitted",
+        agent_catalog=_admitted_catalog(tmp_path),
     )
     (row,) = read_evidence_jsonl(evidence)
     assert row.interpretation_label == "adapter_smoke" and row.primary_pass is True
@@ -676,8 +698,8 @@ def test_admitted_agent_run_is_ordinary_evidence_and_draft_stays_diagnostic(
     )
     assert "diagnostic-interpretation" not in " ".join(lane.reasons)
 
-    # The pre-admission state runs only as diagnostic evidence that can never
-    # qualify for live proof, through the identical launch.
+    # In draft it runs only as diagnostic evidence that can never qualify for
+    # live proof, through the identical launch.
     draft_runner = _Recorder(_trial_result(1.0))
     draft_evidence = tmp_path / "draft.jsonl"
     execute_control_plane_run(
@@ -753,6 +775,7 @@ def test_failed_agent_attempt_still_carries_the_confirmed_identity(
         artifacts_dir=tmp_path / "art",
         harbor_process_runner=timing_out,
         run_id="cf2-timeout",
+        agent_catalog=_admitted_catalog(tmp_path),
     )
     (row,) = read_evidence_jsonl(evidence)
     assert row.primary_pass is False and row.failure_class == "runtime_budget_exceeded"

@@ -1080,7 +1080,7 @@ Reuse existing source/selection/variant/registration validation through narrow p
 
 **ADR-EX-10 — proposed:** qualify information value before extending the protocol surface. The user authorized continuation after publication, so X6.1 can proceed without another acknowledgement. Paid execution needs the resolved design, independent method/implementation review, a frozen execution record and explicit execution scope; the campaign ceiling is not an automatic spend order. Tier-2 and unrelated host/backup cleanup remain independent.
 
-## 23. Config-first capability recovery (ACCEPTED design; CF1–CF2 implemented and live-proven 2026-09-08, `terminus-2` admitted 2026-09-09, CF3.1 implemented and rehearsed on a clean host 2026-09-09, CF3.2 review accepted 2026-09-09)
+## 23. Config-first capability recovery (ACCEPTED design; CF1–CF2 implemented and live-proven 2026-09-08, `terminus-2` admitted 2026-09-09 and draft again since 2026-11-30 when the Ollama Cloud subscription ended, CF3.1 implemented and rehearsed on a clean host 2026-09-09, CF3.2 review accepted 2026-09-09)
 
 ### 23.0 Evidence and source reconciliation
 

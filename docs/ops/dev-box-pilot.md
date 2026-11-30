@@ -100,7 +100,6 @@ Preflight the exact selection a lane will run; the JSON carries the resolved sel
 
 ```bash
 uv run bencheval doctor terminal-bench/tier1-one --runtime claude-code --model "${BENCHEVAL_PILOT_CLAUDE_MODEL}"
-uv run bencheval doctor terminal-bench/tier1-one --agent terminus-2 --model ollama-qwen3.5-397b-fc
 ```
 
 The matrix script keeps the legacy `--backend harbor --profile E2` form. Recipes (`uv sync --extra eval`, `uv sync --group bfcl`) run in a checkout at its `uv.lock`; a clean host is a fresh checkout plus a fresh venv and results root, never a borrowed developer environment.

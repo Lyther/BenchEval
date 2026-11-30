@@ -88,6 +88,9 @@ _FAMILIES: dict[str, dict[str, str | None]] = {
         "model": "gpt-5.2-2025-12-11-FC",
     },
 }
+# terminus-2 is draft since 2026-11-30 (the Ollama Cloud subscription ended):
+# its shipped selection plans only as explicit diagnostic evidence.
+_DIAGNOSTIC_FAMILIES = frozenset({"harbor"})
 _REQUIRED_CHECKS: dict[str, set[str]] = {
     "harbor": {
         "harbor_cli",
@@ -153,6 +156,7 @@ def _family_plan(harness: str) -> RunPlan:
         runtime_id=None,
         agent_id=spec["agent"],
         model_id=str(spec["model"]),
+        diagnostic=harness in _DIAGNOSTIC_FAMILIES,
     )
 
 
@@ -349,7 +353,15 @@ def test_cli_doctor_accepts_the_run_selection_and_shares_planner_refusals(
 ) -> None:
     _placeholder_credentials(monkeypatch)
     code, out, err = _cli(
-        ["doctor", "terminal-bench/tier1-one", "--agent", "terminus-2", "--model", _QWEN]
+        [
+            "doctor",
+            "terminal-bench/tier1-one",
+            "--agent",
+            "terminus-2",
+            "--model",
+            _QWEN,
+            "--diagnostic",
+        ]
     )
     assert code in (0, 1), err
     payload = json.loads(out)
@@ -368,7 +380,16 @@ def test_cli_doctor_accepts_the_run_selection_and_shares_planner_refusals(
         ["bfcl-v4/tool-order-canonical-plumbing-2", "--agent", "terminus-2", "--model", _QWEN],
         ["terminal-bench/tier1-one", "--agent", "momo", "--model", _QWEN],
         ["terminal-bench/no-such-slice", "--runtime", "claude-code", "--model", _QWEN],
-        ["terminal-bench/tier1-one", "--agent", "terminus-2", "--model", _QWEN, "--diagnostic"],
+        # A draft agent needs --diagnostic; an admitted selection refuses it.
+        ["terminal-bench/tier1-one", "--agent", "terminus-2", "--model", _QWEN],
+        [
+            "terminal-bench/tier1-one",
+            "--runtime",
+            "claude-code",
+            "--model",
+            "kimi-k2.7-code",
+            "--diagnostic",
+        ],
     )
     for argv in refusals:
         code, out, err = _cli(["doctor", *argv])
@@ -401,6 +422,7 @@ def test_console_preflight_uses_the_plan_request(monkeypatch: pytest.MonkeyPatch
             slice_id="tier1-one",
             agent_id="terminus-2",
             model_id=_QWEN,
+            diagnostic=True,
         )
     )
     assert view.backend == "harbor"
@@ -543,6 +565,7 @@ def _unrouted_plan(harness: str) -> RunPlan:
         agent_id=case["agent"],
         model_id=str(case["model"]),
         provider_id=case["provider"],
+        diagnostic=harness in _DIAGNOSTIC_FAMILIES,
     )
     assert plan.provider_id == (case["provider"] or DEFAULT_PROVIDER_ID)
     return plan
@@ -716,7 +739,7 @@ def test_installed_wheel_preflights_all_four_families_with_exact_misses(
     code, payload, _ = _wheel_doctor(
         built_wheel,
         workdir,
-        ["terminal-bench/tier1-one", "--agent", "terminus-2", "--model", _QWEN],
+        ["terminal-bench/tier1-one", "--agent", "terminus-2", "--model", _QWEN, "--diagnostic"],
         env=env,
     )
     assert code == 1 and payload["ok"] is False
@@ -800,7 +823,7 @@ def test_bencheval_home_bundle_preflights_the_same_selection(
     code, payload, _ = _wheel_doctor(
         built_wheel,
         workdir,
-        ["terminal-bench/tier1-one", "--agent", "terminus-2", "--model", _QWEN],
+        ["terminal-bench/tier1-one", "--agent", "terminus-2", "--model", _QWEN, "--diagnostic"],
         env=env,
     )
     assert code == 1 and payload["ok"] is False

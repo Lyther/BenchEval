@@ -4,7 +4,7 @@ Operator notes for product catalog rows. BenchEval ships control-plane glue and,
 
 | id | Mode | One-liner shape |
 | --- | --- | --- |
-| `terminal-bench` | Harbor 2.1 (Tier-1 `fix-git` on both admitted runtimes and the admitted `terminus-2` native agent) | `--runtime` XOR `--agent` |
+| `terminal-bench` | Harbor 2.1 (Tier-1 `fix-git` on both admitted runtimes; the `terminus-2` native agent is draft since 2026-11-30) | `--runtime` XOR `--agent` |
 | `gpqa-diamond` | Inspect Evals (Tier-1: `run-20260825-160511-036214-304c2cee`) | model-only; parse official Inspect scores |
 | `hle` | CAIS scripts (Tier-1 registered) | model-only; `BENCHEVAL_HLE_HOME`; parse judge metrics |
 | `swe-bench-verified` | **demoted** | `--diagnostic` dispatch materializes the pinned row and injects a real runner; catalog stays non-executable and cannot register `passed` |
