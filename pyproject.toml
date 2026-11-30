@@ -30,11 +30,13 @@ bencheval = "bencheval.cli:main"
 
 [project.optional-dependencies]
 eval = [
-    # >=0.3.292: tested resolution. 0.3.252 capped fsspec<=2025.9.0
-    # (GHSA-27vj-qcqg-25rc, fixed in 2026.6.0) and its aioboto3 pin blocked the
-    # litellm fix for GHSA-7hp6-4w63-5g45. Its runtime openai floor is undeclared;
-    # see the constraint below. Bounded: 0.x minors may break.
-    "inspect-ai>=0.3.292,<0.4.0",
+    # Exact. 0.3.252 capped fsspec<=2025.9.0 (GHSA-27vj-qcqg-25rc, fixed in
+    # 2026.6.0) and its aioboto3 pin blocked the litellm fix for GHSA-7hp6-4w63-5g45.
+    # 0.3.288 removed the web browser tools, and inspect-evals 0.8.0's task registry
+    # imports their WebBrowserStore, so no inspect_evals task loads on it. Moving
+    # past 0.3.287 means moving inspect-evals and re-binding the GPQA identity. Its
+    # runtime openai floor is undeclared; see the constraint below.
+    "inspect-ai==0.3.287",
     # Bounded: tested resolution is 0.8.x (uv.lock); 0.x minors may break.
     "inspect-evals>=0.8.0,<0.9.0",
     # The Terminal-Bench path imports Harbor and runs its CLI, and is proven
@@ -89,7 +91,7 @@ override-dependencies = [
 # A constraint, not a dependency: bencheval core never imports datasets; only
 # the eval extra reaches it via inspect-evals (and hle_adapter at run time).
 # openai>=3.4.0: inspect-ai refuses OpenAI-compatible routes below a runtime floor it
-# does not declare (validate_openai_client; 3.4.0 in 0.3.292). The doctor's
+# does not declare (validate_openai_client; 3.4.0 in 0.3.287). The doctor's
 # inspect_openai_client check reports a floor that a later 0.3.x raises.
 constraint-dependencies = ["datasets>=5.0.1", "openai>=3.4.0"]
 

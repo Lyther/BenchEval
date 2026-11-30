@@ -538,7 +538,7 @@ def _inspect_checks(
 def _inspect_openai_client_check() -> DoctorCheck:
     """Inspect's own floor on the installed ``openai`` client for OpenAI-compatible routes.
 
-    A locked ``inspect-ai`` can refuse the locked ``openai`` at runtime (0.3.292
+    A locked ``inspect-ai`` can refuse the locked ``openai`` at runtime (0.3.287
     needs openai>=3.4.0); the refusal must surface here, not after reservation.
     """
     name = "inspect_openai_client"
