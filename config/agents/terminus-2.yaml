@@ -24,4 +24,8 @@ agent:
     registration comes from a later non-diagnostic run (roadmap CF3.1).
     Admission covers the integration, not every model/task/provider
     combination. Agent exit status is never a score.
-admission: admitted
+    Returned to draft 2026-11-30: the Ollama Cloud subscription behind its
+    only admitted model route was cancelled 2026-10-18. The CF2.3/CF3.1
+    proofs remain history; it runs only as --diagnostic evidence until a new
+    route's official-score proof admits it.
+admission: draft

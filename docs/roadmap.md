@@ -25,8 +25,8 @@ benchmark  →  (runtime | agent)?  →  model via provider  →  evidence
 |------|-----------------------|
 | Benchmarks | `terminal-bench`, `gpqa-diamond`, `hle`, `bfcl-v4` |
 | Runtimes | `claude-code`, `codex-cli` |
-| Agents | `terminus-2` admitted for exactly the demonstrated combination (Terminus-2 2.0.0 with `parser_name=json`, Harbor 0.17.1, Terminal-Bench 2.1 `fix-git`, `ollama-qwen3.5-397b-fc` on direct Ollama Cloud; CF2.3 diagnostic proof, first ordinary `passed` run in CF3.1); `momo` is a discoverable, non-executable scaffold; import-path agents are refused at launch |
-| Providers | `bytellm` and `ollama-cloud` are admitted `openai_compatible` routes with live CLI proof (`bytellm`: the GPQA/HLE/BFCL and Claude/Codex lanes; `ollama-cloud`: the CF1.3 BFCL configured-registration diagnostics and the Terminus-2 lanes). A route is proven per registered combination, never per provider; unsupported protocols fail typed at planning. |
+| Agents | `terminus-2` is draft (diagnostic-only) since 2026-11-30, when the Ollama Cloud subscription ended; it was admitted 2026-09-09 for exactly the demonstrated combination (Terminus-2 2.0.0 with `parser_name=json`, Harbor 0.17.1, Terminal-Bench 2.1 `fix-git`, `ollama-qwen3.5-397b-fc` on direct Ollama Cloud; CF2.3 diagnostic proof, first ordinary `passed` run in CF3.1); `momo` is a discoverable, non-executable scaffold; import-path agents are refused at launch |
+| Providers | `bytellm` is the admitted `openai_compatible` route with live CLI proof (the GPQA/HLE/BFCL and Claude/Codex lanes). `ollama-cloud` had live proof for the CF1.3 BFCL configured-registration diagnostics and the Terminus-2 lanes and is draft since 2026-11-30 (subscription cancelled 2026-10-18). A route is proven per registered combination, never per provider; unsupported protocols fail typed at planning. |
 | CLI | `list`, `catalog …`, `run <benchmark>/<slice> [--runtime\|--agent] --model … [--provider] [--dry-run\|-y]` |
 
 Runtime XOR admitted agent. Omit both for model-only (GPQA, HLE, BFCL). Unknown ids and scaffold-only agents must fail before subprocess or output reservation.
