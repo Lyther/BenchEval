@@ -42,6 +42,7 @@ import os
 import shutil
 import subprocess
 from contextlib import redirect_stderr, redirect_stdout
+from importlib.metadata import entry_points
 from io import StringIO
 from pathlib import Path
 
@@ -288,6 +289,18 @@ def test_inspect_openai_client_floor_is_a_preflight_condition(
     if expected == "fail":
         assert "openai" in check.message and "prepare:" in check.message
         assert report.ok is False
+
+
+def test_locked_inspect_evals_registry_loads_under_the_locked_inspect() -> None:
+    """Inspect loads this entry point before any inspect_evals task; if it fails, no task is found.
+
+    inspect-evals 0.8.0's registry imports a tool that inspect-ai 0.3.288 removed, which
+    left every GPQA run without a task while each preflight check passed.
+    """
+    pytest.importorskip("inspect_ai")
+    pytest.importorskip("inspect_evals")
+    (registry,) = entry_points(group="inspect_ai", name="inspect_evals")
+    registry.load()
 
 
 def test_model_only_gpqa_preflight_does_not_require_docker(
