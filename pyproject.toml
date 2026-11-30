@@ -30,20 +30,19 @@ bencheval = "bencheval.cli:main"
 
 [project.optional-dependencies]
 eval = [
-    # >=0.3.252: first release allowing click>=8.3.3 (GHSA/PYSEC click fix; older
-    # inspect-ai caps click<8.2.2, which pins us to a vulnerable click).
-    # Bounded: tested resolution is 0.3.x (uv.lock); 0.x minors may break.
-    # <0.3.253: every later release requires openai>=3.1.0 at runtime
-    # (validate_openai_client), which the litellm range pulled by
-    # inspect-harbor<0.7.4 cannot satisfy; the GPQA Tier-1 proof and the
-    # CF3.1 clean-host rehearsal run on 0.3.252 with openai 2.x.
-    "inspect-ai>=0.3.252,<0.3.253",
+    # Exact. 0.3.252 capped fsspec<=2025.9.0 (GHSA-27vj-qcqg-25rc, fixed in
+    # 2026.6.0) and its aioboto3 pin blocked the litellm fix for GHSA-7hp6-4w63-5g45.
+    # 0.3.288 removed the web browser tools, and inspect-evals 0.8.0's task registry
+    # imports their WebBrowserStore, so no inspect_evals task loads on it. Moving
+    # past 0.3.287 means moving inspect-evals and re-binding the GPQA identity. Its
+    # runtime openai floor is undeclared; see the constraint below.
+    "inspect-ai==0.3.287",
     # Bounded: tested resolution is 0.8.x (uv.lock); 0.x minors may break.
     "inspect-evals>=0.8.0,<0.9.0",
-    # >=0.5.0: drops the litellm<1.82.7 pin so litellm can move past its GHSA fixes.
-    # 0.7.4+ requires Harbor 0.22; the admitted TB path is proven against
-    # Harbor 0.17. Keep that migration out of routine dependency refreshes.
-    "inspect-harbor>=0.5.0,<0.7.4",
+    # The Terminal-Bench path imports Harbor and runs its CLI, and is proven
+    # against Harbor 0.17.1. inspect-harbor only supplied it, and its 0.7.4+
+    # requires Harbor 0.22. Keep that migration out of routine refreshes.
+    "harbor==0.17.1",
     # Bounded: tested resolution is 0.2.x (uv.lock); 0.x minors may break.
     "inspect-swe>=0.2.47,<0.3.0",
 ]
@@ -78,21 +77,23 @@ swe = [
 ]
 
 [tool.uv]
-# bfcl-eval 2026.3.23 pins two vulnerable transitive versions even though its
-# FileLock usage and datamodel compatibility branch support the patched APIs.
+# bfcl-eval 2026.3.23 pins datamodel-code-generator==0.25.7 and filelock==3.20.0,
+# both flagged by uv audit; 0.84.0 and 4.3.2 carry the fixes, and bfcl's uses (a
+# FileLock context manager, dcg's >=0.26.2 branch in the minicpm handler) run on them.
 # Keep these overrides exact: they are part of the separately tested BFCL
 # environment and must not silently move without re-running that smoke proof.
 override-dependencies = [
-    "datamodel-code-generator==0.64.0",
-    "filelock==3.32.5",
+    "datamodel-code-generator==0.84.0",
+    "filelock==4.3.2",
 ]
 # Security floor on a transitive dep: inspect-evals 0.8.0 depends on datasets
 # unconstrained and resolved 4.8.4, flagged by PYSEC-2026-3716 (fixed in 5.0.1).
 # A constraint, not a dependency: bencheval core never imports datasets; only
 # the eval extra reaches it via inspect-evals (and hle_adapter at run time).
-# openai>=2.45.0: inspect-ai 0.3.252 refuses to call OpenAI-compatible routes
-# below that runtime floor (GPQA live failed on locked 2.31.0).
-constraint-dependencies = ["datasets>=5.0.1", "openai>=2.45.0"]
+# openai>=3.4.0: inspect-ai refuses OpenAI-compatible routes below a runtime floor it
+# does not declare (validate_openai_client; 3.4.0 in 0.3.287). The doctor's
+# inspect_openai_client check reports a floor that a later 0.3.x raises.
+constraint-dependencies = ["datasets>=5.0.1", "openai>=3.4.0"]
 
 [tool.ruff]
 line-length = 100
