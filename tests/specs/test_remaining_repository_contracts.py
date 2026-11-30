@@ -115,8 +115,8 @@ def test_bfcl_executable_has_a_pinned_installable_runtime_group() -> None:
     assert "bfcl-eval==2026.3.23" in bfcl_group
     assert any(requirement.startswith("soundfile>=") for requirement in bfcl_group)
     assert set(project["tool"]["uv"]["override-dependencies"]) >= {
-        "datamodel-code-generator==0.64.0",
-        "filelock==3.32.5",
+        "datamodel-code-generator==0.84.0",
+        "filelock==4.3.2",
     }
 
 
