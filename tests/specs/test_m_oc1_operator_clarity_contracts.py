@@ -607,18 +607,32 @@ def test_report_dto_and_ui_helpers_operator_clarity(
     assert "bytellm-secret-999" not in report_md
     assert aggregate_phase_timings(rows) == {"environment_setup": 4.0, "agent_execution": 330.0}
 
-    # Verify OperationalSummaryDTO aggregates all >200 rows while evidence stays bounded to 200.
-    many_rows = rows + [
-        _make_record(
-            run_id="run-op",
-            task_id=f"extra-{idx}",
-            instance_id=f"extra-{idx}",
-            primary_pass=True,
-            partial_score=1.0,
-            token_usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
-        )
-        for idx in range(202)
-    ]
+    # Verify OperationalSummaryDTO aggregates all >200 rows while evidence stays bounded to 200,
+    # and excludes ineligible passing rows (counts_toward_pass_at_k=False) from pass_count.
+    ineligible_pass = _make_record(
+        run_id="run-op",
+        task_id="inelig-pass",
+        instance_id="inelig-pass",
+        primary_pass=True,
+        partial_score=1.0,
+        counts_toward_pass_at_k=False,
+        token_usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+    )
+    many_rows = (
+        rows
+        + [ineligible_pass]
+        + [
+            _make_record(
+                run_id="run-op",
+                task_id=f"extra-{idx}",
+                instance_id=f"extra-{idx}",
+                primary_pass=True,
+                partial_score=1.0,
+                token_usage={"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            )
+            for idx in range(202)
+        ]
+    )
     ev_path = tmp_path / "op_evidence.jsonl"
     manifest_path = tmp_path / "runs.jsonl"
     _write_jsonl(ev_path, many_rows)
@@ -639,9 +653,9 @@ def test_report_dto_and_ui_helpers_operator_clarity(
     assert detail.operational_summary is not None
     assert detail.operational_summary.pass_count == 204
     assert detail.operational_summary.eligible_count == 204
-    assert detail.operational_summary.invalid_count == 1
+    assert detail.operational_summary.invalid_count == 2
     assert detail.operational_summary.dual_outcome_conflict_count == 1
-    assert detail.operational_summary.total_tokens == 1550 + 202 * 15
+    assert detail.operational_summary.total_tokens == 1550 + 203 * 15
     assert "bytellm-secret-999" not in (detail.evidence[0].runtime_exception_message or "")
 
     summary_line = _format_operational_summary(detail.operational_summary)

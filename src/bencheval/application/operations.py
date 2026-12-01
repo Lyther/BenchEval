@@ -48,7 +48,6 @@ from bencheval.domain import RunPlan
 from bencheval.evidence import (
     EvidenceRecord,
     aggregate_phase_timings,
-    count_ineligible_pass_at_k,
     eligible_for_pass_at_k,
     extract_record_diagnostics,
     read_evidence_jsonl,
@@ -135,15 +134,16 @@ def _build_operational_summary(
 ) -> OperationalSummaryDTO | None:
     if not records:
         return None
+    eligible = [row for row in records if eligible_for_pass_at_k(row)]
     conflict_count = sum(
         1 for row in records if extract_record_diagnostics(row).dual_outcome_conflict is not None
     )
     est = estimate_records_cost(records, pricing_sheet)
     pass_hat = {k: round(val, 6) for k, (val, _) in sorted(aggregate_pass_hat_k(records).items())}
     return OperationalSummaryDTO(
-        pass_count=sum(1 for row in records if row.primary_pass),
-        eligible_count=sum(1 for row in records if eligible_for_pass_at_k(row)),
-        invalid_count=count_ineligible_pass_at_k(records),
+        pass_count=sum(1 for row in eligible if row.primary_pass),
+        eligible_count=len(eligible),
+        invalid_count=len(records) - len(eligible),
         dual_outcome_conflict_count=conflict_count,
         total_latency_sec=round(sum(row.latency_sec for row in records), 3),
         phase_timings_sec=aggregate_phase_timings(records),
