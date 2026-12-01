@@ -557,6 +557,16 @@ def _fmt_timings(timings: dict[str, float]) -> str:
     return ", ".join(f"{k}={v:.1f}s" for k, v in timings.items())
 
 
+def _md_cell(text: str) -> str:
+    return (
+        text.replace("\r", " ")
+        .replace("\n", " ")
+        .replace("|", "\\|")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
+
+
 def _fmt_instance_side(
     passed: bool,
     pass_rate: float,
@@ -671,11 +681,13 @@ def render_product_comparison_markdown(report: ProductComparisonReport) -> str:
             row.current_verifier_reward,
             row.current_dual_outcome_conflict,
         )
-        b_issue = row.baseline_runtime_exception_type or row.baseline_failure_class or "ok"
-        c_issue = row.current_runtime_exception_type or row.current_failure_class or "ok"
+        b_issue = _md_cell(
+            row.baseline_runtime_exception_type or row.baseline_failure_class or "ok"
+        )
+        c_issue = _md_cell(row.current_runtime_exception_type or row.current_failure_class or "ok")
         d_lat = row.current_latency_sec - row.baseline_latency_sec
         lines.append(
-            f"| {row.instance_id} | {b_txt} | {c_txt} | {b_issue} -> {c_issue} | "
+            f"| {_md_cell(row.instance_id)} | {b_txt} | {c_txt} | {b_issue} -> {c_issue} | "
             f"{_fmt_timings(row.baseline_phase_timings_sec)} | "
             f"{_fmt_timings(row.current_phase_timings_sec)} | {d_lat:+.2f}s |",
         )

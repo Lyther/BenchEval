@@ -49,7 +49,7 @@ There are **11 catalog rows / 5 executable benchmarks / 38 model metadata entrie
 
 ### Current product priority (2026-11-30 decisions & `M-OC1`)
 
-**Milestone `M-OC1` — operator decision clarity first (implemented on `feat/m-oc1-operator-clarity`).** Answers what solved a task, what failed during execution (preserving redacted runtime errors, `dual_outcome_conflict`, and official `verifier_reward` rather than flattening them away), how long each phase (`environment_setup`, `agent_setup`, `agent_execution`, `verifier`) took, and what a qualified run cost from captured token usage and dated reference pricing (`config/pricing/2026-12-01.yaml`), paired with unbiased `pass^k`, explicit `--mode product` (`product_comparison`) with strict default `--mode auto` preserved, and U0.5 `Runs & Evidence` / `Compare` console views. Broad `U3`/`U4`, Harbor `0.22+` / `swe-bench-pro` V2 (requiring an explicit choice of the 642-task V2 version and split first), Gemini/Grok, and `cybergym` stay behind `M-OC1`.
+**Milestone `M-OC1` — operator decision clarity first (merged on `main` in PR #22 `39df5f5`; live-accepted 2026-12-01 against retained `dev-box-cpu` evidence).** Answers what solved a task, what failed during execution (preserving redacted runtime errors, `dual_outcome_conflict`, and official `verifier_reward` rather than flattening them away, including read-time fallback for pre-M-OC1 Harbor native fields), how long each phase (`environment_setup`, `agent_setup`, `agent_execution`, `verifier`) took, and what a qualified run cost from captured token usage (`provider_reported` / `reference_rate_estimate` / `partial_reference_estimate` / `unavailable`) and dated reference pricing (`config/pricing/2026-12-01.yaml`), paired with unbiased `pass^k`, explicit `--mode product` (`product_comparison`) with strict default `--mode auto` preserved, and U0.5 `Runs & Evidence` / `Compare` console views. Broad `U3`/`U4`, Harbor `0.22+` / `swe-bench-pro` V2 (requiring an explicit choice of the 642-task V2 version and split first), Gemini/Grok, and `cybergym` stay behind `M-OC1`.
 
 Settled 2026-11-30 program decisions:
 
@@ -706,11 +706,11 @@ The following phases cover the complete existing product surface. They do not ad
 
 **Exit gate:** scoped `verify-readiness` passes for the local console claim. This does not advance benchmark tiers or prove every external harness.
 
-- [ ] `U3.1` Hostile local-web and artifact suite
-  - Files: `tests/ui/security/`, shared redaction/path tests.
-  - Scope: Host/Origin/rebinding/iframe/cross-site mutation, capability replay, malformed event payloads, path traversal, symlink/hardlink/FIFO, hostile Markdown/HTML, oversized logs/artifacts, secret names/values, crafted disabled actions.
+- [x] `U3.1` Hostile local-web and artifact suite (hardened & verified 2026-12-01 in `tests/ui/security/test_hostile_local_web_and_artifacts.py`)
+  - Files: `tests/ui/security/`, `src/bencheval/ui/security.py`, `src/bencheval/ui/app.py`, `src/bencheval/ui/pages.py`, `src/bencheval/application/operations.py`, `src/bencheval/redaction.py`, `src/bencheval/report.py`, `src/bencheval/product_compare.py`.
+  - Scope: Host/Origin/rebinding/iframe/cross-site mutation, proxy and duplicate singleton/cookie headers, non-ASCII header rejection, separate single-use `?cap=` launch capability exchange, WebSocket Origin enforcement, path traversal, symlink/hardlink/FIFO (`O_NOFOLLOW | O_NONBLOCK`, `st_nlink == 1`), bounded file reads, hostile Markdown/HTML escaping, inline JSON/Bearer/PEM redaction, crafted disabled launch action guards.
   - Dependencies: U2 complete.
-  - Acceptance evidence: real server/browser attacks fail before side effects; no secret in HTML, logs, downloads, screenshots, or browser storage.
+  - Acceptance evidence: real spawned `bencheval ui` HTTP/WS server attacks and ASGI security matrix fail closed before side effects; file boundary, escaping, and inline secret redaction checks pass cleanly.
 
 - [ ] `U3.2` Performance and bounded-data proof
   - Files: bounded readers/cursor implementations and `tests/ui/performance/`.

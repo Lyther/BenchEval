@@ -135,16 +135,11 @@ def _coerce_version_str(value: object) -> str:
     raise BenchEvalError("pricing: version must be a string (YYYY-MM-DD)")
 
 
-def load_pricing(path: Path | str) -> PricingSheet:
-    p = Path(path)
-    try:
-        text = p.read_text(encoding="utf-8")
-    except OSError as e:
-        raise BenchEvalError(f"pricing: cannot read {p}: {e}") from e
+def _parse_pricing_text(text: str, *, source: str = "pricing.yaml") -> PricingSheet:
     try:
         data = yaml.safe_load(text)
     except yaml.YAMLError as e:
-        raise BenchEvalError(f"pricing: invalid YAML: {e}") from e
+        raise BenchEvalError(f"pricing ({source}): invalid YAML: {e}") from e
     if not isinstance(data, dict):
         raise BenchEvalError("pricing: pricing YAML must be a mapping at top level")
     extra = set(data.keys()) - {"version", "providers"}
@@ -162,6 +157,15 @@ def load_pricing(path: Path | str) -> PricingSheet:
         return PricingSheet(version=version, providers=flat)
     except ValidationError as e:
         raise BenchEvalError(f"pricing: invalid pricing sheet: {e}") from e
+
+
+def load_pricing(path: Path | str) -> PricingSheet:
+    p = Path(path)
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError as e:
+        raise BenchEvalError(f"pricing: cannot read {p}: {e}") from e
+    return _parse_pricing_text(text, source=str(p))
 
 
 def default_pricing_path(repo_root: Path | str | None = None) -> Path | None:
@@ -229,11 +233,19 @@ def _record_cost_decimal(
     record: EvidenceRecord,
     sheet: PricingSheet | None,
 ) -> tuple[Decimal | None, CostBasis, tuple[int, int, int, int, int]]:
-    accounting = extract_token_accounting(record.token_usage)
+    from bencheval.evidence import extract_record_token_usage
+
+    effective_usage, native_cost = extract_record_token_usage(record)
+    accounting = extract_token_accounting(effective_usage)
     prompt, _, output_billed, _, _ = accounting
     reported_unavailable = record.adapter_metadata.get("reported_cost_usd") == "unavailable"
-    if record.cost_usd > 0.0 and not reported_unavailable:
-        return Decimal(str(record.cost_usd)), "provider_reported", accounting
+    effective_cost = (
+        record.cost_usd
+        if record.cost_usd > 0.0
+        else (native_cost if native_cost is not None and native_cost > 0.0 else 0.0)
+    )
+    if effective_cost > 0.0 and not reported_unavailable:
+        return Decimal(str(effective_cost)), "provider_reported", accounting
     if sheet is not None and (prompt > 0 or output_billed > 0):
         candidates: list[str] = [record.model_id]
         api_model = record.adapter_metadata.get("api_model")

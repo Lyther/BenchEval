@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +27,7 @@ from bencheval.domain import (
     VerifierIntegrityLabel,
 )
 from bencheval.exceptions import BenchEvalError, EvidenceValidationError
+from bencheval.redaction import env_secret_values, redact_string
 from bencheval.run_isolation import append_reserved_evidence
 
 
@@ -225,6 +226,7 @@ _PHASE_NAMES: tuple[str, ...] = (
     "agent_execution",
     "verifier",
 )
+_EXCEPTION_MSG_MAX_CHARS = 240
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,11 +241,116 @@ class EvidenceDiagnostics:
     phase_timings_sec: dict[str, float]
 
 
-def _finite_nonneg_float(value: object) -> float | None:
+def finite_nonneg_float(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     f = float(value)
     return f if math.isfinite(f) and f >= 0.0 else None
+
+
+def _nonneg_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _parse_iso_datetime(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def extract_harbor_phase_timings(mapping: Mapping[str, object]) -> dict[str, float]:
+    """Compute non-negative Harbor phase durations from ``started_at``/``finished_at``."""
+    timings: dict[str, float] = {}
+    for phase in _PHASE_NAMES:
+        block = mapping.get(phase)
+        if not isinstance(block, dict):
+            continue
+        start = _parse_iso_datetime(block.get("started_at"))
+        finish = _parse_iso_datetime(block.get("finished_at"))
+        if start is None or finish is None:
+            continue
+        if (start.tzinfo is None) != (finish.tzinfo is None):
+            continue
+        sec = (finish - start).total_seconds()
+        if math.isfinite(sec) and sec >= 0.0:
+            timings[phase] = round(sec, 3)
+    return timings
+
+
+def _has_token_or_cost_metrics(ctx: object) -> bool:
+    if not isinstance(ctx, dict):
+        return False
+    return any(
+        _nonneg_int(ctx.get(k)) is not None
+        for k in ("n_input_tokens", "n_cache_tokens", "n_output_tokens")
+    ) or (finite_nonneg_float(ctx.get("cost_usd")) is not None)
+
+
+def extract_harbor_token_usage(
+    mapping: Mapping[str, object],
+) -> tuple[dict[str, int] | None, float | None]:
+    """Extract normalized token counts and optional ``cost_usd`` from a Harbor payload."""
+    contexts: list[dict[str, object]] = []
+    top_ctx = mapping.get("agent_result")
+    if isinstance(top_ctx, dict) and _has_token_or_cost_metrics(top_ctx):
+        contexts.append(top_ctx)
+    elif isinstance(mapping.get("step_results"), list):
+        for step in mapping["step_results"]:
+            if isinstance(step, dict) and isinstance(step.get("agent_result"), dict):
+                contexts.append(step["agent_result"])
+    if not contexts:
+        return None, None
+
+    n_input: int | None = None
+    n_cache: int | None = None
+    n_output: int | None = None
+    cost: float | None = None
+    for ctx in contexts:
+        val_in = _nonneg_int(ctx.get("n_input_tokens"))
+        val_cache = _nonneg_int(ctx.get("n_cache_tokens"))
+        val_out = _nonneg_int(ctx.get("n_output_tokens"))
+        val_cost = finite_nonneg_float(ctx.get("cost_usd"))
+        if val_in is not None:
+            n_input = (n_input or 0) + val_in
+        if val_cache is not None:
+            n_cache = (n_cache or 0) + val_cache
+        if val_out is not None:
+            n_output = (n_output or 0) + val_out
+        if val_cost is not None:
+            cost = (cost or 0.0) + val_cost
+
+    usage: dict[str, int] = {}
+    if n_input is not None:
+        usage["prompt_tokens"] = n_input
+    if n_output is not None:
+        usage["completion_tokens"] = n_output
+    if n_cache is not None:
+        usage["cache_tokens"] = n_cache
+    if n_input is not None and n_output is not None:
+        # Harbor AgentContext documents n_input_tokens as total input including cache.
+        usage["total_tokens"] = n_input + n_output
+    return (usage or None), cost
+
+
+def extract_record_token_usage(
+    record: EvidenceRecord,
+) -> tuple[dict[str, int] | None, float | None]:
+    """Return ``record.token_usage`` or fall back to raw Harbor ``native_score`` metrics."""
+    if record.token_usage:
+        return dict(record.token_usage), None
+    if record.native_score:
+        return extract_harbor_token_usage(record.native_score)
+    return None, None
 
 
 def extract_record_diagnostics(record: EvidenceRecord) -> EvidenceDiagnostics:
@@ -251,7 +358,9 @@ def extract_record_diagnostics(record: EvidenceRecord) -> EvidenceDiagnostics:
     native = record.native_score or {}
     meta = record.adapter_metadata
 
-    reward = _finite_nonneg_float(native.get("verifier_reward"))
+    reward = finite_nonneg_float(native.get("verifier_reward"))
+    if reward is not None and reward > 1.0:
+        reward = None
     if reward is None and "verifier_reward" in meta:
         try:
             parsed = float(meta["verifier_reward"])
@@ -259,6 +368,12 @@ def extract_record_diagnostics(record: EvidenceRecord) -> EvidenceDiagnostics:
             parsed = float("nan")
         if math.isfinite(parsed) and 0.0 <= parsed <= 1.0:
             reward = parsed
+    if reward is None and isinstance(native.get("verifier_result"), dict):
+        rewards = native["verifier_result"].get("rewards")
+        if isinstance(rewards, dict):
+            parsed_reward = finite_nonneg_float(rewards.get("reward"))
+            if parsed_reward is not None and parsed_reward <= 1.0:
+                reward = parsed_reward
 
     exc_type: str | None = None
     exc_msg: str | None = None
@@ -278,6 +393,22 @@ def extract_record_diagnostics(record: EvidenceRecord) -> EvidenceDiagnostics:
         exc_type = meta["runtime_exception_type"]
     if exc_at is None and meta.get("runtime_exception_at"):
         exc_at = meta["runtime_exception_at"]
+    raw_info = native.get("exception_info")
+    if isinstance(raw_info, dict):
+        if exc_type is None:
+            et = raw_info.get("exception_type")
+            if isinstance(et, str) and et.strip():
+                exc_type = et.strip()
+        if exc_msg is None:
+            em = raw_info.get("exception_message")
+            if isinstance(em, str) and em.strip():
+                exc_msg = " ".join(em.split())[:_EXCEPTION_MSG_MAX_CHARS]
+        if exc_at is None:
+            ea = raw_info.get("occurred_at")
+            if isinstance(ea, str) and ea.strip():
+                exc_at = ea.strip()
+    if exc_msg:
+        exc_msg = redact_string(exc_msg, extra_secrets=env_secret_values())
 
     conflict_raw = native.get("dual_outcome_conflict")
     conflict = (
@@ -285,12 +416,14 @@ def extract_record_diagnostics(record: EvidenceRecord) -> EvidenceDiagnostics:
         if isinstance(conflict_raw, str) and conflict_raw
         else (meta.get("dual_outcome_conflict") or None)
     )
+    if conflict is None and not record.primary_pass and reward == 1.0:
+        conflict = "runtime_error_with_verifier_pass"
 
     timings: dict[str, float] = {}
     raw_timings = native.get("phase_timings_sec")
     if isinstance(raw_timings, dict):
         for phase in _PHASE_NAMES:
-            val = _finite_nonneg_float(raw_timings.get(phase))
+            val = finite_nonneg_float(raw_timings.get(phase))
             if val is not None:
                 timings[phase] = val
     for phase in _PHASE_NAMES:
@@ -304,6 +437,10 @@ def extract_record_diagnostics(record: EvidenceRecord) -> EvidenceDiagnostics:
                 continue
             if math.isfinite(val) and val >= 0.0:
                 timings[phase] = round(val, 3)
+    raw_harbor_timings = extract_harbor_phase_timings(native)
+    for phase in _PHASE_NAMES:
+        if phase not in timings and phase in raw_harbor_timings:
+            timings[phase] = raw_harbor_timings[phase]
 
     return EvidenceDiagnostics(
         verifier_reward=reward,
@@ -311,7 +448,7 @@ def extract_record_diagnostics(record: EvidenceRecord) -> EvidenceDiagnostics:
         runtime_exception_message=exc_msg,
         runtime_exception_at=exc_at,
         dual_outcome_conflict=conflict,
-        phase_timings_sec=timings,
+        phase_timings_sec={phase: timings[phase] for phase in _PHASE_NAMES if phase in timings},
     )
 
 

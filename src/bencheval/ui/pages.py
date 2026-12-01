@@ -23,7 +23,7 @@ from bencheval.doctor import OPERATOR_DOCTOR_BACKENDS
 from bencheval.exceptions import BenchEvalError
 from bencheval.live_run_manifest import default_runs_manifest_path
 from bencheval.proof_bundle import default_proofs_dir
-from bencheval.redaction import env_secret_values, redact_string
+from bencheval.redaction import env_secret_values, redact_inline_secrets, redact_string
 from bencheval.ui.session import RUN_SESSION, RunSessionView
 
 OPS = OperatorOperations()
@@ -100,9 +100,28 @@ def _json_panel(title: str) -> tuple[ui.card, ui.code]:
     return card, code
 
 
-def _set_json(code: ui.code, value: object) -> None:
+def _redact_json_tree(value: object, *, extra_secrets: tuple[str, ...]) -> object:
+    if isinstance(value, str):
+        return redact_inline_secrets(value, extra_secrets=extra_secrets)
+    if isinstance(value, dict):
+        return {str(k): _redact_json_tree(v, extra_secrets=extra_secrets) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_json_tree(item, extra_secrets=extra_secrets) for item in value]
+    return value
+
+
+def _format_redacted_json(value: object, *, max_chars: int = 512_000) -> str:
     payload = value.model_dump(mode="json") if hasattr(value, "model_dump") else value
-    code.set_content(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+    redacted_payload = _redact_json_tree(payload, extra_secrets=env_secret_values())
+    rendered = json.dumps(redacted_payload, indent=2, ensure_ascii=False, default=str)
+    if len(rendered) <= max_chars:
+        return rendered
+    suffix = f"\n... [truncated after {max_chars} chars]"
+    return rendered[: max(0, max_chars - len(suffix))] + suffix
+
+
+def _set_json(code: ui.code, value: object) -> None:
+    code.set_content(_format_redacted_json(value))
 
 
 def _session_payload(view: RunSessionView) -> dict[str, object]:
@@ -219,6 +238,21 @@ def catalog_page() -> None:
     search.on_value_change(lambda _: filter_catalog())
 
 
+def _assert_confirmed_launch(
+    preview: PlanPreviewDTO | None,
+    preflight_fingerprint: str | None,
+    current_request: PlanRequestDTO,
+) -> PlanPreviewDTO:
+    """Enforce plan -> matching passing preflight -> unchanged request before starting a run."""
+    if preview is None:
+        raise BenchEvalError("build and review a valid plan first")
+    if preflight_fingerprint != preview.fingerprint:
+        raise BenchEvalError("run a passing preflight for this exact plan first")
+    if current_request != preview.request:
+        raise BenchEvalError("plan inputs changed after preflight; rebuild and re-run preflight")
+    return preview
+
+
 def run_builder_page() -> None:
     _shell("Run Builder", "Axes → plan → preflight → explicit launch")
     snapshot = OPS.catalog()
@@ -294,16 +328,17 @@ def run_builder_page() -> None:
             _notify_error(exc)
 
     def launch_now() -> None:
-        value = preview.get("value")
-        if value is None:
-            _notify_error(BenchEvalError("build and review a valid plan first"))
-            return
         confirmation.close()
         try:
-            session = RUN_SESSION.start(request(), fingerprint=value.fingerprint)
+            value = _assert_confirmed_launch(
+                preview.get("value"),
+                preflight.get("fingerprint"),
+                request(),
+            )
+            session = RUN_SESSION.start(value.request, fingerprint=value.fingerprint)
             ui.notify(session.message, type="positive")
             ui.navigate.to("/runs")
-        except BenchEvalError as exc:
+        except (BenchEvalError, ValueError) as exc:
             _notify_error(exc)
 
     def start_action() -> None:
@@ -389,6 +424,7 @@ def _format_operational_summary(op: OperationalSummaryDTO | None) -> str:
 
 
 def _evidence_table_rows(detail: RunDetailDTO) -> list[dict[str, str]]:
+    secrets = env_secret_values()
     rows: list[dict[str, str]] = []
     for idx, row in enumerate(detail.evidence):
         if row.runtime_exception_type:
@@ -422,13 +458,13 @@ def _evidence_table_rows(detail: RunDetailDTO) -> list[dict[str, str]]:
             cost_text = row.estimated_cost_basis or "unavailable"
         rows.append(
             {
-                "row_key": f"{idx}:{row.task_id}",
-                "task_id": row.task_id,
+                "row_key": f"{idx}:{redact_inline_secrets(row.task_id, extra_secrets=secrets)}",
+                "task_id": redact_inline_secrets(row.task_id, extra_secrets=secrets),
                 "primary_pass": "yes" if row.primary_pass else "no",
                 "verifier_reward": (
                     f"{row.verifier_reward:.2f}" if row.verifier_reward is not None else "-"
                 ),
-                "runtime_exception": exc_text,
+                "runtime_exception": redact_inline_secrets(exc_text, extra_secrets=secrets),
                 "conflict": row.dual_outcome_conflict or "-",
                 "phase_timings": phases_text,
                 "latency": f"{row.latency_sec:.1f}" if row.latency_sec is not None else "-",

@@ -50,7 +50,8 @@ from bencheval.evidence import (
     aggregate_phase_timings,
     eligible_for_pass_at_k,
     extract_record_diagnostics,
-    read_evidence_jsonl,
+    extract_record_token_usage,
+    parse_evidence_jsonl,
 )
 from bencheval.evidence_compare import (
     compare_evidence_runs,
@@ -79,10 +80,10 @@ from bencheval.model_registry import load_model_registry
 from bencheval.paths import repo_root
 from bencheval.pricing import (
     PricingSheet,
+    _parse_pricing_text,
     estimate_record_cost,
     estimate_records_cost,
     load_default_pricing,
-    load_pricing,
 )
 from bencheval.product_compare import (
     compare_product_evidence,
@@ -119,6 +120,15 @@ CompareFormat = Literal["markdown", "json"]
 CompareMode = Literal["auto", "product"]
 ExposureFormat = Literal["markdown", "json"]
 ExposureAnalysis = Literal["raw_only", "declared"]
+
+# 64 MiB: real 500-row CyberMetric evidence JSONL is ~1.5 MiB; bounds UI memory.
+_MAX_CONSOLE_EVIDENCE_BYTES = 64 * 1024 * 1024
+# 1 MiB: dated pricing YAML sheets are a few KiB; blocks YAML bombs.
+_MAX_CONSOLE_PRICING_BYTES = 1 * 1024 * 1024
+# 32 MiB: live run manifests are small append-only metadata logs.
+_MAX_CONSOLE_MANIFEST_BYTES = 32 * 1024 * 1024
+# 4 KiB: catalog pagination cursor carries only a SHA-256 hex digest and integer offset.
+_MAX_CATALOG_CURSOR_CHARS = 4096
 
 
 def proof_inventory_counts(proofs: tuple[ProofViewDTO, ...]) -> tuple[int, int]:
@@ -174,10 +184,71 @@ def _plan_fingerprint(plan: RunPlan, request: PlanRequestDTO) -> str:
 
 def _digest_file(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
+    try:
+        descriptor = open_untrusted_regular_leaf(str(path))
+        with os.fdopen(descriptor, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as exc:
+        raise BenchEvalError(f"cannot read artifact {path}: {exc}") from exc
     return f"sha256:{digest.hexdigest()}"
+
+
+def _read_bounded_regular_text(path: Path, *, role: str, max_bytes: int) -> str:
+    symlink = _symlink_component(path)
+    if symlink is not None:
+        raise BenchEvalError(f"{role} contains a symlink component: {symlink}")
+    try:
+        descriptor = open_untrusted_regular_leaf(str(path))
+    except OSError as exc:
+        raise BenchEvalError(f"cannot read {role} {path}: {exc}") from exc
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if os.fstat(handle.fileno()).st_size > max_bytes:
+                raise BenchEvalError(f"{role} exceeds maximum size ({max_bytes} bytes): {path}")
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = handle.read(min(1024 * 1024, (max_bytes - total) + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise BenchEvalError(
+                        f"{role} exceeds maximum size ({max_bytes} bytes): {path}",
+                    )
+                chunks.append(chunk)
+    except OSError as exc:
+        raise BenchEvalError(f"cannot read {role} {path}: {exc}") from exc
+    try:
+        return b"".join(chunks).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise BenchEvalError(f"cannot decode {role} {path} as UTF-8: {exc}") from exc
+
+
+def _read_console_evidence(path: Path, *, role: str = "evidence") -> list[EvidenceRecord]:
+    text = _read_bounded_regular_text(path, role=role, max_bytes=_MAX_CONSOLE_EVIDENCE_BYTES)
+    return parse_evidence_jsonl(text, source=path.name)
+
+
+def _assert_safe_input_file(path: Path, *, role: str, max_bytes: int) -> None:
+    symlink = _symlink_component(path)
+    if symlink is not None:
+        raise BenchEvalError(f"{role} contains a symlink component: {symlink}")
+    try:
+        descriptor = open_untrusted_regular_leaf(str(path))
+    except OSError as exc:
+        raise BenchEvalError(
+            f"{role} path is not an accessible regular file {path}: {exc}",
+        ) from exc
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if os.fstat(handle.fileno()).st_size > max_bytes:
+                raise BenchEvalError(f"{role} exceeds maximum size ({max_bytes} bytes): {path}")
+    except OSError as exc:
+        raise BenchEvalError(
+            f"{role} path is not an accessible regular file {path}: {exc}",
+        ) from exc
 
 
 def _artifact(path: Path, *, role: str, visibility: str | None = None) -> ArtifactResultDTO:
@@ -212,9 +283,13 @@ def _artifact(path: Path, *, role: str, visibility: str | None = None) -> Artifa
 
 
 def _write_exclusive(path: Path, text: str) -> None:
+    symlink = _symlink_component(path)
+    if symlink is not None:
+        raise BenchEvalError(f"output path contains a symlink component: {symlink}")
     path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        descriptor = os.open(path, flags, 0o600)
     except OSError as exc:
         raise BenchEvalError(f"cannot create exclusive output {path}: {exc}") from exc
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
@@ -426,6 +501,8 @@ class OperatorOperations:
         ).hexdigest()
         offset = 0
         if cursor is not None:
+            if len(cursor) > _MAX_CATALOG_CURSOR_CHARS:
+                raise BenchEvalError("catalog cursor is invalid")
             try:
                 decoded = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
             except (ValueError, UnicodeError, json.JSONDecodeError) as exc:
@@ -625,8 +702,12 @@ class OperatorOperations:
 
     def runs(self, manifest_path: Path | None = None) -> tuple[RunSummaryDTO, ...]:
         path = manifest_path or default_runs_manifest_path()
-        if not path.exists():
+        symlink = _symlink_component(path)
+        if symlink is not None:
+            raise BenchEvalError(f"run manifest contains a symlink component: {symlink}")
+        if not os.path.lexists(path):
             return ()
+        _assert_safe_input_file(path, role="run manifest", max_bytes=_MAX_CONSOLE_MANIFEST_BYTES)
         rows = sorted(
             read_live_run_projections(path), key=lambda row: row.last_generated_at, reverse=True
         )
@@ -649,7 +730,7 @@ class OperatorOperations:
         )
 
     def qualify(self, evidence_path: Path) -> QualificationViewDTO:
-        records = read_evidence_jsonl(evidence_path)
+        records = _read_console_evidence(evidence_path, role="evidence")
         if not records:
             raise BenchEvalError("evidence is empty")
         first = records[0]
@@ -699,15 +780,22 @@ class OperatorOperations:
             for row in read_live_runs(path)
             if row.run_id == run_id
         )
-        records = read_evidence_jsonl(Path(summary.evidence_path)) if summary.evidence_path else []
+        records = (
+            _read_console_evidence(Path(summary.evidence_path), role="evidence")
+            if summary.evidence_path
+            else []
+        )
         pricing_sheet = (
-            load_default_pricing() if any(bool(row.token_usage) for row in records) else None
+            load_default_pricing()
+            if any(bool(extract_record_token_usage(row)[0]) for row in records)
+            else None
         )
         secrets = env_secret_values()
         evidence_rows: list[EvidenceSummaryDTO] = []
         for row in records[:200]:
             diag = extract_record_diagnostics(row)
             row_cost = estimate_record_cost(row, pricing_sheet)
+            effective_usage, _ = extract_record_token_usage(row)
             exc_msg = (
                 redact_string(diag.runtime_exception_message, extra_secrets=secrets)
                 if diag.runtime_exception_message
@@ -735,7 +823,7 @@ class OperatorOperations:
                     runtime_exception_at=diag.runtime_exception_at,
                     dual_outcome_conflict=diag.dual_outcome_conflict,
                     phase_timings_sec=dict(diag.phase_timings_sec),
-                    token_usage=dict(row.token_usage) if row.token_usage is not None else None,
+                    token_usage=effective_usage,
                     estimated_cost_usd=row_cost.estimated_usd,
                     estimated_cost_basis=row_cost.basis,
                     pricing_version=row_cost.pricing_version,
@@ -802,9 +890,23 @@ class OperatorOperations:
             ("report", report_path),
             ("bundle", bundle_path),
         ):
-            if path is not None and not path.resolve().is_file():
-                raise BenchEvalError(f"{role} path is not a regular file: {path.resolve()}")
-        records = read_evidence_jsonl(evidence_path) if evidence_path is not None else []
+            if path is not None:
+                _assert_safe_input_file(path, role=role, max_bytes=_MAX_CONSOLE_EVIDENCE_BYTES)
+        target_manifest = manifest_path or default_runs_manifest_path()
+        m_symlink = _symlink_component(target_manifest)
+        if m_symlink is not None:
+            raise BenchEvalError(f"run manifest contains a symlink component: {m_symlink}")
+        if os.path.lexists(target_manifest):
+            _assert_safe_input_file(
+                target_manifest,
+                role="run manifest",
+                max_bytes=_MAX_CONSOLE_MANIFEST_BYTES,
+            )
+        records = (
+            _read_console_evidence(evidence_path, role="evidence")
+            if evidence_path is not None
+            else []
+        )
         if terminal and not records:
             raise BenchEvalError("terminal status requires non-empty EvidenceRecord JSONL")
         if status == "passed":
@@ -877,11 +979,13 @@ class OperatorOperations:
             raise BenchEvalError(f"report output contains a symlink component: {symlink}")
         pricing_sheet: PricingSheet | None = None
         if pricing_path is not None:
-            p_symlink = _symlink_component(pricing_path)
-            if p_symlink is not None:
-                raise BenchEvalError(f"pricing path contains a symlink component: {p_symlink}")
-            pricing_sheet = load_pricing(pricing_path)
-        records = read_evidence_jsonl(evidence_path)
+            pricing_text = _read_bounded_regular_text(
+                pricing_path,
+                role="pricing path",
+                max_bytes=_MAX_CONSOLE_PRICING_BYTES,
+            )
+            pricing_sheet = _parse_pricing_text(pricing_text, source=str(pricing_path))
+        records = _read_console_evidence(evidence_path, role="evidence")
         _write_exclusive(
             output_path,
             generate_evidence_report_with_runtime_panel(records, pricing_sheet=pricing_sheet),
@@ -903,12 +1007,14 @@ class OperatorOperations:
             raise BenchEvalError(f"comparison output contains a symlink component: {symlink}")
         pricing_sheet: PricingSheet | None = None
         if pricing_path is not None:
-            p_symlink = _symlink_component(pricing_path)
-            if p_symlink is not None:
-                raise BenchEvalError(f"pricing path contains a symlink component: {p_symlink}")
-            pricing_sheet = load_pricing(pricing_path)
-        baseline = read_evidence_jsonl(baseline_path)
-        current = read_evidence_jsonl(current_path)
+            pricing_text = _read_bounded_regular_text(
+                pricing_path,
+                role="pricing path",
+                max_bytes=_MAX_CONSOLE_PRICING_BYTES,
+            )
+            pricing_sheet = _parse_pricing_text(pricing_text, source=str(pricing_path))
+        baseline = _read_console_evidence(baseline_path, role="baseline evidence")
+        current = _read_console_evidence(current_path, role="current evidence")
         if mode == "product":
             result = compare_product_evidence(
                 baseline,
@@ -1016,12 +1122,12 @@ class OperatorOperations:
                 "study report needs exactly one input pair: canonical/candidate evidence "
                 "or canonical/candidate proof",
             )
-        for path in (output, lock_output):
+        for path in (output, lock_output, canonical_proof, candidate_proof, selection):
             if path is None:
                 continue
             symlink = _symlink_component(path)
             if symlink is not None:
-                raise BenchEvalError(f"study output contains a symlink component: {symlink}")
+                raise BenchEvalError(f"study path contains a symlink component: {symlink}")
         loaded = load_exposure_study(resolve_study_reference(study))
         chosen = _load_exposure_selection(selection)
         if canonical_proof is not None and candidate_proof is not None:
@@ -1051,8 +1157,16 @@ class OperatorOperations:
             raise BenchEvalError("a study lock is written only for proof-backed inputs")
         # The pair check above leaves exactly the evidence pair; read it directly
         # so the types narrow without an assertion in a shipped path.
-        canonical_rows = read_evidence_jsonl(canonical_evidence) if canonical_evidence else []
-        candidate_rows = read_evidence_jsonl(candidate_evidence) if candidate_evidence else []
+        canonical_rows = (
+            _read_console_evidence(canonical_evidence, role="canonical evidence")
+            if canonical_evidence
+            else []
+        )
+        candidate_rows = (
+            _read_console_evidence(candidate_evidence, role="candidate evidence")
+            if candidate_evidence
+            else []
+        )
         report = build_exposure_report(
             loaded,
             canonical=canonical_rows,
@@ -1083,10 +1197,12 @@ class OperatorOperations:
         from bencheval.exposure_report import resolve_study_reference, verify_exposure_study_lock
         from bencheval.exposure_study import load_exposure_study
 
-        if output is not None:
-            symlink = _symlink_component(output)
+        for path in (output, lock, canonical_proof, candidate_proof, selection):
+            if path is None:
+                continue
+            symlink = _symlink_component(path)
             if symlink is not None:
-                raise BenchEvalError(f"study output contains a symlink component: {symlink}")
+                raise BenchEvalError(f"study path contains a symlink component: {symlink}")
         loaded = load_exposure_study(resolve_study_reference(study)) if study is not None else None
         payload = verify_exposure_study_lock(
             loaded,
@@ -1125,6 +1241,11 @@ class OperatorOperations:
         )
 
     def warehouse(self, evidence_path: Path, output_dir: Path, *, fmt: str) -> ArtifactResultDTO:
+        _assert_safe_input_file(
+            evidence_path,
+            role="evidence",
+            max_bytes=_MAX_CONSOLE_EVIDENCE_BYTES,
+        )
         symlink = _symlink_component(output_dir)
         if symlink is not None:
             raise BenchEvalError(f"warehouse output contains a symlink component: {symlink}")
@@ -1150,6 +1271,15 @@ class OperatorOperations:
         raw_dir: Path | None,
         redaction: RedactionMode,
     ) -> ArtifactResultDTO:
+        _assert_safe_input_file(
+            evidence_path,
+            role="evidence",
+            max_bytes=_MAX_CONSOLE_EVIDENCE_BYTES,
+        )
+        if raw_dir is not None:
+            r_symlink = _symlink_component(raw_dir)
+            if r_symlink is not None:
+                raise BenchEvalError(f"raw directory contains a symlink component: {r_symlink}")
         symlink = _symlink_component(output_dir)
         if symlink is not None:
             raise BenchEvalError(f"bundle output contains a symlink component: {symlink}")
@@ -1171,9 +1301,26 @@ class OperatorOperations:
         output_dir: Path,
         capture_dir: Path | None = None,
     ) -> ProofViewDTO:
-        symlink = _symlink_component(output_dir)
-        if symlink is not None:
-            raise BenchEvalError(f"proof output contains a symlink component: {symlink}")
+        _assert_safe_input_file(
+            evidence_path,
+            role="evidence",
+            max_bytes=_MAX_CONSOLE_EVIDENCE_BYTES,
+        )
+        _assert_safe_input_file(
+            manifest_path,
+            role="run manifest",
+            max_bytes=_MAX_CONSOLE_MANIFEST_BYTES,
+        )
+        for role, path in (
+            ("artifacts directory", artifacts_dir),
+            ("capture directory", capture_dir),
+            ("proof output", output_dir),
+        ):
+            if path is None:
+                continue
+            symlink = _symlink_component(path)
+            if symlink is not None:
+                raise BenchEvalError(f"{role} contains a symlink component: {symlink}")
         proof = export_private_proof(
             run_id=run_id,
             evidence_path=evidence_path,
@@ -1193,6 +1340,9 @@ class OperatorOperations:
         )
 
     def proof_verify(self, path: Path, expected: str | None = None) -> ProofViewDTO:
+        symlink = _symlink_component(path)
+        if symlink is not None:
+            raise BenchEvalError(f"proof path contains a symlink component: {symlink}")
         summary = inspect_private_proof(path, expected_proof_id=expected)
         return ProofViewDTO(
             proof_id=summary.proof_id,
@@ -1205,6 +1355,12 @@ class OperatorOperations:
         )
 
     def proof_import(self, path: Path, store: Path | None = None) -> ProofViewDTO:
+        for role, target in (("proof source", path), ("proof store", store)):
+            if target is None:
+                continue
+            symlink = _symlink_component(target)
+            if symlink is not None:
+                raise BenchEvalError(f"{role} contains a symlink component: {symlink}")
         installed = import_private_proof(path, store_root=store or default_proofs_dir())
         return self.proof_verify(installed)
 
