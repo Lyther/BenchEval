@@ -28,7 +28,7 @@ make check-production-v1        # → ./scripts/check-production-v1.sh
 3. `uv run --no-sync ruff check src tests scripts/` and `ruff format --check` — lint + format clean.
 4. `shellcheck scripts/*.sh` and `bash -n scripts/*.sh` — shell hygiene.
 5. `uv lock --check` — lockfile in sync with `pyproject.toml`.
-6. **Executable-adapter count = 4.** `bencheval benchmark list --execution-support executable_adapter --format json` must report exactly: `terminal-bench`, `gpqa-diamond`, `hle`, `bfcl-v4`. The catalog has **11** YAML rows; `bfcl-v4-live`, `bfcl-v4-tool-order-v1`, `swe-bench-verified`, and `cybermetric-500` remain diagnostic-only, and `swe-bench-pro`, `cybergym`, and `exploitgym` remain pending. Executability is config-declared in [`config/benchmarks.yaml`](../../config/benchmarks.yaml) (`executable: true` + `adapter_id`). `harness_kind` is derived from adapter code, not YAML, so config cannot introduce a behavior-changing harness. Adding a benchmark on an **existing** adapter family can be config-only; a **new** harness family needs a Python adapter, executor wiring, and official score ingestion — not just a YAML flip.
+6. **Executable-adapter count = 5.** `bencheval benchmark list --execution-support executable_adapter --format json` must report exactly: `terminal-bench`, `gpqa-diamond`, `hle`, `bfcl-v4`, `cybermetric-500`. The catalog has **11** YAML rows: `5` executable (`cybermetric-500` admitted narrowly for cybersecurity-knowledge MCQ regression/model comparison with `default_slice: smoke-5` and `cybermetric-evaluator-v1`), `3` diagnostic-only (`bfcl-v4-live`, `bfcl-v4-tool-order-v1`, `swe-bench-verified`), and `3` pending (`swe-bench-pro`, `cybergym`, `exploitgym`). Executability is config-declared in [`config/benchmarks.yaml`](../../config/benchmarks.yaml) (`executable: true` + `adapter_id`). `harness_kind` is derived from adapter code, not YAML, so config cannot introduce a behavior-changing harness. Adding a benchmark on an **existing** adapter family can be config-only; a **new** harness family needs a Python adapter, executor wiring, and official score ingestion — not just a YAML flip.
 7. **Negative-evidence gate:** `bencheval run no-such-benchmark/smoke-5 ...` must **fail** before subprocess dispatch with a benchmark-not-found error. Research candidates live in docs, not as undeclared YAML executables.
 
 **Passing Tier 0 means:** the configured local software gates passed. It does **not** prove every behavior is correct or that any benchmark result is real. Non-executable benchmarks stay `metadata_only` / `manifest_only`; reports produced without live deps must carry the `adapter_smoke` interpretation label, never `benchmark_native_claim` (architecture §13.1, §15 risk "Harbor unavailable / Docker absent").
@@ -73,7 +73,7 @@ A benchmark graduates to **Production v1** only when **all** of the following ho
 
 ### A. Catalog state
 
-- [ ] `execution_support` = `executable_adapter` in `config/benchmarks.yaml` (Tier 0 gate currently asserts exactly 4).
+- [ ] `execution_support` = `executable_adapter` in `config/benchmarks.yaml` (Tier 0 gate currently asserts exactly 5).
 - [ ] `adapter_status` flipped to `manifest_available` (not `cataloged` / `adapter_pending` / `unverified`).
 - [ ] Cybersecurity benchmarks use the same control-plane contract as other benchmarks. Authorization and environment policy belong to the operator host and the official harness; BenchEval does **not** add a separate policy or confirmation layer.
 
@@ -105,16 +105,13 @@ A benchmark graduates to **Production v1** only when **all** of the following ho
 - [ ] No statistical-significance claim from smoke/lite slices alone (VETO, architecture §14).
 - [ ] No mixing of Calibration / Stretch / selftest tasks into weighted public-benchmark totals.
 
-### Note on "Tier-2 not claimed" (2026-09-15)
+### Route-scoped Tier-2 operational approval (2026-11-30)
 
-All four benchmark ledgers mark every §A–§E item `proven` or `not-applicable` and still record **Tier-2 not claimed**. That is a *pending decision*, not a proven unmet prerequisite, and the ledgers do not state a criterion because the contract does not currently impose one that these rows fail.
+As of 2026-11-30, **route-scoped operational Tier-2** is approved for the four native-harness executable benchmarks (`terminal-bench`, `gpqa-diamond`, `hle`, `bfcl-v4`), bounded strictly to each ledger's qualified adapter and proven routes:
 
-What the contract actually says:
+- **`terminal-bench`:** Harbor adapter on `bytellm` with `claude-code` and `codex-cli` (`fix-git` smoke only; `terminus-2` stays `draft` / diagnostic-only).
+- **`gpqa-diamond`:** Inspect adapter on `bytellm` (`smoke` slice: 2 unique samples × 4 epochs = 8/8).
+- **`hle`:** CAIS HLE adapter + judge flow on `bytellm` (`smoke` slice: 2 samples + pinned judge).
+- **`bfcl-v4`:** BFCL v4 adapter on `bytellm` under the `config/bfcl-v4-supported-models.yaml` allowlist (`smoke-5` plus 200-case canonical non-smoke evidence on the ledger-backed route).
 
-- §E forbids a **statistical-significance claim** from smoke or lite slices. It does not require a non-smoke population for adapter admission.
-- §D lets comparison validity be `not-applicable` when no superiority claim is made (roadmap R4).
-- Architecture §13 keeps **adapter admission** (§13.1) and **report validity** (§13.3) on separate axes; satisfying one has never implied the other.
-
-So a row can hold every §A–§E item and still not be promoted, because promotion is a decision about **which public claim the row should license**, and that decision has not been made. Population sufficiency belongs to the *specific result or claim*, not to the adapter: a smoke-backed row may not carry a public comparison, while the same adapter is perfectly admitted for the diagnostic and regression work BenchEval actually does with it.
-
-**Proposed policy change, not adopted.** If Tier-2 should additionally require a retained non-smoke run on the admitted identity in the qualified lane, that is a change to this contract and needs an owner decision. It is recorded here as a proposal so the ledgers stop reading as though such a rule already existed; no ledger applies it today.
+Population bounds always travel with every reported result (§E): smoke slices never license full-benchmark rankings or superiority claims. `cybermetric-500` enters as an admitted Tier-0/Tier-1 executable (`verifier_integrity_label: bencheval`, local `cybermetric-evaluator-v1`, `contamination_risk: high`) and does not claim Tier-2 until its own ledger closes.

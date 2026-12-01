@@ -1,0 +1,22 @@
+schema_version: "0.1"
+slice:
+  id: "smoke-5"
+  benchmark_id: "cybermetric-500"
+  purpose: "adapter_smoke"
+  selection_policy: "fixed_instance_ids"
+  instances:
+    - cybermetric-9983e3c7a0fb163f
+    - cybermetric-ee946847d3b5bd62
+    - cybermetric-586f2e95319f9356
+    - cybermetric-03df18717b6d84d2
+    - cybermetric-3700e789945f910e
+  valid_for: ["adapter_smoke"]
+  invalid_for: ["benchmark_native_claim", "model_comparison"]
+budget:
+  max_instances: 5
+  max_wall_clock_sec_per_instance: 120
+  max_total_cost_usd: 1
+labels:
+  contamination_warning: true
+  public_benchmark: true
+  full_suite_required_for_public_claim: true

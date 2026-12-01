@@ -1,6 +1,6 @@
 # Terminal-Bench Tier-2 ledger
 
-This ledger does **not** promote Terminal-Bench to Tier-2. It maps readiness §A–§E against imported `private_proof_v1` objects. Status values are `proven`, `partial`, `missing`, or `not-applicable`.
+This ledger records **approved route-scoped operational Tier-2 (2026-11-30)** for Terminal-Bench on the ledger-backed `bytellm` route and admitted runtimes (`claude-code`, `codex-cli`). It maps readiness §A–§E against imported `private_proof_v1` objects; population limits remain attached to every result and no superiority or full-benchmark claim is licensed from `fix-git` smoke runs alone. Status values are `proven`, `partial`, `missing`, or `not-applicable`.
 
 Imported complete proofs (independently verified after `bencheval proof import`):
 
@@ -16,7 +16,7 @@ The first two are Harbor `tier1-one` / `fix-git` on `kimi-k2.7-code` via ByteLLM
 
 | Item | Status | Evidence | Proof boundary | Remaining action | Portability |
 | --- | --- | --- | --- | --- | --- |
-| A. `execution_support=executable_adapter` | proven | `config/benchmarks.yaml` Terminal-Bench row; Tier-0 gate count=4 | Software catalog only | None | local-only |
+| A. `execution_support=executable_adapter` | proven | `config/benchmarks.yaml` Terminal-Bench row; Tier-0 gate count=5 | Software catalog only | None | local-only |
 | A. `adapter_status=manifest_available` | proven | Same catalog row | Software catalog only | None | local-only |
 | A. Cyber policy layer | not-applicable | Terminal-Bench is not a dual-use benchmark | — | None | not-applicable |
 | B. Native harness ≥1 instance | proven | Both imported proofs; official Harbor `result.json` / `verifier_result.rewards["reward"]` | One `fix-git` instance per runtime, not `smoke-5` | None for Tier-1 | imported `private_proof_v1` |
@@ -35,6 +35,6 @@ The first two are Harbor `tier1-one` / `fix-git` on `kimi-k2.7-code` via ByteLLM
 | E. No smoke statistical claim | proven | One-instance `fix-git` is not treated as significance | — | None | local-only |
 | E. No calibration mix-in | not-applicable | Official Harbor `fix-git` only | — | None | not-applicable |
 
-**Tier-2 decision:** pending, not refused. This ledger makes no superiority claim. Every §A–§E item is `proven` or `not-applicable` at the boundary recorded above, and no contract criterion is unmet. What is missing is a decision about **which public claim this row should license** and the population that claim would require — not an engineering artifact, a repair, or a prerequisite this ledger can discharge on its own.
+**Tier-2 decision:** **Approved — route-scoped operational Tier-2 (2026-11-30).** Covers the Harbor Terminal-Bench adapter on `bytellm` with admitted CLI runtimes `claude-code` (`2.1.235`, refreshed 2026-11-30 `run-20261130-072340-564385-8f9648b3`, official `reward == 1.0`) and `codex-cli` (`0.148.0`, refreshed 2026-11-30 `run-20261130-081413-964707-5fecfe16`, official `reward == 1.0`). Population remains explicitly attached (`fix-git` smoke only); every §A–§E item is `proven` or `not-applicable` at that boundary, and this approval licenses operational regression and adapter use on these proven routes, never cross-runtime superiority or unmeasured task extrapolation. `terminus-2` remains `draft` (diagnostic-only) until separately proven on `bytellm`.
 
 Scope of the retained evidence: Harbor `tier1-one` / `fix-git`, one instance per row. The `claude-code` and `codex-cli` runtime rows above are live-proven for that instance; the separate **native-agent admission** covers exactly Terminus-2 2.0.0 × `ollama-qwen3.5-397b-fc` on `fix-git` and no other native-agent combination. The remaining four smoke instances are not live-proven.

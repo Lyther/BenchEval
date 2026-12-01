@@ -64,7 +64,7 @@ def test_catalog_and_plan_use_real_registries() -> None:
     operations = OperatorOperations()
     catalog = operations.catalog()
     assert catalog.benchmark_count == 11
-    assert catalog.executable_count == 4
+    assert catalog.executable_count == 5
     assert any(item.id == "momo" and item.status == "scaffold" for item in catalog.items)
 
     request = PlanRequestDTO(

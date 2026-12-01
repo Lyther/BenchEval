@@ -1,6 +1,6 @@
 # BFCL v4 Tier-2 ledger
 
-This ledger does **not** promote BFCL to Tier-2. It maps readiness §A–§E against retained source-host evidence plus one imported `private_proof_v1`. Status values are `proven`, `partial`, `missing`, or `not-applicable`.
+This ledger records **approved route-scoped operational Tier-2 (2026-11-30)** for BFCL v4 on the ledger-backed `bytellm` route (with population scope explicitly attached). It maps readiness §A–§E against retained source-host evidence plus imported `private_proof_v1` objects. Status values are `proven`, `partial`, `missing`, or `not-applicable`.
 
 Diagnostic lifecycle demonstration: `run-20260824-040631-228703-4756f857` (not registerable). Registered `passed` run: `run-20260824-045622-854659-a46ae44d` (5/5 smoke categories, official `BFCL_v4_<category>_score.json`). Both predate the new-format run plan.
 
@@ -10,7 +10,7 @@ Refreshed complete proof (independently verified after `bencheval proof import`)
 
 | Item | Status | Evidence | Proof boundary | Remaining action | Portability |
 | --- | --- | --- | --- | --- | --- |
-| A. `execution_support=executable_adapter` | proven | `config/benchmarks.yaml` BFCL row; Tier-0 gate count=4 | Software catalog only | None | local-only |
+| A. `execution_support=executable_adapter` | proven | `config/benchmarks.yaml` BFCL row; Tier-0 gate count=5 | Software catalog only | None | local-only |
 | A. `adapter_status=manifest_available` | proven | Same catalog row | Software catalog only | None | local-only |
 | A. Cyber policy layer | not-applicable | BFCL is not a dual-use benchmark | — | None | not-applicable |
 | B. Native harness ≥1 instance | proven | Official generate → evaluate on all five smoke categories in the imported proof | Smoke only | None for Tier-1 | imported `private_proof_v1` |
@@ -52,4 +52,4 @@ Only the CF4.1 arms are diagnostic. CF4.1's timeout correction is about **that**
 
 Supplying the wrong root yields `missing-artifacts`. That says nothing about the run and does not require the original host.
 
-**Tier-2 decision:** pending, not refused. Every §A–§E item is `proven` or `not-applicable`, and no contract criterion is unmet — including population, now that the non-smoke canonical evidence above is recorded accurately. What is missing is a decision about **which public claim this row should license**; that decision is the owner's, and this ledger does not pre-empt it in either direction. Cleanup replay stays `not-applicable`; do not invent a scratch directory to check a box.
+**Tier-2 decision:** **Approved — route-scoped operational Tier-2 (2026-11-30).** Covers the BFCL v4 adapter on `bytellm` with `config/bfcl-v4-supported-models.yaml` allowlist/registration provenance (backed by the registered smoke proof `run-20260824-045622-854659-a46ae44d`, refresh `run-20260826-083403-019994-e449daac`, and the non-smoke 200-case canonical study evidence recorded above). Every §A–§E item is `proven` or `not-applicable`; published comparisons must keep the exact slice, category set, and model-binding configuration attached. Cleanup replay stays `not-applicable`; do not invent a scratch directory to check a box.

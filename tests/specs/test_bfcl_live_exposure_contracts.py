@@ -89,7 +89,7 @@ def test_live_catalog_identity_uses_exact_verified_wheel_bytes() -> None:
     assert live.default_slice == "plumbing-6"
     assert isinstance(live.identity, BfclPackageDataIdentity)
     assert live.identity.files == _LIVE_FILES
-    assert len([row for row in catalog.benchmarks if row.executable]) == 4
+    assert len([row for row in catalog.benchmarks if row.executable]) == 5
 
 
 def test_live_identity_is_distinct_from_admitted_bfcl() -> None:
