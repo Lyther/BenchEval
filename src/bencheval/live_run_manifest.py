@@ -23,7 +23,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from bencheval.exceptions import LiveRunManifestError
-from bencheval.paths import repo_root as _repo_root
+from bencheval.paths import results_root as _results_root
 
 LIVE_RUN_SCHEMA_VERSION = "live_run_v1"
 
@@ -36,7 +36,7 @@ LiveRunStatus = Literal[
     "archived",
 ]
 
-_DEFAULT_MANIFEST_REL = Path("results") / "manifests" / "runs.jsonl"
+_DEFAULT_MANIFEST_REL = Path("manifests") / "runs.jsonl"
 
 _SECRET_SUBSTRINGS = (
     "api_key",
@@ -119,8 +119,8 @@ class LiveRunRecord(BaseModel):
 
 
 def default_runs_manifest_path() -> Path:
-    """Default registry location: ``<repo>/results/manifests/runs.jsonl``."""
-    return _repo_root() / _DEFAULT_MANIFEST_REL
+    """Default registry location: ``<results_root>/manifests/runs.jsonl``."""
+    return _results_root() / _DEFAULT_MANIFEST_REL
 
 
 def _aware_event_time(value: datetime) -> datetime:

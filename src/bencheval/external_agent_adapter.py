@@ -30,6 +30,7 @@ from bencheval.ids import new_run_id
 from bencheval.lifecycle import cleanup_transient_artifacts
 from bencheval.path_safety import ensure_resolved_under_root, validate_control_plane_instance_id
 from bencheval.paths import repo_root as _repo_root
+from bencheval.paths import results_root as _results_root
 from bencheval.provider_registry import resolve_openai_compatible_launch
 from bencheval.run_isolation import (
     dir_identity_error,
@@ -450,7 +451,7 @@ def execute_external_agent_run(
 
     root = _repo_root()
     rid = run_id or new_run_id()
-    run_artifacts = artifacts_dir or (root / "results" / "raw" / rid)
+    run_artifacts = artifacts_dir or (_results_root() / "raw" / rid)
     claim_exclusive_run_outputs(evidence_path=output_path, artifacts_path=run_artifacts)
     try:
         sink = JsonlEvidenceSink()

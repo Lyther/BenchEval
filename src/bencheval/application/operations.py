@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import socket
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -77,7 +78,7 @@ from bencheval.model_compare import (
     render_model_comparison_markdown,
 )
 from bencheval.model_registry import load_model_registry
-from bencheval.paths import repo_root
+from bencheval.paths import repo_root, results_root
 from bencheval.pricing import (
     PricingSheet,
     _parse_pricing_text,
@@ -95,6 +96,7 @@ from bencheval.proof_bundle import (
     export_private_proof,
     import_private_proof,
     inspect_private_proof,
+    is_bound_aggregate_population,
     scan_private_proofs,
 )
 from bencheval.provider_registry import load_provider_catalog
@@ -129,6 +131,22 @@ _MAX_CONSOLE_PRICING_BYTES = 1 * 1024 * 1024
 _MAX_CONSOLE_MANIFEST_BYTES = 32 * 1024 * 1024
 # 4 KiB: catalog pagination cursor carries only a SHA-256 hex digest and integer offset.
 _MAX_CATALOG_CURSOR_CHARS = 4096
+
+
+def _parse_tier2_decision(ledger_text: str) -> str:
+    marker = "**Tier-2 decision:**"
+    for line in ledger_text.splitlines():
+        if marker not in line:
+            continue
+        decision = line.split(marker, maxsplit=1)[1].replace("*", "").strip().lower()
+        if decision.startswith("not claimed"):
+            return "not-claimed"
+        if decision.startswith("approved") and "route-scoped" in decision:
+            return "route-scoped-approved"
+        if decision.startswith(("approved", "claimed")):
+            return "claimed"
+        return "unknown"
+    return "unknown"
 
 
 def proof_inventory_counts(proofs: tuple[ProofViewDTO, ...]) -> tuple[int, int]:
@@ -654,18 +672,16 @@ class OperatorOperations:
                 "benchmark is not executable; explicit diagnostic mode is required"
             )
         rid = run_id or new_run_id()
-        root = Path.cwd()
+        res_root = results_root()
         selected_output = _normalized_output_selection(request.output_path)
         selected_artifacts = _normalized_output_selection(request.artifacts_dir)
         output = (
             Path(selected_output)
             if selected_output is not None
-            else root / "results" / "evidence" / f"{rid}.jsonl"
+            else res_root / "evidence" / f"{rid}.jsonl"
         )
         artifacts = (
-            Path(selected_artifacts)
-            if selected_artifacts is not None
-            else root / "results" / "raw" / rid
+            Path(selected_artifacts) if selected_artifacts is not None else res_root / "raw" / rid
         )
         for role, path in (("evidence output", output), ("artifacts output", artifacts)):
             symlink = _symlink_component(path)
@@ -740,18 +756,42 @@ class OperatorOperations:
                 eligible_count=0,
                 reasons=("evidence lacks benchmark/slice identity",),
             )
-        plan = plan_control_plane(
-            benchmark_id=first.benchmark_id,
-            slice_id=first.slice_id,
-            runtime_id=first.runtime_id,
-            agent_id=first.agent_id,
-            provider_id=first.provider_id,
-            model_id=first.model_id,
-            diagnostic=first.interpretation_label == "diagnostic",
-        )
+        try:
+            plan = plan_control_plane(
+                benchmark_id=first.benchmark_id,
+                slice_id=first.slice_id,
+                runtime_id=first.runtime_id,
+                agent_id=first.agent_id,
+                provider_id=first.provider_id,
+                model_id=first.model_id,
+                diagnostic=first.interpretation_label == "diagnostic",
+            )
+        except BenchEvalError as exc:
+            return QualificationViewDTO(
+                ok=False,
+                eligible_count=0,
+                reasons=(f"current launch admission unavailable: {exc}",),
+            )
+        if is_bound_aggregate_population(plan, records):
+            expected = 1
+        elif any(
+            isinstance(row.adapter_metadata, Mapping)
+            and row.adapter_metadata.get("evidence_shape") == "aggregate_slice"
+            for row in records
+        ):
+            return QualificationViewDTO(
+                ok=False,
+                eligible_count=0,
+                reasons=(
+                    "aggregate evidence does not match planned slice population "
+                    f"({len(plan.instances)} planned samples)",
+                ),
+            )
+        else:
+            expected = len(plan.instances)
         result = qualify_lane(
             evidence_path,
-            expected_instances=len(plan.instances),
+            expected_instances=expected,
             benchmark_id=first.benchmark_id,
             slice_id=first.slice_id,
             require_runtime=first.runtime_id is not None,
@@ -1409,19 +1449,13 @@ class OperatorOperations:
             ledger = root / "docs" / "context" / "tier2" / f"{benchmark.id}.md"
             if ledger.is_file():
                 ledger_text = ledger.read_text(encoding="utf-8")
-                tier2_state = (
-                    "not-claimed"
-                    if "**Tier-2 decision:** not claimed" in ledger_text
-                    else "claimed"
-                    if "**Tier-2 decision:** claimed" in ledger_text
-                    else "unknown"
-                )
+                tier2_state = _parse_tier2_decision(ledger_text)
             else:
                 tier2_state = "missing-ledger"
             blockers: list[str] = []
             if not benchmark.executable:
                 blockers.append("catalog-only or diagnostic-only")
-            if tier2_state != "claimed":
+            if tier2_state not in {"claimed", "route-scoped-approved"}:
                 blockers.append("Tier-2 is not claimed")
             result.append(
                 ReadinessItemDTO(

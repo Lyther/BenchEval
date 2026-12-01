@@ -91,6 +91,7 @@ def test_proof_inventory_isolates_one_corrupt_object(
     home = tmp_path / "home"
     shutil.copytree(repo_root() / "config", home / "config")
     monkeypatch.setenv("BENCHEVAL_HOME", str(home))
+    monkeypatch.chdir(home)
     _, healthy = _export_source(tmp_path, name="healthy")
     _, corrupt = _export_source(tmp_path, name="corrupt", with_plan=False)
     store = default_proofs_dir()

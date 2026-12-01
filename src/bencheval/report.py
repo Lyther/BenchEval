@@ -179,6 +179,26 @@ def _operational_diagnostics_section(records: list[EvidenceRecord]) -> list[str]
     return lines
 
 
+def _all_costs_unmetered(records: list[EvidenceRecord]) -> bool:
+    total_cost = sum(Decimal(str(r.cost_usd)) for r in records)
+    if total_cost > Decimal("0"):
+        return False
+    explicit_unmetered = all(
+        r.adapter_metadata.get("reported_cost_usd") == "unavailable"
+        or (
+            isinstance(r.native_score, dict)
+            and r.native_score.get("cost_basis") == "unmeasured_no_provider_metering"
+        )
+        for r in records
+    )
+    if explicit_unmetered:
+        return True
+    extracted = [extract_record_token_usage(r) for r in records]
+    has_tokens = any(bool(usage) for usage, _ in extracted)
+    has_native_cost = any(nc is not None and nc > 0.0 for _, nc in extracted)
+    return has_tokens and not has_native_cost
+
+
 def generate_evidence_report(
     records: list[EvidenceRecord],
     *,
@@ -207,6 +227,12 @@ def generate_evidence_report(
         for label in record.failure_labels:
             failure_counts[label] += 1
 
+    total_cost_line = (
+        "- Total cost (USD): unavailable (unmetered)"
+        if _all_costs_unmetered(records)
+        else f"- Total cost (USD): {total_cost:.4f}"
+    )
+
     lines = [
         "# BenchEval Evidence Report",
         "",
@@ -217,7 +243,7 @@ def generate_evidence_report(
         f"- Unique tasks: {len(task_ids)}",
         f"- Pass rate: {pass_rate:.2%} ({pass_count}/{len(records)})",
         f"- Average partial score: {avg_partial:.4f}",
-        f"- Total cost (USD): {total_cost:.4f}",
+        total_cost_line,
         f"- Total latency (sec): {total_latency:.2f}",
         *_summary_extensions(records, pricing_sheet),
         "",

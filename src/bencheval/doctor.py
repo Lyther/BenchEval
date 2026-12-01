@@ -15,7 +15,7 @@ from bencheval.backends import HARBOR_BACKEND, INSPECT_BACKEND, ExecutionBackend
 from bencheval.domain import ExecutionProfile, RunPlan
 from bencheval.exceptions import BenchEvalError
 from bencheval.model_registry import ModelRegistry
-from bencheval.paths import describe_config_root, is_project_checkout
+from bencheval.paths import describe_config_root, is_project_checkout, results_root
 
 CheckStatus = Literal["pass", "fail", "skip"]
 
@@ -695,7 +695,7 @@ def host_section(recipe: PreparationRecipe) -> tuple[dict[str, object], str]:
     host: dict[str, object] = {
         "config_root": str(root),
         "config_source": source,
-        "results_root": str(Path.cwd() / "results"),
+        "results_root": str(results_root()),
         "preparation": preparation,
     }
     return host, hint

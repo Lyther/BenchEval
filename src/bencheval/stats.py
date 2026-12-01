@@ -12,18 +12,39 @@ if TYPE_CHECKING:
 Z_95 = 1.96
 
 
-def wilson(k: int, n: int) -> tuple[float, float, float]:
-    """Return (p_hat, lo, hi) with p_hat = k/n and (lo, hi) the Wilson score interval."""
+def _wilson_bounds(successes: float, n: int) -> tuple[float, float, float]:
     z = Z_95
     z2 = z * z
     denom = n + z2
-    center = (k + z2 / 2) / denom
-    inner = k * (n - k) / n + z2 / 4 if n else 0.0
+    center = (successes + z2 / 2) / denom
+    inner = successes * (n - successes) / n + z2 / 4 if n else 0.0
     halfwidth = z * math.sqrt(inner) / denom
     lo = center - halfwidth
     hi = center + halfwidth
-    p_hat = k / n if n else float("nan")
+    p_hat = successes / n if n else float("nan")
     return (p_hat, lo, hi)
+
+
+def wilson(k: int, n: int) -> tuple[float, float, float]:
+    """Return (p_hat, lo, hi) with p_hat = k/n and (lo, hi) the Wilson score interval."""
+    return _wilson_bounds(k, n)
+
+
+def wilson_rate(successes: float, n: int) -> tuple[float, float, float]:
+    """Return (p_hat, lo, hi) for fractional successes in ``[0.0, n]`` across ``n`` units."""
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        raise ValueError(f"n must be a non-negative integer, got {n!r}")
+    if (
+        isinstance(successes, bool)
+        or not isinstance(successes, (int, float))
+        or not math.isfinite(float(successes))
+    ):
+        raise ValueError(f"successes must be a finite number in [0, n], got {successes!r}")
+    clamped = float(successes)
+    if clamped < -1e-12 or clamped > n + 1e-12:
+        raise ValueError(f"successes must be in [0, n], got {successes!r} for n={n}")
+    clamped = min(float(n), max(0.0, clamped))
+    return _wilson_bounds(clamped, n)
 
 
 def newcombe_diff(
@@ -89,22 +110,51 @@ def pass_at_k(c: int, n: int, k: int) -> float:
     return 1.0 - math.comb(n - c, k) / math.comb(n, k)
 
 
+def _evaluated_config_key(record: EvidenceRecord) -> tuple[object, ...]:
+    return (
+        record.benchmark_id,
+        record.slice_id,
+        record.adapter_id,
+        record.harness_version,
+        record.model_id,
+        record.runtime_id,
+        record.runtime_version,
+        record.runtime_config_hash,
+        record.agent_id,
+        record.provider_id,
+        record.provider_config_hash,
+    )
+
+
 def aggregate_pass_hat_k(
     records: Sequence[EvidenceRecord],
     *,
     ks: Sequence[int] | None = None,
 ) -> dict[int, tuple[float, int]]:
-    """Average ``pass^k`` across tasks with at least ``k`` eligible attempts."""
+    """Average ``pass^k`` across tasks with at least ``k`` distinct eligible attempts."""
     from bencheval.evidence import eligible_for_pass_at_k
 
     eligible = [r for r in records if eligible_for_pass_at_k(r)]
     if not eligible:
         return {}
-    by_task: dict[str, tuple[int, int]] = {}
+    by_task: dict[tuple[tuple[object, ...], str], tuple[int, int]] = {}
+    seen_launches: set[tuple[object, ...]] = set()
     for record in eligible:
-        key = record.instance_id or record.task_id
-        c, n = by_task.get(key, (0, 0))
-        by_task[key] = (c + (1 if record.primary_pass else 0), n + 1)
+        config_key = _evaluated_config_key(record)
+        task_key = record.instance_id or record.task_id
+        launch_key = (
+            config_key,
+            task_key,
+            record.run_id,
+            record.physical_launch_id,
+            record.logical_attempt_number,
+        )
+        if launch_key in seen_launches:
+            continue
+        seen_launches.add(launch_key)
+        group_key = (config_key, task_key)
+        c, n = by_task.get(group_key, (0, 0))
+        by_task[group_key] = (c + (1 if record.primary_pass else 0), n + 1)
 
     max_n = max(n for _, n in by_task.values())
     if ks is None:
@@ -133,4 +183,5 @@ __all__ = [
     "pass_at_k",
     "pass_hat_k",
     "wilson",
+    "wilson_rate",
 ]

@@ -1525,6 +1525,7 @@ def test_admitted_run_qualifies_registers_passed_and_exports_proof(
     snap = _Snapshot(tmp_path / "cache")
     dataset = snap.dataset()
     bundle = _bundle(tmp_path, monkeypatch, snap, dataset, executable=True)
+    monkeypatch.chdir(bundle)
     plan = _plan(_BASELINE_MODEL, diagnostic=False)
     run_id = "run-cybermetric-qualifies"
     evidence_path = bundle / "results" / f"{run_id}.jsonl"
@@ -1683,6 +1684,7 @@ def test_diagnostic_cybermetric_and_non_cybermetric_bencheval_still_fail_qualifi
     snap = _Snapshot(tmp_path / "cache")
     dataset = snap.dataset()
     bundle = _bundle(tmp_path, monkeypatch, snap, dataset, executable=True)
+    monkeypatch.chdir(bundle)
     run_id = "run-cybermetric-diagnostic"
     evidence_path = bundle / "results" / f"{run_id}.jsonl"
     execute_control_plane_run(

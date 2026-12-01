@@ -77,6 +77,7 @@ from bencheval.ids import new_run_id
 from bencheval.lifecycle import cleanup_transient_artifacts
 from bencheval.model_binding import require_snapshot_endpoint
 from bencheval.paths import repo_root as _repo_root
+from bencheval.paths import results_root as _results_root
 from bencheval.provider_registry import resolve_openai_compatible_launch
 from bencheval.run_isolation import (
     claim_exclusive_run_outputs,
@@ -1146,7 +1147,7 @@ def _claim_control_plane_outputs(
     plan: RunPlan,
 ) -> Path:
     """Exclusive evidence file + empty run-artifacts tree for one control-plane run."""
-    run_artifacts = artifacts_dir or (root / "results" / "raw" / rid)
+    run_artifacts = artifacts_dir or (_results_root() / "raw" / rid)
     artifacts_created = claim_exclusive_run_outputs(
         evidence_path=output_path,
         artifacts_path=run_artifacts,

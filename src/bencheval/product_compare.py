@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -28,7 +29,7 @@ from bencheval.provenance_gates import (
     is_uncaptured_harness_version,
 )
 from bencheval.runtime_compare import _axis_values, _instance_key
-from bencheval.stats import aggregate_pass_hat_k, newcombe_diff, wilson
+from bencheval.stats import aggregate_pass_hat_k, newcombe_diff, wilson_rate
 
 _PRODUCT_AXES: tuple[str, ...] = ("model_id", "runtime_id", "agent_id", "provider_id")
 
@@ -200,6 +201,41 @@ class ProductComparisonReport:
         }
 
 
+def _attempt_identity_key(
+    record: EvidenceRecord,
+) -> tuple[str, str, str | None, int | None]:
+    return (
+        _instance_key(record),
+        record.run_id,
+        record.physical_launch_id,
+        record.logical_attempt_number,
+    )
+
+
+def _dedupe_side_rows(
+    rows: Sequence[EvidenceRecord],
+    side_name: str,
+) -> tuple[list[EvidenceRecord], list[str]]:
+    seen: dict[tuple[str, str, str | None, int | None], EvidenceRecord] = {}
+    deduped: list[EvidenceRecord] = []
+    conflicts: list[str] = []
+    seen_conflicts: set[str] = set()
+    for record in rows:
+        key = _attempt_identity_key(record)
+        existing = seen.get(key)
+        if existing is None:
+            seen[key] = record
+            deduped.append(record)
+            continue
+        if record == existing:
+            continue
+        reason = f"conflicting duplicate attempt key within {side_name}: {key[0]}"
+        if reason not in seen_conflicts:
+            seen_conflicts.add(reason)
+            conflicts.append(reason)
+    return deduped, conflicts
+
+
 def _group_by_instance(records: Sequence[EvidenceRecord]) -> dict[str, list[EvidenceRecord]]:
     grouped: dict[str, list[EvidenceRecord]] = {}
     for record in records:
@@ -222,7 +258,11 @@ def assess_product_comparison_validity(
 
     reasons: list[str] = []
     caveats: list[str] = []
-    combined = baseline + current
+    deduped_baseline, base_conflicts = _dedupe_side_rows(baseline, "baseline")
+    deduped_current, cur_conflicts = _dedupe_side_rows(current, "current")
+    reasons.extend(base_conflicts)
+    reasons.extend(cur_conflicts)
+    combined = deduped_baseline + deduped_current
 
     benchmarks = _axis_values(combined, lambda r: r.benchmark_id)
     slices = _axis_values(combined, lambda r: r.slice_id)
@@ -261,7 +301,7 @@ def assess_product_comparison_validity(
     if any(r.interpretation_label == "diagnostic" for r in combined):
         reasons.append("diagnostic interpretation_label rows cannot qualify a product comparison")
 
-    for side_name, side_rows in (("baseline", baseline), ("current", current)):
+    for side_name, side_rows in (("baseline", deduped_baseline), ("current", deduped_current)):
         for axis in _PRODUCT_AXES:
             values = {getattr(r, axis) for r in side_rows}
             if len(values) != 1:
@@ -276,31 +316,55 @@ def assess_product_comparison_validity(
                 reasons.append(
                     f"runtime_version must be captured within {side_name} when runtime_id is set",
                 )
-        if {r.provider_id for r in side_rows} != {None} and (
-            len({r.provider_config_hash for r in side_rows}) != 1
-        ):
-            reasons.append(f"provider_config_hash must be constant within {side_name}")
+            rt_hashes = {r.runtime_config_hash for r in side_rows}
+            if len(rt_hashes) != 1:
+                reasons.append(f"runtime_config_hash must be constant within {side_name}")
+            elif any(not is_captured_axis(v) for v in rt_hashes):
+                reasons.append(
+                    f"runtime_config_hash must be captured within {side_name} "
+                    "when runtime_id is set",
+                )
+        if {r.provider_id for r in side_rows} != {None}:
+            prov_hashes = {r.provider_config_hash for r in side_rows}
+            if len(prov_hashes) != 1:
+                reasons.append(f"provider_config_hash must be constant within {side_name}")
+            elif any(not is_captured_axis(v) for v in prov_hashes):
+                reasons.append(
+                    f"provider_config_hash must be captured within {side_name} "
+                    "when provider_id is set",
+                )
 
     varied_axes = tuple(
         axis
         for axis in _PRODUCT_AXES
-        if {getattr(r, axis) for r in baseline} != {getattr(r, axis) for r in current}
+        if {getattr(r, axis) for r in deduped_baseline}
+        != {getattr(r, axis) for r in deduped_current}
     )
     if len(varied_axes) >= 2:
         caveats.append("product_comparison_confounded_axes")
 
-    eligible_b = [r for r in baseline if eligible_for_pass_at_k(r)]
-    eligible_c = [r for r in current if eligible_for_pass_at_k(r)]
+    eligible_b = [r for r in deduped_baseline if eligible_for_pass_at_k(r)]
+    eligible_c = [r for r in deduped_current if eligible_for_pass_at_k(r)]
     if not eligible_b or not eligible_c:
         reasons.append("zero eligible attempts; comparison requires eligible rows")
     else:
-        base_all = _group_by_instance(baseline)
-        cur_all = _group_by_instance(current)
+        base_all = _group_by_instance(deduped_baseline)
+        cur_all = _group_by_instance(deduped_current)
         base_elig_ids = {_instance_key(r) for r in eligible_b}
         cur_elig_ids = {_instance_key(r) for r in eligible_c}
         paired = base_elig_ids & cur_elig_ids
         if not paired:
             reasons.append("zero shared eligible instances between baseline and current")
+        else:
+            base_counts = Counter(
+                _instance_key(r) for r in eligible_b if _instance_key(r) in paired
+            )
+            cur_counts = Counter(_instance_key(r) for r in eligible_c if _instance_key(r) in paired)
+            all_counts = list(base_counts.values()) + list(cur_counts.values())
+            if len(set(all_counts)) > 1 or any(
+                base_counts[iid] != cur_counts[iid] for iid in paired
+            ):
+                caveats.append("unequal_repeat_allocation")
         shared_ids = set(base_all) & set(cur_all)
         asymmetric = [iid for iid in shared_ids if (iid in base_elig_ids) != (iid in cur_elig_ids)]
         if asymmetric:
@@ -309,14 +373,14 @@ def assess_product_comparison_validity(
                 f"(asymmetric: {','.join(sorted(asymmetric))})",
             )
 
-    failed_b = sum(1 for r in baseline if not r.primary_pass)
-    failed_c = sum(1 for r in current if not r.primary_pass)
+    failed_b = sum(1 for r in deduped_baseline if not r.primary_pass)
+    failed_c = sum(1 for r in deduped_current if not r.primary_pass)
     if failed_b or failed_c:
         caveats.append(
             f"failed attempts reported not dropped (baseline={failed_b}, current={failed_c})",
         )
-    invalid_b = count_ineligible_pass_at_k(baseline)
-    invalid_c = count_ineligible_pass_at_k(current)
+    invalid_b = count_ineligible_pass_at_k(deduped_baseline)
+    invalid_c = count_ineligible_pass_at_k(deduped_current)
     if invalid_b or invalid_c:
         caveats.append(
             f"pass@k invalid rows excluded from CIs (baseline={invalid_b}, current={invalid_c})",
@@ -363,10 +427,19 @@ def _summarize_side(
     ]
     n = len(eligible_shared)
     k = sum(1 for r in eligible_shared if r.primary_pass)
-    if n == 0:
+    by_task: dict[str, list[EvidenceRecord]] = {}
+    for row in eligible_shared:
+        by_task.setdefault(_instance_key(row), []).append(row)
+    task_count = len(by_task)
+    if task_count == 0:
         pass_rate, ci_low, ci_high = 0.0, 0.0, 0.0
     else:
-        p, lo, hi = wilson(k, n)
+        task_successes = sum(
+            sum(1 for row in task_rows if row.primary_pass) / len(task_rows)
+            for task_rows in by_task.values()
+        )
+        task_successes = min(float(task_count), max(0.0, task_successes))
+        p, lo, hi = wilson_rate(task_successes, task_count)
         pass_rate, ci_low, ci_high = float(p), float(lo), float(hi)
 
     conflicts = sum(
@@ -382,7 +455,7 @@ def _summarize_side(
         ci_high=ci_high,
         pass_count=k,
         attempt_count=n,
-        task_count=len({_instance_key(r) for r in eligible_shared}),
+        task_count=task_count,
         pass_hat_k=aggregate_pass_hat_k(eligible_shared),
         failed_attempts=sum(1 for r in eligible_shared if not r.primary_pass),
         invalid_excluded=count_ineligible_pass_at_k(all_rows),
@@ -465,10 +538,12 @@ def compare_product_evidence(
     adapter_id = next(iter(adapter_ids))
 
     sheet = pricing_sheet if pricing_sheet is not None else load_default_pricing()
-    base_all = _group_by_instance(baseline)
-    cur_all = _group_by_instance(current)
-    base_elig_ids = {_instance_key(r) for r in baseline if eligible_for_pass_at_k(r)}
-    cur_elig_ids = {_instance_key(r) for r in current if eligible_for_pass_at_k(r)}
+    deduped_baseline, _ = _dedupe_side_rows(baseline, "baseline")
+    deduped_current, _ = _dedupe_side_rows(current, "current")
+    base_all = _group_by_instance(deduped_baseline)
+    cur_all = _group_by_instance(deduped_current)
+    base_elig_ids = {_instance_key(r) for r in deduped_baseline if eligible_for_pass_at_k(r)}
+    cur_elig_ids = {_instance_key(r) for r in deduped_current if eligible_for_pass_at_k(r)}
     paired = sorted(base_elig_ids & cur_elig_ids)
     shared_all = sorted(set(base_all) & set(cur_all))
     missing_in_current = sorted(set(base_all) - set(cur_all))
@@ -504,8 +579,8 @@ def compare_product_evidence(
             ),
         )
 
-    base_side = _summarize_side(baseline, paired, pricing_sheet=sheet)
-    cur_side = _summarize_side(current, paired, pricing_sheet=sheet)
+    base_side = _summarize_side(deduped_baseline, paired, pricing_sheet=sheet)
+    cur_side = _summarize_side(deduped_current, paired, pricing_sheet=sheet)
     delta = cur_side.pass_rate - base_side.pass_rate
     delta_lo, delta_hi = newcombe_diff(
         base_side.pass_rate,
@@ -546,6 +621,8 @@ def _fmt_stack(side: ProductSideSummary) -> str:
 def _fmt_cost(side: ProductSideSummary) -> str:
     ce = side.cost_estimate
     if ce.estimated_usd is None:
+        if side.total_cost_usd == 0.0:
+            return "unavailable"
         return f"${side.total_cost_usd:.4f} (unavailable)"
     ver = f", {ce.pricing_version}" if ce.pricing_version else ""
     return f"${ce.estimated_usd:.4f} ({ce.basis}{ver})"

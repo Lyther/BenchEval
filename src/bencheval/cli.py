@@ -209,10 +209,12 @@ def _run_command(args: argparse.Namespace) -> int:
         sys.stderr.write("aborted\n")
         return 1
 
+    from bencheval.paths import results_root
+
     rid = new_run_id()
-    root = Path.cwd()
-    output = Path(args.output) if args.output else root / "results" / "evidence" / f"{rid}.jsonl"
-    artifacts = Path(args.artifacts_dir) if args.artifacts_dir else root / "results" / "raw" / rid
+    root = results_root()
+    output = Path(args.output) if args.output else root / "evidence" / f"{rid}.jsonl"
+    artifacts = Path(args.artifacts_dir) if args.artifacts_dir else root / "raw" / rid
     try:
         summary = execute_control_plane_run(
             plan=plan,

@@ -41,6 +41,8 @@ from bencheval.stats import aggregate_pass_hat_k, pass_at_k, pass_hat_k
 from bencheval.terminal_bench_harbor import HarborCliResult, parse_harbor_instance_outcome
 from bencheval.ui.pages import _evidence_table_rows, _format_operational_summary
 
+_UNSET = object()
+
 
 def _make_record(
     *,
@@ -50,6 +52,7 @@ def _make_record(
     model_id: str = "gpt-5.2-2025-12-11",
     runtime_id: str | None = "codex-cli",
     runtime_version: str | None = "0.101.0",
+    runtime_config_hash: object = _UNSET,
     provider_id: str | None = "bytellm",
     provider_config_hash: str | None = "sha256:prov",
     benchmark_id: str | None = "terminal-bench",
@@ -66,11 +69,17 @@ def _make_record(
     failure_class: str | None = None,
     attempt_validity: str | None = "valid",
     counts_toward_pass_at_k: bool | None = None,
+    logical_attempt_number: int | None = None,
     interpretation_label: str | None = "product_comparison",
     token_usage: dict[str, int] | None = None,
     native_score: dict[str, object] | None = None,
     adapter_metadata: dict[str, str] | None = None,
 ) -> EvidenceRecord:
+    resolved_rt_hash = (
+        ("sha256:rt" if runtime_id is not None else None)
+        if runtime_config_hash is _UNSET
+        else runtime_config_hash
+    )
     return EvidenceRecord(
         run_id=run_id,
         task_id=task_id,
@@ -78,6 +87,7 @@ def _make_record(
         model_id=model_id,
         runtime_id=runtime_id,
         runtime_version=runtime_version,
+        runtime_config_hash=resolved_rt_hash,
         provider_id=provider_id,
         provider_config_hash=provider_config_hash,
         benchmark_id=benchmark_id,
@@ -95,6 +105,7 @@ def _make_record(
         failure_class=failure_class,
         attempt_validity=attempt_validity,
         counts_toward_pass_at_k=counts_toward_pass_at_k,
+        logical_attempt_number=logical_attempt_number,
         interpretation_label=interpretation_label,
         token_usage=token_usage,
         native_score=native_score or {},
@@ -347,10 +358,11 @@ def test_pass_hat_k_and_pass_at_k_contracts() -> None:
             pass_hat_k(*bad_args)
 
     records = [
-        _make_record(task_id="t1", instance_id="t1", primary_pass=True),
-        _make_record(task_id="t1", instance_id="t1", primary_pass=True),
-        _make_record(task_id="t1", instance_id="t1", primary_pass=False),
+        _make_record(run_id="run-1", task_id="t1", instance_id="t1", primary_pass=True),
+        _make_record(run_id="run-2", task_id="t1", instance_id="t1", primary_pass=True),
+        _make_record(run_id="run-3", task_id="t1", instance_id="t1", primary_pass=False),
         _make_record(
+            run_id="run-4",
             task_id="t1",
             instance_id="t1",
             primary_pass=False,
@@ -554,6 +566,7 @@ def test_report_dto_and_ui_helpers_operator_clarity(
             run_id="run-op",
             task_id="fix-git",
             instance_id="fix-git",
+            logical_attempt_number=1,
             primary_pass=False,
             partial_score=0.0,
             failure_class="runtime_launch_failure",
@@ -575,6 +588,7 @@ def test_report_dto_and_ui_helpers_operator_clarity(
             run_id="run-op",
             task_id="fix-git",
             instance_id="fix-git",
+            logical_attempt_number=2,
             primary_pass=True,
             partial_score=1.0,
             latency_sec=90.0,
@@ -588,6 +602,7 @@ def test_report_dto_and_ui_helpers_operator_clarity(
             run_id="run-op",
             task_id="fix-git",
             instance_id="fix-git",
+            logical_attempt_number=3,
             primary_pass=True,
             partial_score=1.0,
             latency_sec=80.0,

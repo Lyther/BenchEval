@@ -136,6 +136,28 @@ def repo_root() -> Path:
 ConfigSource = Literal["bencheval_home", "wheel", "checkout", "config_tree"]
 
 
+def results_root() -> Path:
+    """Writable workspace results root, independent of packaged/``BENCHEVAL_HOME`` config."""
+    cwd = Path.cwd()
+    from_cwd = _walk_up_for_config(cwd)
+    if from_cwd is not None and is_project_checkout(from_cwd):
+        return from_cwd / "results"
+    return cwd / "results"
+
+
+def warehouse_views_dir() -> Path | None:
+    """Resolve SQL views directory from repo checkout or packaged wheel data."""
+    candidate = repo_root() / "warehouse" / "views"
+    if candidate.is_dir():
+        return candidate
+    bundled = _bundled_config_root()
+    if bundled is not None:
+        bundled_views = bundled / "warehouse" / "views"
+        if bundled_views.is_dir():
+            return bundled_views
+    return None
+
+
 def is_project_checkout(root: Path) -> bool:
     """True when ``root`` carries the project and its lockfile (preparation can run there)."""
     return (root / "pyproject.toml").is_file() and (root / "uv.lock").is_file()
@@ -166,5 +188,7 @@ __all__ = [
     "describe_config_root",
     "is_project_checkout",
     "repo_root",
+    "results_root",
     "validate_config_bundle",
+    "warehouse_views_dir",
 ]
