@@ -57,6 +57,11 @@ _PRIVATE_KEY_BLOCK_PATTERN = re.compile(
     re.DOTALL,
 )
 _PRIVATE_KEY_MARKER_PATTERN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+_UNTERMINATED_PRIVATE_KEY_PATTERN = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*",
+    re.DOTALL,
+)
+_BEARER_TOKEN_PATTERN = re.compile(r"\b(Bearer)\s+([^\s\"']+)", re.IGNORECASE)
 _ENV_ASSIGNMENT_PATTERN = re.compile(r"(^|[\s\"'])([A-Za-z_][A-Za-z0-9_]*)=([^\s\"']+)")
 _SECRET_NAME_PATTERN = re.compile(
     r"key|token|secret|password|passwd|credential|proxy",
@@ -110,6 +115,25 @@ def redact_string(value: str, *, extra_secrets: tuple[str, ...] = ()) -> str:
     return _redact_env_assignments(value)
 
 
+def redact_inline_secrets(value: str, *, extra_secrets: tuple[str, ...] = ()) -> str:
+    """Scrub secret values/tokens in-place without collapsing local file paths or JSON."""
+    for secret in sorted(extra_secrets, key=len, reverse=True):
+        if len(secret) >= _EXTRA_SECRET_MIN_LEN:
+            value = value.replace(secret, "[redacted]")
+    value = _URI_USERINFO_PATTERN.sub(r"\g<scheme>", value)
+    value = _SK_PATTERN.sub("[redacted]", value)
+    value = _SENSITIVE_QUERY_PATTERN.sub(r"\1=[redacted]", value)
+    value = _GITHUB_TOKEN_PATTERN.sub("[redacted]", value)
+    value = _AWS_KEY_PATTERN.sub("[redacted]", value)
+    value = _SLACK_TOKEN_PATTERN.sub("[redacted]", value)
+    value = _JWT_PATTERN.sub("[redacted]", value)
+    value = _BEARER_TOKEN_PATTERN.sub(r"\1 [redacted]", value)
+    value = _PRIVATE_KEY_BLOCK_PATTERN.sub("[redacted]", value)
+    value = _UNTERMINATED_PRIVATE_KEY_PATTERN.sub("[redacted]", value)
+    value = _PRIVATE_KEY_MARKER_PATTERN.sub("[redacted]", value)
+    return _redact_env_assignments(value)
+
+
 def env_secret_values() -> tuple[str, ...]:
     """Values of process env vars with secret-looking names.
 
@@ -158,4 +182,9 @@ def sanitize_json_value(
     return value
 
 
-__all__ = ["env_secret_values", "redact_string", "sanitize_json_value"]
+__all__ = [
+    "env_secret_values",
+    "redact_inline_secrets",
+    "redact_string",
+    "sanitize_json_value",
+]

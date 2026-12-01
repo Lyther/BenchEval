@@ -10,6 +10,7 @@ from bencheval.evidence import (
     EvidenceRecord,
     aggregate_phase_timings,
     extract_record_diagnostics,
+    extract_record_token_usage,
 )
 from bencheval.pricing import PricingSheet, estimate_records_cost, load_default_pricing
 from bencheval.redaction import env_secret_values, redact_string
@@ -22,7 +23,13 @@ from bencheval.stats import aggregate_pass_hat_k
 
 
 def _md_cell(text: str) -> str:
-    return text.replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+    return (
+        text.replace("\r", " ")
+        .replace("\n", " ")
+        .replace("|", "\\|")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
 
 
 def _fmt_optional(value: str | None) -> str:
@@ -78,20 +85,23 @@ def _summary_extensions(
     pricing_sheet: PricingSheet | None,
 ) -> list[str]:
     extra: list[str] = []
-    has_tokens = any(bool(r.token_usage) for r in records)
-    if has_tokens:
+    extracted = [extract_record_token_usage(r) for r in records]
+    has_tokens = any(bool(usage) for usage, _ in extracted)
+    has_native_cost = any(nc is not None and nc > 0.0 for _, nc in extracted)
+    if has_tokens or has_native_cost:
         sheet = pricing_sheet if pricing_sheet is not None else load_default_pricing()
         est = estimate_records_cost(records, sheet)
-        token_parts = (
-            f"{est.prompt_tokens:,} input, {est.visible_completion_tokens:,} output"
-            if est.unattributed_tokens == 0
-            else (
-                f"{est.prompt_tokens:,} input, "
-                f"{est.visible_completion_tokens:,} output, "
-                f"{est.unattributed_tokens:,} unattributed"
+        if has_tokens:
+            token_parts = (
+                f"{est.prompt_tokens:,} input, {est.visible_completion_tokens:,} output"
+                if est.unattributed_tokens == 0
+                else (
+                    f"{est.prompt_tokens:,} input, "
+                    f"{est.visible_completion_tokens:,} output, "
+                    f"{est.unattributed_tokens:,} unattributed"
+                )
             )
-        )
-        extra.append(f"- Tokens: {est.total_tokens:,} total ({token_parts})")
+            extra.append(f"- Tokens: {est.total_tokens:,} total ({token_parts})")
         if est.estimated_usd is not None:
             ver = f", pricing: `{est.pricing_version}`" if est.pricing_version else ""
             extra.append(
@@ -147,11 +157,11 @@ def _operational_diagnostics_section(records: list[EvidenceRecord]) -> list[str]
     secrets = env_secret_values()
     for record, d in zip(records, diagnostics, strict=True):
         reward_str = f"{d.verifier_reward:.2f}" if d.verifier_reward is not None else "n/a"
-        conflict_str = f"`{d.dual_outcome_conflict}`" if d.dual_outcome_conflict else ""
+        conflict_str = f"`{_md_cell(d.dual_outcome_conflict)}`" if d.dual_outcome_conflict else ""
         if d.runtime_exception_type:
-            exc_str = f"`{d.runtime_exception_type}`"
+            exc_str = f"`{_md_cell(d.runtime_exception_type)}`"
             if d.runtime_exception_at:
-                exc_str += f" @ `{d.runtime_exception_at}`"
+                exc_str += f" @ `{_md_cell(d.runtime_exception_at)}`"
             if d.runtime_exception_message:
                 safe_msg = redact_string(d.runtime_exception_message, extra_secrets=secrets)
                 exc_str += f": {_md_cell(safe_msg)}"
@@ -223,9 +233,10 @@ def generate_evidence_report(
     )
 
     for record in records:
-        verifier = record.verifier_log_path or ""
+        verifier = _md_cell(record.verifier_log_path or "")
         lines.append(
-            f"| {record.task_id} | {record.model_id} | {record.backend} | "
+            f"| {_md_cell(record.task_id)} | {_md_cell(record.model_id)} | "
+            f"{_md_cell(record.backend)} | "
             f"{'yes' if record.primary_pass else 'no'} | {record.partial_score:.4f} | "
             f"{record.cost_usd:.4f} | {record.latency_sec:.2f} | {verifier} |",
         )
@@ -236,7 +247,7 @@ def generate_evidence_report(
         lines.append("| Label | Count |")
         lines.append("| --- | ---: |")
         for label, count in sorted(failure_counts.items()):
-            lines.append(f"| {label} | {count} |")
+            lines.append(f"| {_md_cell(label)} | {count} |")
     else:
         lines.append("No failure labels recorded.")
 

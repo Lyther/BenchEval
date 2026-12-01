@@ -32,8 +32,14 @@ def run_console(*, port: int = 8090, open_browser: bool = True) -> None:
     )
     from bencheval.ui.security import LoopbackCapabilityMiddleware
 
-    capability = secrets.token_urlsafe(32)
-    app.add_middleware(LoopbackCapabilityMiddleware, capability=capability, port=port)
+    launch_capability = secrets.token_urlsafe(32)
+    session_capability = secrets.token_urlsafe(32)
+    app.add_middleware(
+        LoopbackCapabilityMiddleware,
+        capability=session_capability,
+        launch_capability=launch_capability,
+        port=port,
+    )
     css = Path(__file__).with_name("assets") / "console.css"
     ui.add_css(css.read_text(encoding="utf-8"), shared=True)
     ui.page("/")(overview_page)
@@ -45,7 +51,7 @@ def run_console(*, port: int = 8090, open_browser: bool = True) -> None:
     ui.page("/proofs")(proofs_page)
     ui.page("/readiness")(readiness_page)
     ui.page("/environment")(environment_page)
-    launch_url = f"http://127.0.0.1:{port}/?cap={capability}"
+    launch_url = f"http://127.0.0.1:{port}/?cap={launch_capability}"
     print(f"BenchEval operator console: {launch_url}")
     if not open_browser:
         print("Local capability URL is single-process and expires when this process stops.")
@@ -53,7 +59,7 @@ def run_console(*, port: int = 8090, open_browser: bool = True) -> None:
         host="127.0.0.1",
         port=port,
         title="BenchEval Operator Console",
-        show=f"/?cap={capability}" if open_browser else False,
+        show=f"/?cap={launch_capability}" if open_browser else False,
         reload=False,
         fastapi_docs=False,
         endpoint_documentation="none",

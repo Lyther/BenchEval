@@ -11,7 +11,6 @@ import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -25,6 +24,11 @@ from bencheval.domain import (
     HarborRuntimeBinding,
     RunPlan,
     RuntimeCatalog,
+)
+from bencheval.evidence import (
+    extract_harbor_phase_timings,
+    extract_harbor_token_usage,
+    finite_nonneg_float,
 )
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
 from bencheval.model_binding import ModelBinding, require_snapshot_endpoint
@@ -853,45 +857,11 @@ def _agent_identity(parsed: dict[str, object]) -> tuple[str | None, str | None]:
     )
 
 
-_HARBOR_TIMING_PHASES: tuple[str, ...] = (
-    "environment_setup",
-    "agent_setup",
-    "agent_execution",
-    "verifier",
-)
 _EXCEPTION_MSG_MAX_CHARS = 240
 
 
-def _parse_iso_datetime(value: object) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        return datetime.fromisoformat(text)
-    except ValueError:
-        return None
-
-
 def _extract_harbor_phase_timings(parsed: dict[str, object]) -> dict[str, float]:
-    timings: dict[str, float] = {}
-    for phase in _HARBOR_TIMING_PHASES:
-        block = parsed.get(phase)
-        if not isinstance(block, dict):
-            continue
-        start = _parse_iso_datetime(block.get("started_at"))
-        finish = _parse_iso_datetime(block.get("finished_at"))
-        if start is None or finish is None:
-            continue
-        if (start.tzinfo is None) != (finish.tzinfo is None):
-            continue
-        sec = (finish - start).total_seconds()
-        if math.isfinite(sec) and sec >= 0.0:
-            timings[phase] = round(sec, 3)
-    return timings
+    return extract_harbor_phase_timings(parsed)
 
 
 def _extract_harbor_exception_summary(parsed: dict[str, object]) -> dict[str, str] | None:
@@ -917,71 +887,14 @@ def _extract_harbor_exception_summary(parsed: dict[str, object]) -> dict[str, st
     return summary
 
 
-def _nonneg_int(value: object) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
-
-
 def _nonneg_float(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    f = float(value)
-    return f if math.isfinite(f) and f >= 0.0 else None
-
-
-def _has_token_or_cost_metrics(ctx: object) -> bool:
-    if not isinstance(ctx, dict):
-        return False
-    return any(
-        _nonneg_int(ctx.get(k)) is not None
-        for k in ("n_input_tokens", "n_cache_tokens", "n_output_tokens")
-    ) or (_nonneg_float(ctx.get("cost_usd")) is not None)
+    return finite_nonneg_float(value)
 
 
 def _extract_harbor_token_usage(
     parsed: dict[str, object],
 ) -> tuple[dict[str, int] | None, float | None]:
-    contexts: list[dict[str, object]] = []
-    top_ctx = parsed.get("agent_result")
-    if isinstance(top_ctx, dict) and _has_token_or_cost_metrics(top_ctx):
-        contexts.append(top_ctx)
-    elif isinstance(parsed.get("step_results"), list):
-        for step in parsed["step_results"]:
-            if isinstance(step, dict) and isinstance(step.get("agent_result"), dict):
-                contexts.append(step["agent_result"])
-    if not contexts:
-        return None, None
-
-    n_input: int | None = None
-    n_cache: int | None = None
-    n_output: int | None = None
-    cost: float | None = None
-    for ctx in contexts:
-        val_in = _nonneg_int(ctx.get("n_input_tokens"))
-        val_cache = _nonneg_int(ctx.get("n_cache_tokens"))
-        val_out = _nonneg_int(ctx.get("n_output_tokens"))
-        val_cost = _nonneg_float(ctx.get("cost_usd"))
-        if val_in is not None:
-            n_input = (n_input or 0) + val_in
-        if val_cache is not None:
-            n_cache = (n_cache or 0) + val_cache
-        if val_out is not None:
-            n_output = (n_output or 0) + val_out
-        if val_cost is not None:
-            cost = (cost or 0.0) + val_cost
-
-    usage: dict[str, int] = {}
-    if n_input is not None:
-        usage["prompt_tokens"] = n_input
-    if n_output is not None:
-        usage["completion_tokens"] = n_output
-    if n_cache is not None:
-        usage["cache_tokens"] = n_cache
-    if n_input is not None and n_output is not None:
-        # Harbor AgentContext documents n_input_tokens as total input including cache.
-        usage["total_tokens"] = n_input + n_output
-    return (usage or None), cost
+    return extract_harbor_token_usage(parsed)
 
 
 def _harbor_result_has_errors(parsed: dict[str, object]) -> bool:
