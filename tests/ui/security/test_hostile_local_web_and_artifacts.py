@@ -602,6 +602,46 @@ def test_operations_rejects_symlinks_hardlinks_fifos_and_oversized_files(tmp_pat
     with pytest.raises(BenchEvalError, match="catalog cursor is invalid"):
         ops.catalog_page(cursor="A" * (_MAX_CATALOG_CURSOR_CHARS + 1))
 
+    # 7. register() allows >64 MiB report/bundle paths while rejecting unsafe paths.
+    large_report = tmp_path / "large_report.md"
+    with large_report.open("wb") as handle:
+        handle.truncate(_MAX_CONSOLE_EVIDENCE_BYTES + 1)
+    large_bundle = tmp_path / "large_bundle.tar.gz"
+    with large_bundle.open("wb") as handle:
+        handle.truncate(_MAX_CONSOLE_EVIDENCE_BYTES + 1)
+    large_manifest = tmp_path / "large_runs.jsonl"
+    registered = ops.register(
+        run_id="run-large-bundle",
+        model_id="gpt-5.2-2025-12-11",
+        status="completed",
+        evidence_path=single_ev,
+        report_path=large_report,
+        bundle_path=large_bundle,
+        manifest_path=large_manifest,
+    )
+    assert registered.report_path == str(large_report.resolve())
+    assert registered.bundle_path == str(large_bundle.resolve())
+
+    sym_bundle = tmp_path / "sym_bundle.tar.gz"
+    sym_bundle.symlink_to(large_bundle)
+    with pytest.raises(BenchEvalError, match="symlink"):
+        ops.register(
+            run_id="run-sym-bundle",
+            model_id="gpt-5.2-2025-12-11",
+            status="completed",
+            evidence_path=single_ev,
+            bundle_path=sym_bundle,
+            manifest_path=large_manifest,
+        )
+    with pytest.raises(BenchEvalError, match="exceeds maximum size"):
+        ops.register(
+            run_id="run-huge-ev",
+            model_id="gpt-5.2-2025-12-11",
+            status="completed",
+            evidence_path=huge_ev,
+            manifest_path=large_manifest,
+        )
+
 
 def test_hostile_markdown_redaction_and_crafted_action_guards(
     tmp_path: Path,
@@ -850,3 +890,39 @@ def test_pre_moc1_raw_harbor_fallback_across_surfaces(
     assert detail.operational_summary.estimated_cost_basis == "provider_reported"
     assert detail.evidence[0].verifier_reward == pytest.approx(1.0)
     assert detail.evidence[0].token_usage == usage
+
+    # Regression: exception_info fallback must redact before slicing at 240 chars.
+    boundary_env = "tokenbound-9876543210-tail"
+    monkeypatch.setenv("EXTRA_BOUNDARY_KEY", boundary_env)
+    row_env = pre_moc1_row.model_copy(
+        update={
+            "native_score": {
+                **pre_moc1_row.native_score,
+                "exception_info": {
+                    "exception_type": "UnknownApiError",
+                    "exception_message": ("x" * 234) + " " + boundary_env,
+                },
+            },
+        },
+    )
+    diag_env = extract_record_diagnostics(row_env)
+    assert diag_env.runtime_exception_message is not None
+    assert boundary_env[:8] not in diag_env.runtime_exception_message
+    assert boundary_env[:8] not in generate_evidence_report([row_env])
+
+    boundary_sk = "sk-proj-abcdef1234567890abcdef123456"
+    row_sk = pre_moc1_row.model_copy(
+        update={
+            "native_score": {
+                **pre_moc1_row.native_score,
+                "exception_info": {
+                    "exception_type": "UnknownApiError",
+                    "exception_message": ("y" * 234) + " " + boundary_sk,
+                },
+            },
+        },
+    )
+    diag_sk = extract_record_diagnostics(row_sk)
+    assert diag_sk.runtime_exception_message is not None
+    assert "sk-proj" not in diag_sk.runtime_exception_message
+    assert "sk-proj" not in generate_evidence_report([row_sk])

@@ -231,7 +231,7 @@ def _read_console_evidence(path: Path, *, role: str = "evidence") -> list[Eviden
     return parse_evidence_jsonl(text, source=path.name)
 
 
-def _assert_safe_input_file(path: Path, *, role: str, max_bytes: int) -> None:
+def _assert_safe_input_file(path: Path, *, role: str, max_bytes: int | None) -> None:
     symlink = _symlink_component(path)
     if symlink is not None:
         raise BenchEvalError(f"{role} contains a symlink component: {symlink}")
@@ -243,7 +243,7 @@ def _assert_safe_input_file(path: Path, *, role: str, max_bytes: int) -> None:
         ) from exc
     try:
         with os.fdopen(descriptor, "rb") as handle:
-            if os.fstat(handle.fileno()).st_size > max_bytes:
+            if max_bytes is not None and os.fstat(handle.fileno()).st_size > max_bytes:
                 raise BenchEvalError(f"{role} exceeds maximum size ({max_bytes} bytes): {path}")
     except OSError as exc:
         raise BenchEvalError(
@@ -885,13 +885,13 @@ class OperatorOperations:
         terminal = status in {"completed", "passed", "failed", "archived"}
         if terminal and evidence_path is None:
             raise BenchEvalError("terminal status requires evidence")
-        for role, path in (
-            ("evidence", evidence_path),
-            ("report", report_path),
-            ("bundle", bundle_path),
+        for role, path, max_bytes in (
+            ("evidence", evidence_path, _MAX_CONSOLE_EVIDENCE_BYTES),
+            ("report", report_path, None),
+            ("bundle", bundle_path, None),
         ):
             if path is not None:
-                _assert_safe_input_file(path, role=role, max_bytes=_MAX_CONSOLE_EVIDENCE_BYTES)
+                _assert_safe_input_file(path, role=role, max_bytes=max_bytes)
         target_manifest = manifest_path or default_runs_manifest_path()
         m_symlink = _symlink_component(target_manifest)
         if m_symlink is not None:

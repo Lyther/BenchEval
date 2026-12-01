@@ -402,13 +402,16 @@ def extract_record_diagnostics(record: EvidenceRecord) -> EvidenceDiagnostics:
         if exc_msg is None:
             em = raw_info.get("exception_message")
             if isinstance(em, str) and em.strip():
-                exc_msg = " ".join(em.split())[:_EXCEPTION_MSG_MAX_CHARS]
+                exc_msg = " ".join(em.split())
         if exc_at is None:
             ea = raw_info.get("occurred_at")
             if isinstance(ea, str) and ea.strip():
                 exc_at = ea.strip()
     if exc_msg:
-        exc_msg = redact_string(exc_msg, extra_secrets=env_secret_values())
+        exc_msg = redact_string(
+            exc_msg,
+            extra_secrets=env_secret_values(),
+        )[:_EXCEPTION_MSG_MAX_CHARS]
 
     conflict_raw = native.get("dual_outcome_conflict")
     conflict = (
