@@ -1584,7 +1584,48 @@ def test_admitted_run_qualifies_registers_passed_and_exports_proof(
     assert exported.classification == "complete"
     assert verify_private_proof(proof_out, expected_proof_id=exported.proof_id) == exported.proof_id
 
-    # Missing attempt file on disk must fail qualification fail-closed.
+    # Exported/imported private_proof_v1 trees rewrite artifact_paths to
+    # artifacts/raw/cybermetric/... and must qualify both against proof_out and
+    # via default repo_root without explicit artifacts_dir.
+    proof_evidence = proof_out / "evidence.jsonl"
+    for candidate_root in (proof_out, bundle):
+        proof_q = qualify_lane(
+            proof_evidence,
+            expected_instances=len(dataset.questions),
+            benchmark_id=CYBERMETRIC_BENCHMARK_ID,
+            slice_id=_FIXTURE_SLICE_ID,
+            require_runtime=False,
+            repo_root=candidate_root,
+        )
+        assert proof_q.ok, proof_q.reasons
+
+    proof_manifest = tmp_path / "proof-runs.jsonl"
+    proof_reg_code = cli_main(
+        [
+            "evidence",
+            "register",
+            "--run-id",
+            run_id,
+            "--model",
+            _BASELINE_MODEL,
+            "--status",
+            "passed",
+            "--benchmark",
+            CYBERMETRIC_BENCHMARK_ID,
+            "--slice",
+            _FIXTURE_SLICE_ID,
+            "--evidence",
+            str(proof_evidence),
+            "--host",
+            "test-host",
+            "--manifest-path",
+            str(proof_manifest),
+        ],
+    )
+    assert proof_reg_code == 0, capsys.readouterr().err
+
+    # Missing attempt file on disk must fail qualification fail-closed; neither a
+    # repo-root decoy nor a symlink may restore qualification.
     first_attempt = (
         bundle
         / "results"
@@ -1594,6 +1635,7 @@ def test_admitted_run_qualifies_registers_passed_and_exports_proof(
         / "attempts"
         / f"{dataset.questions[0].instance_id}.json"
     )
+    saved_attempt = first_attempt.read_text(encoding="utf-8")
     first_attempt.unlink()
     missing_q = qualify_lane(
         evidence_path,
@@ -1608,6 +1650,31 @@ def test_admitted_run_qualifies_registers_passed_and_exports_proof(
         "no-native-verifier-result" in reason or "missing-artifacts" in reason
         for reason in missing_q.reasons
     )
+
+    decoy = bundle / "cybermetric" / "attempts" / f"{dataset.questions[0].instance_id}.json"
+    decoy.parent.mkdir(parents=True, exist_ok=True)
+    decoy.write_text(saved_attempt, encoding="utf-8")
+    decoy_q = qualify_lane(
+        evidence_path,
+        expected_instances=len(dataset.questions),
+        benchmark_id=CYBERMETRIC_BENCHMARK_ID,
+        slice_id=_FIXTURE_SLICE_ID,
+        require_runtime=False,
+        repo_root=bundle,
+    )
+    assert not decoy_q.ok
+
+    # Symlink under repo_root or run artifacts must be rejected.
+    first_attempt.symlink_to(decoy)
+    symlink_q = qualify_lane(
+        evidence_path,
+        expected_instances=len(dataset.questions),
+        benchmark_id=CYBERMETRIC_BENCHMARK_ID,
+        slice_id=_FIXTURE_SLICE_ID,
+        require_runtime=False,
+        repo_root=bundle,
+    )
+    assert not symlink_q.ok
 
 
 def test_diagnostic_cybermetric_and_non_cybermetric_bencheval_still_fail_qualification(

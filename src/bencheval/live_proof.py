@@ -112,6 +112,23 @@ def _is_safe_single_segment(value: object) -> bool:
     )
 
 
+def _is_bundle_root(directory: Path) -> bool:
+    for marker in ("proof.json", "manifest.json"):
+        candidate = directory / marker
+        if not candidate.is_symlink() and candidate.is_file():
+            return True
+    return False
+
+
+def _cybermetric_attempt_refs(instance_id: str) -> tuple[str, ...]:
+    return (
+        f"cybermetric/attempts/{instance_id}.json",
+        f"raw/cybermetric/attempts/{instance_id}.json",
+        f"artifacts/raw/cybermetric/attempts/{instance_id}.json",
+        f"artifacts/cybermetric/attempts/{instance_id}.json",
+    )
+
+
 def _resolve_within_base(base: Path, raw: str) -> Path | None:
     cur = base
     for part in Path(raw).parts:
@@ -136,24 +153,32 @@ def _resolve_artifact_ref(
     record: EvidenceRecord,
     repo_root: Path,
     artifacts_dir: Path | None = None,
-) -> Path:
+    evidence_dir: Path | None = None,
+) -> Path | None:
     path = Path(raw)
     if path.is_absolute():
-        return path
-    direct = repo_root / path
-    if direct.is_file():
-        return direct
-    if _is_safe_relpath(raw):
-        bases: list[Path] = []
+        return path if not path.is_symlink() and path.is_file() else None
+    if not _is_safe_relpath(raw):
+        return None
+    bases: list[Path] = []
+    if record.adapter_id in BENCH_OWNED_VERIFIER_ADAPTERS and raw.startswith("cybermetric/"):
         if artifacts_dir is not None:
             bases.append(artifacts_dir)
         if _is_safe_single_segment(record.run_id):
             bases.append(repo_root / "results" / "raw" / record.run_id)
-        for base in bases:
-            matched = _resolve_within_base(base, raw)
-            if matched is not None:
-                return matched
-    return direct
+    else:
+        if artifacts_dir is not None:
+            bases.append(artifacts_dir)
+        if evidence_dir is not None and _is_bundle_root(evidence_dir):
+            bases.append(evidence_dir)
+        bases.append(repo_root)
+        if _is_safe_single_segment(record.run_id):
+            bases.append(repo_root / "results" / "raw" / record.run_id)
+    for base in bases:
+        matched = _resolve_within_base(base, raw)
+        if matched is not None:
+            return matched
+    return None
 
 
 def _has_native_verifier_result(
@@ -161,33 +186,41 @@ def _has_native_verifier_result(
     *,
     repo_root: Path,
     artifacts_dir: Path | None = None,
+    evidence_dir: Path | None = None,
 ) -> bool:
     """True when the row carries an explicit verified scorer result on disk."""
     if record.verifier_integrity_label in NATIVE_VERIFIER_LABELS:
         if record.artifact_paths:
             return True
         if record.verifier_log_path:
-            return _resolve_artifact_ref(
-                record.verifier_log_path,
-                record=record,
-                repo_root=repo_root,
-                artifacts_dir=artifacts_dir,
-            ).is_file()
+            return (
+                _resolve_artifact_ref(
+                    record.verifier_log_path,
+                    record=record,
+                    repo_root=repo_root,
+                    artifacts_dir=artifacts_dir,
+                    evidence_dir=evidence_dir,
+                )
+                is not None
+            )
         return False
     if (
         record.adapter_id in BENCH_OWNED_VERIFIER_ADAPTERS
         and record.verifier_integrity_label == "bencheval"
         and record.instance_id
     ):
-        attempt_ref = f"cybermetric/attempts/{record.instance_id}.json"
-        if attempt_ref not in record.artifact_paths:
-            return False
-        return _resolve_artifact_ref(
-            attempt_ref,
-            record=record,
-            repo_root=repo_root,
-            artifacts_dir=artifacts_dir,
-        ).is_file()
+        return any(
+            ref in record.artifact_paths
+            and _resolve_artifact_ref(
+                ref,
+                record=record,
+                repo_root=repo_root,
+                artifacts_dir=artifacts_dir,
+                evidence_dir=evidence_dir,
+            )
+            is not None
+            for ref in _cybermetric_attempt_refs(record.instance_id)
+        )
     return False
 
 
@@ -196,6 +229,7 @@ def is_native_harness_attempt(
     *,
     repo_root: Path,
     artifacts_dir: Path | None = None,
+    evidence_dir: Path | None = None,
 ) -> bool:
     """True when the attempt reached a verified scorer for a verdict.
 
@@ -209,6 +243,7 @@ def is_native_harness_attempt(
         record,
         repo_root=repo_root,
         artifacts_dir=artifacts_dir,
+        evidence_dir=evidence_dir,
     )
 
 
@@ -217,18 +252,23 @@ def _missing_artifact_refs(
     *,
     repo_root: Path,
     artifacts_dir: Path | None = None,
+    evidence_dir: Path | None = None,
 ) -> list[str]:
     refs = list(record.artifact_paths)
     if record.verifier_log_path:
         refs.append(record.verifier_log_path)
     missing: list[str] = []
     for raw in refs:
-        if not _resolve_artifact_ref(
-            raw,
-            record=record,
-            repo_root=repo_root,
-            artifacts_dir=artifacts_dir,
-        ).is_file():
+        if (
+            _resolve_artifact_ref(
+                raw,
+                record=record,
+                repo_root=repo_root,
+                artifacts_dir=artifacts_dir,
+                evidence_dir=evidence_dir,
+            )
+            is None
+        ):
             missing.append(raw)
     return missing
 
@@ -239,6 +279,7 @@ def _row_disqualifiers(
     require_runtime: bool,
     repo_root: Path,
     artifacts_dir: Path | None = None,
+    evidence_dir: Path | None = None,
 ) -> list[str]:
     """Row-level reject categories; an empty list means the row counts."""
     categories: list[str] = []
@@ -248,6 +289,7 @@ def _row_disqualifiers(
         record,
         repo_root=repo_root,
         artifacts_dir=artifacts_dir,
+        evidence_dir=evidence_dir,
     ):
         if (
             record.failure_class is not None
@@ -282,6 +324,7 @@ def _row_disqualifiers(
         record,
         repo_root=repo_root,
         artifacts_dir=artifacts_dir,
+        evidence_dir=evidence_dir,
     )
     if missing_refs:
         categories.append(f"missing-artifacts({','.join(missing_refs)})")
@@ -322,7 +365,9 @@ def qualify_lane(
     cannot be read or parsed (the CLI maps that to exit code 2).
     """
     root = repo_root if repo_root is not None else default_repo_root()
-    rows = read_evidence_jsonl(Path(evidence_path))
+    evidence_file = Path(evidence_path)
+    rows = read_evidence_jsonl(evidence_file)
+    evidence_dir = evidence_file.resolve().parent
 
     reasons: list[str] = []
     if len(rows) < expected_instances:
@@ -340,6 +385,7 @@ def qualify_lane(
             require_runtime=require_runtime,
             repo_root=root,
             artifacts_dir=artifacts_dir,
+            evidence_dir=evidence_dir,
         )
         if row.benchmark_id != benchmark_id or row.slice_id != slice_id:
             categories.append(
@@ -420,11 +466,18 @@ def eligible_native_instance_ids(
 ) -> set[str]:
     """Instance ids of rows that count as eligible native-harness attempts."""
     root = repo_root if repo_root is not None else default_repo_root()
+    evidence_file = Path(evidence_path)
+    evidence_dir = evidence_file.resolve().parent
     ids: set[str] = set()
-    for row in read_evidence_jsonl(Path(evidence_path)):
+    for row in read_evidence_jsonl(evidence_file):
         if row.instance_id is None:
             continue
-        if _row_disqualifiers(row, require_runtime=require_runtime, repo_root=root):
+        if _row_disqualifiers(
+            row,
+            require_runtime=require_runtime,
+            repo_root=root,
+            evidence_dir=evidence_dir,
+        ):
             continue
         ids.add(row.instance_id)
     return ids
