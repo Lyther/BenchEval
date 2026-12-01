@@ -1,15 +1,50 @@
-"""Typed loader for config/pricing/*.yaml; not a CLI."""
+"""Typed loader and token cost estimation helpers for ``config/pricing/*.yaml``."""
 
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from bencheval.exceptions import BenchEvalError
 from bencheval.models import ModelFamily
+from bencheval.paths import repo_root as default_repo_root
+
+if TYPE_CHECKING:
+    from bencheval.evidence import EvidenceRecord
+
+CostBasis = Literal[
+    "provider_reported",
+    "reference_rate_estimate",
+    "partial_provider_reported",
+    "partial_reference_estimate",
+    "mixed",
+    "unavailable",
+]
+_DATED_PRICING_FILE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.yaml$")
+_MTOK = Decimal(1_000_000)
+
+
+@dataclass(frozen=True, slots=True)
+class CostEstimate:
+    """Explicit cost estimate and token breakdown for one or more evidence rows."""
+
+    estimated_usd: float | None
+    basis: CostBasis
+    pricing_version: str | None
+    prompt_tokens: int
+    visible_completion_tokens: int
+    output_tokens_billed: int
+    unattributed_tokens: int
+    total_tokens: int
+    priced_records: int
+    unpriced_records: int
 
 
 class ModelPrice(BaseModel):
@@ -34,6 +69,23 @@ class PricingSheet(BaseModel):
         for mp in rows:
             if mp.id == model_id:
                 return mp
+        return None
+
+    def lookup_by_model(self, model_id: str) -> tuple[str, ModelPrice] | None:
+        """Find a model price entry across all provider sections by exact id or stripped prefix."""
+        if not model_id:
+            return None
+        for family, rows in self.providers.items():
+            for mp in rows:
+                if mp.id == model_id:
+                    return family, mp
+        if "/" in model_id:
+            short = model_id.split("/", 1)[1]
+            if short:
+                for family, rows in self.providers.items():
+                    for mp in rows:
+                        if mp.id == short:
+                            return family, mp
         return None
 
     def estimate(
@@ -110,3 +162,205 @@ def load_pricing(path: Path | str) -> PricingSheet:
         return PricingSheet(version=version, providers=flat)
     except ValidationError as e:
         raise BenchEvalError(f"pricing: invalid pricing sheet: {e}") from e
+
+
+def default_pricing_path(repo_root: Path | str | None = None) -> Path | None:
+    """Return the newest dated ``YYYY-MM-DD.yaml`` file under ``config/pricing/``."""
+    root = Path(repo_root) if repo_root is not None else default_repo_root()
+    pricing_dir = root / "config" / "pricing"
+    if not pricing_dir.is_dir():
+        return None
+    candidates = [
+        p
+        for p in pricing_dir.iterdir()
+        if p.is_file() and _DATED_PRICING_FILE_RE.fullmatch(p.name) is not None
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda p: p.name)
+
+
+def load_default_pricing(repo_root: Path | str | None = None) -> PricingSheet | None:
+    """Load the newest dated pricing sheet under ``config/pricing/``, or None if absent."""
+    path = default_pricing_path(repo_root)
+    return load_pricing(path) if path is not None else None
+
+
+def _nonneg_token(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
+
+
+def extract_token_accounting(
+    token_usage: Mapping[str, int] | None,
+) -> tuple[int, int, int, int, int]:
+    """Return ``(prompt_tokens, visible_completion, output_billed, unattributed, total_tokens)``.
+
+    Any gap where ``total_tokens > prompt_tokens + visible_completion_tokens`` (e.g.
+    reasoning/thinking tokens billed as output) is surfaced as ``unattributed_tokens``
+    and included in ``output_tokens_billed``.
+    """
+    if not token_usage:
+        return (0, 0, 0, 0, 0)
+    prompt = _nonneg_token(
+        token_usage["prompt_tokens"]
+        if "prompt_tokens" in token_usage
+        else token_usage.get("input_tokens"),
+    )
+    visible_comp = _nonneg_token(
+        token_usage["completion_tokens"]
+        if "completion_tokens" in token_usage
+        else token_usage.get("output_tokens"),
+    )
+    raw_total = _nonneg_token(token_usage.get("total_tokens"))
+    reported_sum = prompt + visible_comp
+    if raw_total > reported_sum:
+        unattributed = raw_total - reported_sum
+        total = raw_total
+    else:
+        unattributed = 0
+        total = max(raw_total, reported_sum)
+    output_billed = visible_comp + unattributed
+    return (prompt, visible_comp, output_billed, unattributed, total)
+
+
+def _record_cost_decimal(
+    record: EvidenceRecord,
+    sheet: PricingSheet | None,
+) -> tuple[Decimal | None, CostBasis, tuple[int, int, int, int, int]]:
+    accounting = extract_token_accounting(record.token_usage)
+    prompt, _, output_billed, _, _ = accounting
+    reported_unavailable = record.adapter_metadata.get("reported_cost_usd") == "unavailable"
+    if record.cost_usd > 0.0 and not reported_unavailable:
+        return Decimal(str(record.cost_usd)), "provider_reported", accounting
+    if sheet is not None and (prompt > 0 or output_billed > 0):
+        candidates: list[str] = [record.model_id]
+        api_model = record.adapter_metadata.get("api_model")
+        if isinstance(api_model, str) and api_model and api_model not in candidates:
+            candidates.append(api_model)
+        for cand in candidates:
+            found = sheet.lookup_by_model(cand)
+            if found is None:
+                continue
+            _, mp = found
+            if mp.input_usd_per_mtok is None or mp.output_usd_per_mtok is None:
+                continue
+            dec = (
+                Decimal(prompt) * mp.input_usd_per_mtok / _MTOK
+                + Decimal(output_billed) * mp.output_usd_per_mtok / _MTOK
+            )
+            return dec, "reference_rate_estimate", accounting
+    return None, "unavailable", accounting
+
+
+def estimate_record_cost(
+    record: EvidenceRecord,
+    sheet: PricingSheet | None = None,
+) -> CostEstimate:
+    """Compute an explicit cost estimate for one evidence row without mutating ``cost_usd``."""
+    dec, basis, (prompt, vis_comp, out_billed, unattr, total) = _record_cost_decimal(record, sheet)
+    return CostEstimate(
+        estimated_usd=round(float(dec), 8) if dec is not None else None,
+        basis=basis,
+        pricing_version=(
+            sheet.version if basis == "reference_rate_estimate" and sheet is not None else None
+        ),
+        prompt_tokens=prompt,
+        visible_completion_tokens=vis_comp,
+        output_tokens_billed=out_billed,
+        unattributed_tokens=unattr,
+        total_tokens=total,
+        priced_records=1 if dec is not None else 0,
+        unpriced_records=0 if dec is not None else 1,
+    )
+
+
+def estimate_records_cost(
+    records: Sequence[EvidenceRecord],
+    sheet: PricingSheet | None = None,
+) -> CostEstimate:
+    """Aggregate token accounting and reference/provider cost across evidence rows."""
+    if not records:
+        return CostEstimate(
+            estimated_usd=None,
+            basis="unavailable",
+            pricing_version=None,
+            prompt_tokens=0,
+            visible_completion_tokens=0,
+            output_tokens_billed=0,
+            unattributed_tokens=0,
+            total_tokens=0,
+            priced_records=0,
+            unpriced_records=0,
+        )
+
+    prompt_sum = 0
+    vis_comp_sum = 0
+    out_billed_sum = 0
+    unattr_sum = 0
+    total_sum = 0
+    provider_cnt = 0
+    ref_cnt = 0
+    unpriced_cnt = 0
+    total_dec = Decimal(0)
+
+    for record in records:
+        dec, row_basis, (p, vc, ob, ua, tt) = _record_cost_decimal(record, sheet)
+        prompt_sum += p
+        vis_comp_sum += vc
+        out_billed_sum += ob
+        unattr_sum += ua
+        total_sum += tt
+        if row_basis == "provider_reported" and dec is not None:
+            provider_cnt += 1
+            total_dec += dec
+        elif row_basis == "reference_rate_estimate" and dec is not None:
+            ref_cnt += 1
+            total_dec += dec
+        else:
+            unpriced_cnt += 1
+
+    priced_cnt = provider_cnt + ref_cnt
+    if priced_cnt == 0:
+        basis: CostBasis = "unavailable"
+        estimated: float | None = None
+        pricing_version: str | None = None
+    else:
+        estimated = round(float(total_dec), 8)
+        if unpriced_cnt > 0:
+            basis = "partial_provider_reported" if ref_cnt == 0 else "partial_reference_estimate"
+        elif provider_cnt > 0 and ref_cnt == 0:
+            basis = "provider_reported"
+        elif ref_cnt > 0 and provider_cnt == 0:
+            basis = "reference_rate_estimate"
+        else:
+            basis = "mixed"
+        pricing_version = sheet.version if ref_cnt > 0 and sheet is not None else None
+
+    return CostEstimate(
+        estimated_usd=estimated,
+        basis=basis,
+        pricing_version=pricing_version,
+        prompt_tokens=prompt_sum,
+        visible_completion_tokens=vis_comp_sum,
+        output_tokens_billed=out_billed_sum,
+        unattributed_tokens=unattr_sum,
+        total_tokens=total_sum,
+        priced_records=priced_cnt,
+        unpriced_records=unpriced_cnt,
+    )
+
+
+__all__ = [
+    "CostBasis",
+    "CostEstimate",
+    "ModelPrice",
+    "PricingSheet",
+    "default_pricing_path",
+    "estimate_record_cost",
+    "estimate_records_cost",
+    "extract_token_accounting",
+    "load_default_pricing",
+    "load_pricing",
+]

@@ -6,12 +6,23 @@ from collections import Counter
 from collections.abc import Callable
 from decimal import Decimal
 
-from bencheval.evidence import EvidenceRecord
+from bencheval.evidence import (
+    EvidenceRecord,
+    aggregate_phase_timings,
+    extract_record_diagnostics,
+)
+from bencheval.pricing import PricingSheet, estimate_records_cost, load_default_pricing
+from bencheval.redaction import env_secret_values, redact_string
 from bencheval.runtime_compare import (
     compare_runtime_evidence,
     is_runtime_comparison_evidence,
     render_runtime_comparison_markdown,
 )
+from bencheval.stats import aggregate_pass_hat_k
+
+
+def _md_cell(text: str) -> str:
+    return text.replace("\r", " ").replace("\n", " ").replace("|", "\\|")
 
 
 def _fmt_optional(value: str | None) -> str:
@@ -62,7 +73,107 @@ def _control_plane_axes_section(records: list[EvidenceRecord]) -> list[str]:
     return lines
 
 
-def generate_evidence_report(records: list[EvidenceRecord]) -> str:
+def _summary_extensions(
+    records: list[EvidenceRecord],
+    pricing_sheet: PricingSheet | None,
+) -> list[str]:
+    extra: list[str] = []
+    has_tokens = any(bool(r.token_usage) for r in records)
+    if has_tokens:
+        sheet = pricing_sheet if pricing_sheet is not None else load_default_pricing()
+        est = estimate_records_cost(records, sheet)
+        token_parts = (
+            f"{est.prompt_tokens:,} input, {est.visible_completion_tokens:,} output"
+            if est.unattributed_tokens == 0
+            else (
+                f"{est.prompt_tokens:,} input, "
+                f"{est.visible_completion_tokens:,} output, "
+                f"{est.unattributed_tokens:,} unattributed"
+            )
+        )
+        extra.append(f"- Tokens: {est.total_tokens:,} total ({token_parts})")
+        if est.estimated_usd is not None:
+            ver = f", pricing: `{est.pricing_version}`" if est.pricing_version else ""
+            extra.append(
+                f"- Estimated cost (USD): {est.estimated_usd:.4f} (basis: `{est.basis}`{ver})",
+            )
+        else:
+            extra.append(f"- Estimated cost (USD): `unavailable` (basis: `{est.basis}`)")
+
+    pass_hat = aggregate_pass_hat_k(records)
+    multi_k = sorted(k for k in pass_hat if k >= 2)
+    if multi_k:
+        rendered = ", ".join(
+            f"pass^{k}={pass_hat[k][0]:.2%} (tasks={pass_hat[k][1]})" for k in multi_k
+        )
+        extra.append(f"- Repeat reliability (pass^k): {rendered}")
+    return extra
+
+
+def _operational_diagnostics_section(records: list[EvidenceRecord]) -> list[str]:
+    diagnostics = [extract_record_diagnostics(r) for r in records]
+    has_diag = any(
+        d.dual_outcome_conflict is not None
+        or d.runtime_exception_type is not None
+        or bool(d.phase_timings_sec)
+        or (d.verifier_reward is not None and (d.verifier_reward == 1.0) != r.primary_pass)
+        for r, d in zip(records, diagnostics, strict=True)
+    )
+    if not has_diag:
+        return []
+
+    conflict_count = sum(1 for d in diagnostics if d.dual_outcome_conflict is not None)
+    phase_totals = aggregate_phase_timings(records)
+    lines: list[str] = ["", "## Operational diagnostics", ""]
+    if conflict_count:
+        lines.append(
+            f"- Dual-outcome conflicts (runtime error with verifier pass): {conflict_count}"
+        )
+    if phase_totals:
+        rendered_phases = ", ".join(f"{phase}={sec:.2f}s" for phase, sec in phase_totals.items())
+        lines.append(f"- Phase timings total (sec): {rendered_phases}")
+    if conflict_count or phase_totals:
+        lines.append("")
+
+    lines.extend(
+        [
+            (
+                "| Task | Primary pass | Verifier reward | Conflict | "
+                "Runtime exception | Phase timings (s) |"
+            ),
+            "| --- | --- | ---: | --- | --- | --- |",
+        ]
+    )
+    secrets = env_secret_values()
+    for record, d in zip(records, diagnostics, strict=True):
+        reward_str = f"{d.verifier_reward:.2f}" if d.verifier_reward is not None else "n/a"
+        conflict_str = f"`{d.dual_outcome_conflict}`" if d.dual_outcome_conflict else ""
+        if d.runtime_exception_type:
+            exc_str = f"`{d.runtime_exception_type}`"
+            if d.runtime_exception_at:
+                exc_str += f" @ `{d.runtime_exception_at}`"
+            if d.runtime_exception_message:
+                safe_msg = redact_string(d.runtime_exception_message, extra_secrets=secrets)
+                exc_str += f": {_md_cell(safe_msg)}"
+        else:
+            exc_str = ""
+        phases_str = (
+            ", ".join(f"{phase}={sec:.1f}" for phase, sec in d.phase_timings_sec.items())
+            if d.phase_timings_sec
+            else ""
+        )
+        lines.append(
+            f"| {_md_cell(record.task_id)} | {'yes' if record.primary_pass else 'no'} | "
+            f"{reward_str} | {conflict_str} | {exc_str} | {phases_str} |"
+        )
+    return lines
+
+
+def generate_evidence_report(
+    records: list[EvidenceRecord],
+    *,
+    pricing_sheet: PricingSheet | None = None,
+) -> str:
     if not records:
         return "\n".join(
             [
@@ -98,6 +209,7 @@ def generate_evidence_report(records: list[EvidenceRecord]) -> str:
         f"- Average partial score: {avg_partial:.4f}",
         f"- Total cost (USD): {total_cost:.4f}",
         f"- Total latency (sec): {total_latency:.2f}",
+        *_summary_extensions(records, pricing_sheet),
         "",
     ]
     lines.extend(_control_plane_axes_section(records))
@@ -128,6 +240,7 @@ def generate_evidence_report(records: list[EvidenceRecord]) -> str:
     else:
         lines.append("No failure labels recorded.")
 
+    lines.extend(_operational_diagnostics_section(records))
     lines.append("")
     return "\n".join(lines)
 
@@ -151,8 +264,12 @@ def generate_runtime_comparison_panel(records: list[EvidenceRecord]) -> str | No
     return "\n".join(panels)
 
 
-def generate_evidence_report_with_runtime_panel(records: list[EvidenceRecord]) -> str:
-    base = generate_evidence_report(records)
+def generate_evidence_report_with_runtime_panel(
+    records: list[EvidenceRecord],
+    *,
+    pricing_sheet: PricingSheet | None = None,
+) -> str:
+    base = generate_evidence_report(records, pricing_sheet=pricing_sheet)
     panel = generate_runtime_comparison_panel(records)
     if panel is None:
         return base

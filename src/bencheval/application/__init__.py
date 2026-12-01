@@ -7,6 +7,7 @@ from bencheval.application.dto import (
     CatalogSnapshotDTO,
     DoctorViewDTO,
     EvidenceSummaryDTO,
+    OperationalSummaryDTO,
     PlanPreviewDTO,
     PlanRequestDTO,
     ProofViewDTO,
@@ -18,15 +19,17 @@ from bencheval.application.dto import (
     StudyReportDTO,
     StudyValidationDTO,
 )
-from bencheval.application.operations import OperatorOperations, proof_inventory_counts
+from bencheval.application.operations import CompareMode, OperatorOperations, proof_inventory_counts
 
 __all__ = [
     "ArtifactResultDTO",
     "CatalogItemDTO",
     "CatalogPageDTO",
     "CatalogSnapshotDTO",
+    "CompareMode",
     "DoctorViewDTO",
     "EvidenceSummaryDTO",
+    "OperationalSummaryDTO",
     "OperatorOperations",
     "PlanPreviewDTO",
     "PlanRequestDTO",

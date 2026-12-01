@@ -131,6 +131,7 @@ InterpretationLabel = Literal[
     "benchmark_native_claim",
     "runtime_comparison",
     "model_comparison",
+    "product_comparison",
     "contaminated_or_legacy",
     "defensive_security_only",
     # Explicitly opted-in run of a demoted (non-executable) benchmark: real

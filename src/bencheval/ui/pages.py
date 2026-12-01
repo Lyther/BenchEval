@@ -9,9 +9,11 @@ from pathlib import Path
 from nicegui import ui
 
 from bencheval.application import (
+    OperationalSummaryDTO,
     OperatorOperations,
     PlanPreviewDTO,
     PlanRequestDTO,
+    RunDetailDTO,
     StudyLockVerificationDTO,
     StudyReportDTO,
     StudyValidationDTO,
@@ -361,6 +363,149 @@ def run_builder_page() -> None:
         )
 
 
+def _format_operational_summary(op: OperationalSummaryDTO | None) -> str:
+    if op is None:
+        return "No evidence records loaded."
+    parts = [
+        f"pass {op.pass_count}/{op.eligible_count} eligible ({op.invalid_count} invalid)",
+        f"latency {op.total_latency_sec:.1f}s",
+    ]
+    if op.phase_timings_sec:
+        phases = ", ".join(f"{k}={v:.1f}s" for k, v in op.phase_timings_sec.items())
+        parts.append(f"phases [{phases}]")
+    if any(k >= 2 for k in op.pass_hat_k):
+        pk = ", ".join(f"pass^{k}={v:.1%}" for k, v in sorted(op.pass_hat_k.items()) if k >= 2)
+        parts.append(pk)
+    if op.total_tokens > 0:
+        tok = f"{op.total_tokens:,} tok"
+        if op.unattributed_tokens > 0:
+            tok += f" ({op.unattributed_tokens:,} unattr)"
+        parts.append(tok)
+    if op.estimated_cost_usd is not None:
+        parts.append(f"est ${op.estimated_cost_usd:.4f} ({op.estimated_cost_basis})")
+    elif op.estimated_cost_basis:
+        parts.append(f"cost {op.estimated_cost_basis}")
+    return " | ".join(parts)
+
+
+def _evidence_table_rows(detail: RunDetailDTO) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for idx, row in enumerate(detail.evidence):
+        if row.runtime_exception_type:
+            exc_text = row.runtime_exception_type
+            if row.runtime_exception_at:
+                exc_text += f" @ {row.runtime_exception_at}"
+        elif row.failure_class:
+            exc_text = row.failure_class
+        else:
+            exc_text = "-"
+        phases_text = (
+            ", ".join(f"{k}={v:.1f}s" for k, v in row.phase_timings_sec.items())
+            if row.phase_timings_sec
+            else "-"
+        )
+        if row.token_usage and "total_tokens" in row.token_usage:
+            tok_text = f"{row.token_usage['total_tokens']:,}"
+        elif row.token_usage:
+            in_tok = row.token_usage.get("prompt_tokens", row.token_usage.get("input_tokens", 0))
+            out_tok = row.token_usage.get(
+                "completion_tokens", row.token_usage.get("output_tokens", 0)
+            )
+            tok_text = f"{in_tok + out_tok:,}"
+        else:
+            tok_text = "-"
+        if row.cost_usd > 0.0:
+            cost_text = f"${row.cost_usd:.4f} ({row.estimated_cost_basis or 'reported'})"
+        elif row.estimated_cost_usd is not None:
+            cost_text = f"~${row.estimated_cost_usd:.4f} ({row.estimated_cost_basis})"
+        else:
+            cost_text = row.estimated_cost_basis or "unavailable"
+        rows.append(
+            {
+                "row_key": f"{idx}:{row.task_id}",
+                "task_id": row.task_id,
+                "primary_pass": "yes" if row.primary_pass else "no",
+                "verifier_reward": (
+                    f"{row.verifier_reward:.2f}" if row.verifier_reward is not None else "-"
+                ),
+                "runtime_exception": exc_text,
+                "conflict": row.dual_outcome_conflict or "-",
+                "phase_timings": phases_text,
+                "latency": f"{row.latency_sec:.1f}" if row.latency_sec is not None else "-",
+                "tokens": tok_text,
+                "cost": cost_text,
+            }
+        )
+    return rows
+
+
+def _detail_expansion() -> None:
+    with ui.expansion("Run, evidence, artifact, and qualification detail", icon="search").classes(
+        "be-card w-full mt-5 p-2"
+    ):
+        detail_run_id = ui.input("Run ID", placeholder="run-…").classes("w-full")
+        with ui.row().classes("items-center gap-3 mt-2"):
+            conflict_badge = ui.badge("0 outcome conflicts", color="grey")
+            op_summary_label = ui.label("").classes("be-mono text-sm")
+        evidence_table = ui.table(
+            columns=[
+                {"name": "task_id", "label": "Task", "field": "task_id", "align": "left"},
+                {"name": "primary_pass", "label": "Pass", "field": "primary_pass"},
+                {
+                    "name": "verifier_reward",
+                    "label": "Verifier Reward",
+                    "field": "verifier_reward",
+                },
+                {
+                    "name": "runtime_exception",
+                    "label": "Runtime Error / Failure",
+                    "field": "runtime_exception",
+                    "align": "left",
+                },
+                {"name": "conflict", "label": "Conflict", "field": "conflict", "align": "left"},
+                {
+                    "name": "phase_timings",
+                    "label": "Phase Timings",
+                    "field": "phase_timings",
+                    "align": "left",
+                },
+                {"name": "latency", "label": "Latency (s)", "field": "latency"},
+                {"name": "tokens", "label": "Tokens", "field": "tokens"},
+                {"name": "cost", "label": "Cost / Est.", "field": "cost", "align": "left"},
+            ],
+            rows=[],
+            row_key="row_key",
+            pagination=25,
+        ).classes("w-full mt-2 be-table")
+        _, detail_result = _json_panel("Validated run detail")
+
+        def detail_action() -> None:
+            try:
+                detail = OPS.run_detail(str(detail_run_id.value or ""))
+                op = detail.operational_summary
+                conflicts = op.dual_outcome_conflict_count if op is not None else 0
+                conflict_badge.text = (
+                    f"{conflicts} runtime error with verifier pass"
+                    if conflicts
+                    else "0 outcome conflicts"
+                )
+                conflict_badge.props(
+                    f"color={'warning' if conflicts else 'positive' if op else 'grey'}"
+                )
+                conflict_badge.update()
+                op_summary_label.text = _format_operational_summary(op)
+                op_summary_label.update()
+                evidence_table.rows = _evidence_table_rows(detail)
+                evidence_table.update()
+                _set_json(detail_result, detail)
+            except (BenchEvalError, OSError, ValueError) as exc:
+                _notify_error(exc)
+
+        ui.button("Load validated detail", icon="manage_search", on_click=detail_action).props(
+            "color=teal"
+        )
+
+
 def runs_page() -> None:
     _shell("Runs & Evidence", "Validated current projection and the one active session")
     session_card, session_code = _json_panel("Active run session")
@@ -390,21 +535,7 @@ def runs_page() -> None:
         {"name": "last_generated_at", "label": "Updated", "field": "last_generated_at"},
     ]
     ui.table(columns=columns, rows=rows, row_key="run_id", pagination=25).classes("w-full mt-5")
-    with ui.expansion("Run, evidence, artifact, and qualification detail", icon="search").classes(
-        "be-card w-full mt-5 p-2"
-    ):
-        detail_run_id = ui.input("Run ID", placeholder="run-…").classes("w-full")
-        _, detail_result = _json_panel("Validated run detail")
-
-        def detail_action() -> None:
-            try:
-                _set_json(detail_result, OPS.run_detail(str(detail_run_id.value or "")))
-            except (BenchEvalError, OSError, ValueError) as exc:
-                _notify_error(exc)
-
-        ui.button("Load validated detail", icon="manage_search", on_click=detail_action).props(
-            "color=teal"
-        )
+    _detail_expansion()
     with ui.expansion("Append legal lifecycle event", icon="edit_note").classes(
         "be-card w-full mt-5 p-2"
     ):
@@ -462,7 +593,13 @@ def compare_page() -> None:
         baseline = ui.input("Baseline evidence JSONL").classes("w-full")
         current = ui.input("Current evidence JSONL").classes("w-full")
         output = ui.input("Exclusive output path").classes("w-full")
-        fmt = ui.select(["markdown", "json"], value="markdown", label="Format")
+        with ui.row().classes("gap-4"):
+            fmt = ui.select(["markdown", "json"], value="markdown", label="Format")
+            mode = ui.select(
+                ["auto", "product"],
+                value="auto",
+                label="Comparison mode",
+            )
         _, result = _json_panel("Comparison artifact")
 
         def action() -> None:
@@ -472,6 +609,7 @@ def compare_page() -> None:
                     Path(str(current.value)),
                     Path(str(output.value)),
                     output_format=fmt.value,
+                    mode="product" if mode.value == "product" else "auto",
                 )
                 _set_json(result, value)
             except (BenchEvalError, OSError, ValueError) as exc:

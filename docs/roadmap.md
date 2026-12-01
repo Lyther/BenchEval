@@ -49,7 +49,7 @@ There are **11 catalog rows / 5 executable benchmarks / 38 model metadata entrie
 
 ### Current product priority (2026-11-30 decisions & `M-OC1`)
 
-**Milestone `M-OC1` — operator decision clarity first.** Answer what solved a task, what failed during execution (preserving runtime errors alongside official rewards rather than flattening them away), how long each phase (`install` / `agent` / `verify`) took, and what a qualified run cost from captured token usage and explicit rate provenance, paired with `pass^k`, `product_comparison`, and relevant U0.5 console views. Broad `U3`/`U4`, Harbor `0.22+` / `swe-bench-pro` V2 (requiring an explicit choice of the 642-task V2 version and split first), Gemini/Grok, and `cybergym` stay behind `M-OC1`.
+**Milestone `M-OC1` — operator decision clarity first (implemented on `feat/m-oc1-operator-clarity`).** Answers what solved a task, what failed during execution (preserving redacted runtime errors, `dual_outcome_conflict`, and official `verifier_reward` rather than flattening them away), how long each phase (`environment_setup`, `agent_setup`, `agent_execution`, `verifier`) took, and what a qualified run cost from captured token usage and dated reference pricing (`config/pricing/2026-12-01.yaml`), paired with unbiased `pass^k`, explicit `--mode product` (`product_comparison`) with strict default `--mode auto` preserved, and U0.5 `Runs & Evidence` / `Compare` console views. Broad `U3`/`U4`, Harbor `0.22+` / `swe-bench-pro` V2 (requiring an explicit choice of the 642-task V2 version and split first), Gemini/Grok, and `cybergym` stay behind `M-OC1`.
 
 Settled 2026-11-30 program decisions:
 
