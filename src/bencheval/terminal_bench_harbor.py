@@ -11,6 +11,7 @@ import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -28,6 +29,7 @@ from bencheval.domain import (
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
 from bencheval.model_binding import ModelBinding, require_snapshot_endpoint
 from bencheval.path_safety import validate_control_plane_instance_id
+from bencheval.redaction import env_secret_values, redact_string
 from bencheval.run_isolation import (
     dir_identity_error,
     open_owned_dir_fd,
@@ -127,6 +129,7 @@ class TerminalBenchInstanceOutcome:
     agent_name: str | None = None
     agent_version: str | None = None
     access_evidence: EffectiveAccessEvidence | None = None
+    token_usage: dict[str, int] | None = None
 
 
 class HarborProcessRunner(Protocol):
@@ -850,6 +853,137 @@ def _agent_identity(parsed: dict[str, object]) -> tuple[str | None, str | None]:
     )
 
 
+_HARBOR_TIMING_PHASES: tuple[str, ...] = (
+    "environment_setup",
+    "agent_setup",
+    "agent_execution",
+    "verifier",
+)
+_EXCEPTION_MSG_MAX_CHARS = 240
+
+
+def _parse_iso_datetime(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _extract_harbor_phase_timings(parsed: dict[str, object]) -> dict[str, float]:
+    timings: dict[str, float] = {}
+    for phase in _HARBOR_TIMING_PHASES:
+        block = parsed.get(phase)
+        if not isinstance(block, dict):
+            continue
+        start = _parse_iso_datetime(block.get("started_at"))
+        finish = _parse_iso_datetime(block.get("finished_at"))
+        if start is None or finish is None:
+            continue
+        if (start.tzinfo is None) != (finish.tzinfo is None):
+            continue
+        sec = (finish - start).total_seconds()
+        if math.isfinite(sec) and sec >= 0.0:
+            timings[phase] = round(sec, 3)
+    return timings
+
+
+def _extract_harbor_exception_summary(parsed: dict[str, object]) -> dict[str, str] | None:
+    exc = parsed.get("exception_info")
+    if not isinstance(exc, dict):
+        return None
+    exc_type_raw = exc.get("exception_type")
+    exc_type = (
+        exc_type_raw.strip()
+        if isinstance(exc_type_raw, str) and exc_type_raw.strip()
+        else "UnknownException"
+    )
+    raw_msg = " ".join(str(exc.get("exception_message") or "").split())
+    summary: dict[str, str] = {"exception_type": exc_type}
+    if raw_msg:
+        summary["exception_message"] = redact_string(
+            raw_msg,
+            extra_secrets=env_secret_values(),
+        )[:_EXCEPTION_MSG_MAX_CHARS]
+    occurred = exc.get("occurred_at")
+    if isinstance(occurred, str) and occurred.strip():
+        summary["occurred_at"] = occurred.strip()
+    return summary
+
+
+def _nonneg_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def _nonneg_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    return f if math.isfinite(f) and f >= 0.0 else None
+
+
+def _has_token_or_cost_metrics(ctx: object) -> bool:
+    if not isinstance(ctx, dict):
+        return False
+    return any(
+        _nonneg_int(ctx.get(k)) is not None
+        for k in ("n_input_tokens", "n_cache_tokens", "n_output_tokens")
+    ) or (_nonneg_float(ctx.get("cost_usd")) is not None)
+
+
+def _extract_harbor_token_usage(
+    parsed: dict[str, object],
+) -> tuple[dict[str, int] | None, float | None]:
+    contexts: list[dict[str, object]] = []
+    top_ctx = parsed.get("agent_result")
+    if isinstance(top_ctx, dict) and _has_token_or_cost_metrics(top_ctx):
+        contexts.append(top_ctx)
+    elif isinstance(parsed.get("step_results"), list):
+        for step in parsed["step_results"]:
+            if isinstance(step, dict) and isinstance(step.get("agent_result"), dict):
+                contexts.append(step["agent_result"])
+    if not contexts:
+        return None, None
+
+    n_input: int | None = None
+    n_cache: int | None = None
+    n_output: int | None = None
+    cost: float | None = None
+    for ctx in contexts:
+        val_in = _nonneg_int(ctx.get("n_input_tokens"))
+        val_cache = _nonneg_int(ctx.get("n_cache_tokens"))
+        val_out = _nonneg_int(ctx.get("n_output_tokens"))
+        val_cost = _nonneg_float(ctx.get("cost_usd"))
+        if val_in is not None:
+            n_input = (n_input or 0) + val_in
+        if val_cache is not None:
+            n_cache = (n_cache or 0) + val_cache
+        if val_out is not None:
+            n_output = (n_output or 0) + val_out
+        if val_cost is not None:
+            cost = (cost or 0.0) + val_cost
+
+    usage: dict[str, int] = {}
+    if n_input is not None:
+        usage["prompt_tokens"] = n_input
+    if n_output is not None:
+        usage["completion_tokens"] = n_output
+    if n_cache is not None:
+        usage["cache_tokens"] = n_cache
+    if n_input is not None and n_output is not None:
+        # Harbor AgentContext documents n_input_tokens as total input including cache.
+        usage["total_tokens"] = n_input + n_output
+    return (usage or None), cost
+
+
 def _harbor_result_has_errors(parsed: dict[str, object]) -> bool:
     if isinstance(parsed.get("exception_info"), dict):
         return True
@@ -918,6 +1052,10 @@ def parse_harbor_instance_outcome(
     cost_usd = 0.0
     agent_name: str | None = None
     agent_version: str | None = None
+    indep_reward: float | None = None
+    phase_timings: dict[str, float] = {}
+    exc_summary: dict[str, str] | None = None
+    token_usage: dict[str, int] | None = None
 
     result_file = _locate_native_result(artifacts_dir, instance_id=instance_id)
     if result_pin is not None:
@@ -964,7 +1102,20 @@ def parse_harbor_instance_outcome(
         else:
             if isinstance(parsed, dict):
                 native = {**native, **parsed}
+                if isinstance(native.get("exception_info"), dict):
+                    secrets = env_secret_values()
+                    sanitized_exc = dict(native["exception_info"])
+                    for field_name in ("exception_message", "exception_traceback"):
+                        val = sanitized_exc.get(field_name)
+                        if isinstance(val, str):
+                            sanitized_exc[field_name] = redact_string(val, extra_secrets=secrets)
+                    native["exception_info"] = sanitized_exc
                 agent_name, agent_version = _agent_identity(parsed)
+                phase_timings = _extract_harbor_phase_timings(parsed)
+                exc_summary = _extract_harbor_exception_summary(parsed)
+                token_usage, agent_cost_usd = _extract_harbor_token_usage(parsed)
+                if "verifier_result" in parsed:
+                    indep_reward = _official_verifier_reward(parsed["verifier_result"])
                 if isinstance(parsed.get("exception_info"), dict):
                     primary_pass = False
                     partial_score = 0.0
@@ -985,7 +1136,7 @@ def parse_harbor_instance_outcome(
                     # Official Harbor trial schema: the verifier reward is the
                     # only verdict authority once the key is present — no
                     # fallback to the legacy top-level booleans.
-                    reward = _official_verifier_reward(parsed["verifier_result"])
+                    reward = indep_reward
                     if reward is None:
                         failure_class = "runtime_output_unparseable"
                         primary_pass = False
@@ -1018,8 +1169,11 @@ def parse_harbor_instance_outcome(
                     failure_class = "runtime_output_unparseable"
                     primary_pass = False
                     partial_score = 0.0
-                if "cost_usd" in parsed and isinstance(parsed["cost_usd"], (int, float)):
-                    cost_usd = float(parsed["cost_usd"])
+                top_cost = _nonneg_float(parsed.get("cost_usd"))
+                if top_cost is not None:
+                    cost_usd = top_cost
+                elif agent_cost_usd is not None:
+                    cost_usd = agent_cost_usd
             else:
                 failure_class = "runtime_output_unparseable"
                 primary_pass = False
@@ -1073,6 +1227,21 @@ def parse_harbor_instance_outcome(
     }
     if harness_version:
         metadata["harness_version"] = harness_version
+    if exc_summary is not None:
+        native["runtime_exception"] = exc_summary
+        metadata["runtime_exception_type"] = exc_summary["exception_type"]
+        if "occurred_at" in exc_summary:
+            metadata["runtime_exception_at"] = exc_summary["occurred_at"]
+    if phase_timings:
+        native["phase_timings_sec"] = phase_timings
+        for phase, sec in phase_timings.items():
+            metadata[f"phase_{phase}_sec"] = f"{sec:.3f}"
+    if indep_reward is not None:
+        native["verifier_reward"] = indep_reward
+        metadata["verifier_reward"] = f"{indep_reward:g}"
+        if not primary_pass and indep_reward == 1.0:
+            native["dual_outcome_conflict"] = "runtime_error_with_verifier_pass"
+            metadata["dual_outcome_conflict"] = "runtime_error_with_verifier_pass"
 
     return TerminalBenchInstanceOutcome(
         instance_id=instance_id,
@@ -1088,6 +1257,7 @@ def parse_harbor_instance_outcome(
         adapter_metadata=metadata,
         agent_name=agent_name,
         agent_version=agent_version,
+        token_usage=token_usage,
     )
 
 

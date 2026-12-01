@@ -485,6 +485,12 @@ def _compare_run(args: argparse.Namespace) -> int:
         render_model_comparison_json,
         render_model_comparison_markdown,
     )
+    from bencheval.pricing import load_pricing
+    from bencheval.product_compare import (
+        compare_product_evidence,
+        render_product_comparison_json,
+        render_product_comparison_markdown,
+    )
     from bencheval.runtime_compare import (
         compare_runtime_evidence,
         is_dual_axis_comparison_drift,
@@ -498,81 +504,113 @@ def _compare_run(args: argparse.Namespace) -> int:
         current = read_evidence_jsonl(Path(args.current))
         output_path = Path(args.output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-
-        if is_dual_axis_comparison_drift(baseline, current):
-            sys.stderr.write(
-                "error: dual-axis drift: hold either model_id or runtime_id constant "
-                "for comparison\n",
-            )
-            return 2
-
-        use_runtime = is_runtime_comparison_evidence(baseline, current)
-        use_model = not use_runtime and is_model_comparison_evidence(baseline, current)
+        mode = getattr(args, "mode", "auto")
+        pricing_arg = getattr(args, "pricing", None)
         fmt = "json" if args.format == "json" else "markdown"
-        if use_model:
-            model_report = compare_model_evidence(baseline, current)
+
+        if mode == "product":
+            pricing_sheet = load_pricing(pricing_arg) if pricing_arg is not None else None
+            product_report = compare_product_evidence(
+                baseline,
+                current,
+                pricing_sheet=pricing_sheet,
+            )
             if fmt == "json":
                 output_path.write_text(
-                    render_model_comparison_json(model_report),
+                    render_product_comparison_json(product_report),
                     encoding="utf-8",
                 )
             else:
                 output_path.write_text(
-                    render_model_comparison_markdown(model_report),
+                    render_product_comparison_markdown(product_report),
                     encoding="utf-8",
                 )
             payload = {
-                "mode": "model",
+                "mode": "product",
                 "baseline": str(Path(args.baseline).resolve()),
                 "current": str(Path(args.current).resolve()),
                 "format": fmt,
                 "output": str(output_path.resolve()),
-                "interpretation_label": model_report.interpretation_label,
-                "pass_rate_delta": model_report.pass_rate_delta,
-                "comparison_valid": model_report.validity.valid,
+                "interpretation_label": product_report.interpretation_label,
+                "varied_axes": list(product_report.varied_axes),
+                "pass_rate_delta": product_report.pass_rate_delta,
+                "comparison_valid": product_report.validity.valid,
             }
-            comparison_valid = model_report.validity.valid
-        elif use_runtime:
-            runtime_report = compare_runtime_evidence(baseline, current)
-            if fmt == "json":
-                output_path.write_text(
-                    render_runtime_comparison_json(runtime_report),
-                    encoding="utf-8",
-                )
-            else:
-                output_path.write_text(
-                    render_runtime_comparison_markdown(runtime_report),
-                    encoding="utf-8",
-                )
-            payload = {
-                "mode": "runtime",
-                "baseline": str(Path(args.baseline).resolve()),
-                "current": str(Path(args.current).resolve()),
-                "format": fmt,
-                "output": str(output_path.resolve()),
-                "interpretation_label": runtime_report.interpretation_label,
-                "pass_rate_delta": runtime_report.pass_rate_delta,
-                "comparison_valid": runtime_report.validity.valid,
-            }
-            comparison_valid = runtime_report.validity.valid
+            comparison_valid = product_report.validity.valid
         else:
-            report = compare_evidence_runs(baseline, current)
-            if fmt == "json":
-                output_path.write_text(render_comparison_json(report), encoding="utf-8")
+            if is_dual_axis_comparison_drift(baseline, current):
+                sys.stderr.write(
+                    "error: dual-axis drift: hold either model_id or runtime_id constant "
+                    "for comparison\n",
+                )
+                return 2
+
+            use_runtime = is_runtime_comparison_evidence(baseline, current)
+            use_model = not use_runtime and is_model_comparison_evidence(baseline, current)
+            if use_model:
+                model_report = compare_model_evidence(baseline, current)
+                if fmt == "json":
+                    output_path.write_text(
+                        render_model_comparison_json(model_report),
+                        encoding="utf-8",
+                    )
+                else:
+                    output_path.write_text(
+                        render_model_comparison_markdown(model_report),
+                        encoding="utf-8",
+                    )
+                payload = {
+                    "mode": "model",
+                    "baseline": str(Path(args.baseline).resolve()),
+                    "current": str(Path(args.current).resolve()),
+                    "format": fmt,
+                    "output": str(output_path.resolve()),
+                    "interpretation_label": model_report.interpretation_label,
+                    "pass_rate_delta": model_report.pass_rate_delta,
+                    "comparison_valid": model_report.validity.valid,
+                }
+                comparison_valid = model_report.validity.valid
+            elif use_runtime:
+                runtime_report = compare_runtime_evidence(baseline, current)
+                if fmt == "json":
+                    output_path.write_text(
+                        render_runtime_comparison_json(runtime_report),
+                        encoding="utf-8",
+                    )
+                else:
+                    output_path.write_text(
+                        render_runtime_comparison_markdown(runtime_report),
+                        encoding="utf-8",
+                    )
+                payload = {
+                    "mode": "runtime",
+                    "baseline": str(Path(args.baseline).resolve()),
+                    "current": str(Path(args.current).resolve()),
+                    "format": fmt,
+                    "output": str(output_path.resolve()),
+                    "interpretation_label": runtime_report.interpretation_label,
+                    "pass_rate_delta": runtime_report.pass_rate_delta,
+                    "comparison_valid": runtime_report.validity.valid,
+                }
+                comparison_valid = runtime_report.validity.valid
             else:
-                output_path.write_text(render_comparison_markdown(report), encoding="utf-8")
-            payload = {
-                "mode": "legacy",
-                "baseline": str(Path(args.baseline).resolve()),
-                "current": str(Path(args.current).resolve()),
-                "format": fmt,
-                "output": str(output_path.resolve()),
-                "pass_rate_delta": report.pass_rate_delta,
-                "comparison_valid": report.comparison_valid,
-                "interpretation_label": report.interpretation_label,
-                "validity_reasons": list(report.validity_reasons),
-            }
-            comparison_valid = report.comparison_valid
+                report = compare_evidence_runs(baseline, current)
+                if fmt == "json":
+                    output_path.write_text(render_comparison_json(report), encoding="utf-8")
+                else:
+                    output_path.write_text(render_comparison_markdown(report), encoding="utf-8")
+                payload = {
+                    "mode": "legacy",
+                    "baseline": str(Path(args.baseline).resolve()),
+                    "current": str(Path(args.current).resolve()),
+                    "format": fmt,
+                    "output": str(output_path.resolve()),
+                    "pass_rate_delta": report.pass_rate_delta,
+                    "comparison_valid": report.comparison_valid,
+                    "interpretation_label": report.interpretation_label,
+                    "validity_reasons": list(report.validity_reasons),
+                }
+                comparison_valid = report.comparison_valid
         sys.stdout.write(json.dumps(payload, indent=2) + "\n")
         # Pilot proof treats a zero exit as a successful comparison; invalid
         # model/runtime comparisons must not look green (F005).
@@ -586,11 +624,18 @@ def _compare_run(args: argparse.Namespace) -> int:
 
 
 def _report_generate(args: argparse.Namespace) -> int:
+    from bencheval.pricing import load_pricing
+
     evidence_path = Path(args.evidence)
     output_path = Path(args.output)
     try:
+        pricing_arg = getattr(args, "pricing", None)
+        pricing_sheet = load_pricing(pricing_arg) if pricing_arg is not None else None
         records = read_evidence_jsonl(evidence_path)
-        report_md = generate_evidence_report_with_runtime_panel(records)
+        report_md = generate_evidence_report_with_runtime_panel(
+            records,
+            pricing_sheet=pricing_sheet,
+        )
     except BenchEvalError as e:
         sys.stderr.write(f"error: {e}\n")
         return 1
@@ -1145,6 +1190,7 @@ def _build_parser() -> argparse.ArgumentParser:
     report = sub.add_parser("report", help="Generate markdown report from evidence JSONL")
     report.add_argument("evidence")
     report.add_argument("--output", required=True)
+    report.add_argument("--pricing", type=Path, default=None, help="Optional dated pricing YAML")
     report.set_defaults(handler=_report_generate)
 
     compare = sub.add_parser("compare", help="Compare two evidence JSONL files")
@@ -1152,6 +1198,13 @@ def _build_parser() -> argparse.ArgumentParser:
     compare.add_argument("current")
     compare.add_argument("--output", required=True)
     compare.add_argument("--format", choices=("markdown", "json", "md"), default="markdown")
+    compare.add_argument(
+        "--mode",
+        choices=("auto", "product"),
+        default="auto",
+        help="Comparison mode: auto (single-axis strict) or product (cross-stack)",
+    )
+    compare.add_argument("--pricing", type=Path, default=None, help="Optional dated pricing YAML")
     compare.set_defaults(handler=_compare_run)
 
     export = sub.add_parser("export", help="Export evidence to warehouse tables")

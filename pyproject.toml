@@ -17,11 +17,12 @@ bencheval = "bencheval.cli:main"
 # `uv tool install` is one-click: no exported bundle, no BENCHEVAL_HOME, no rsync.
 # `bencheval.paths.repo_root()` resolves this via importlib.resources when there is
 # no checkout or BENCHEVAL_HOME. Mirrors scripts/export-config-bundle.sh's subset
-# (selftest fixtures and editable-only pricing are intentionally excluded).
+# (selftest fixtures remain excluded).
 [tool.hatch.build.targets.wheel.force-include]
 "config/benchmarks.yaml" = "bencheval/_bundled/config/benchmarks.yaml"
 "config/models.yaml" = "bencheval/_bundled/config/models.yaml"
 "config/bfcl-v4-supported-models.yaml" = "bencheval/_bundled/config/bfcl-v4-supported-models.yaml"
+"config/pricing" = "bencheval/_bundled/config/pricing"
 "config/runtimes" = "bencheval/_bundled/config/runtimes"
 "config/providers" = "bencheval/_bundled/config/providers"
 "config/agents" = "bencheval/_bundled/config/agents"

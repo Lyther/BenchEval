@@ -141,6 +141,32 @@ class EvidenceSummaryDTO(ViewDTO):
     cost_usd: float
     cost_basis: str | None
     artifacts: tuple[str, ...]
+    latency_sec: float | None = None
+    verifier_reward: float | None = None
+    runtime_exception_type: str | None = None
+    runtime_exception_message: str | None = None
+    runtime_exception_at: str | None = None
+    dual_outcome_conflict: str | None = None
+    phase_timings_sec: dict[str, float] = Field(default_factory=dict)
+    token_usage: dict[str, int] | None = None
+    estimated_cost_usd: float | None = None
+    estimated_cost_basis: str | None = None
+    pricing_version: str | None = None
+
+
+class OperationalSummaryDTO(ViewDTO):
+    pass_count: int
+    eligible_count: int
+    invalid_count: int
+    dual_outcome_conflict_count: int
+    total_latency_sec: float
+    phase_timings_sec: dict[str, float] = Field(default_factory=dict)
+    pass_hat_k: dict[int, float] = Field(default_factory=dict)
+    total_tokens: int = 0
+    unattributed_tokens: int = 0
+    estimated_cost_usd: float | None = None
+    estimated_cost_basis: str | None = None
+    pricing_version: str | None = None
 
 
 class QualificationViewDTO(ViewDTO):
@@ -157,6 +183,7 @@ class RunDetailDTO(ViewDTO):
     evidence_truncated: bool
     qualification: QualificationViewDTO | None
     actions: tuple[ActionDTO, ...]
+    operational_summary: OperationalSummaryDTO | None = None
 
 
 class ArtifactResultDTO(ViewDTO):

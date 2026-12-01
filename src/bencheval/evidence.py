@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -215,3 +217,109 @@ class JsonlEvidenceSink:
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("a", encoding="utf-8") as f:
             f.write(line)
+
+
+_PHASE_NAMES: tuple[str, ...] = (
+    "environment_setup",
+    "agent_setup",
+    "agent_execution",
+    "verifier",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceDiagnostics:
+    """Normalized operational diagnostics extracted from one ``EvidenceRecord``."""
+
+    verifier_reward: float | None
+    runtime_exception_type: str | None
+    runtime_exception_message: str | None
+    runtime_exception_at: str | None
+    dual_outcome_conflict: str | None
+    phase_timings_sec: dict[str, float]
+
+
+def _finite_nonneg_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    f = float(value)
+    return f if math.isfinite(f) and f >= 0.0 else None
+
+
+def extract_record_diagnostics(record: EvidenceRecord) -> EvidenceDiagnostics:
+    """Read dual outcome, exception summary, and phase timings from an evidence row."""
+    native = record.native_score or {}
+    meta = record.adapter_metadata
+
+    reward = _finite_nonneg_float(native.get("verifier_reward"))
+    if reward is None and "verifier_reward" in meta:
+        try:
+            parsed = float(meta["verifier_reward"])
+        except ValueError:
+            parsed = float("nan")
+        if math.isfinite(parsed) and 0.0 <= parsed <= 1.0:
+            reward = parsed
+
+    exc_type: str | None = None
+    exc_msg: str | None = None
+    exc_at: str | None = None
+    raw_exc = native.get("runtime_exception")
+    if isinstance(raw_exc, dict):
+        et = raw_exc.get("exception_type")
+        em = raw_exc.get("exception_message")
+        ea = raw_exc.get("occurred_at")
+        if isinstance(et, str) and et:
+            exc_type = et
+        if isinstance(em, str) and em:
+            exc_msg = em
+        if isinstance(ea, str) and ea:
+            exc_at = ea
+    if exc_type is None and meta.get("runtime_exception_type"):
+        exc_type = meta["runtime_exception_type"]
+    if exc_at is None and meta.get("runtime_exception_at"):
+        exc_at = meta["runtime_exception_at"]
+
+    conflict_raw = native.get("dual_outcome_conflict")
+    conflict = (
+        conflict_raw
+        if isinstance(conflict_raw, str) and conflict_raw
+        else (meta.get("dual_outcome_conflict") or None)
+    )
+
+    timings: dict[str, float] = {}
+    raw_timings = native.get("phase_timings_sec")
+    if isinstance(raw_timings, dict):
+        for phase in _PHASE_NAMES:
+            val = _finite_nonneg_float(raw_timings.get(phase))
+            if val is not None:
+                timings[phase] = val
+    for phase in _PHASE_NAMES:
+        if phase in timings:
+            continue
+        raw_str = meta.get(f"phase_{phase}_sec")
+        if raw_str is not None:
+            try:
+                val = float(raw_str)
+            except ValueError:
+                continue
+            if math.isfinite(val) and val >= 0.0:
+                timings[phase] = round(val, 3)
+
+    return EvidenceDiagnostics(
+        verifier_reward=reward,
+        runtime_exception_type=exc_type,
+        runtime_exception_message=exc_msg,
+        runtime_exception_at=exc_at,
+        dual_outcome_conflict=conflict,
+        phase_timings_sec=timings,
+    )
+
+
+def aggregate_phase_timings(records: Sequence[EvidenceRecord]) -> dict[str, float]:
+    """Sum phase timings in canonical order across records carrying phase data."""
+    totals: dict[str, float] = {}
+    for record in records:
+        timings = extract_record_diagnostics(record).phase_timings_sec
+        for phase, sec in timings.items():
+            totals[phase] = totals.get(phase, 0.0) + sec
+    return {phase: round(totals[phase], 3) for phase in _PHASE_NAMES if phase in totals}

@@ -23,6 +23,7 @@ from bencheval.application.dto import (
     DoctorCheckDTO,
     DoctorViewDTO,
     EvidenceSummaryDTO,
+    OperationalSummaryDTO,
     PlanPreviewDTO,
     PlanRequestDTO,
     ProofViewDTO,
@@ -44,7 +45,13 @@ from bencheval.benchmark_registry import (
 from bencheval.control_plane_executor import diagnostic_capable_benchmark, execute_control_plane_run
 from bencheval.doctor import run_doctor, run_native_doctor, run_pilot_doctor, run_plan_doctor
 from bencheval.domain import RunPlan
-from bencheval.evidence import read_evidence_jsonl
+from bencheval.evidence import (
+    EvidenceRecord,
+    aggregate_phase_timings,
+    eligible_for_pass_at_k,
+    extract_record_diagnostics,
+    read_evidence_jsonl,
+)
 from bencheval.evidence_compare import (
     compare_evidence_runs,
     render_comparison_json,
@@ -70,6 +77,18 @@ from bencheval.model_compare import (
 )
 from bencheval.model_registry import load_model_registry
 from bencheval.paths import repo_root
+from bencheval.pricing import (
+    PricingSheet,
+    estimate_record_cost,
+    estimate_records_cost,
+    load_default_pricing,
+    load_pricing,
+)
+from bencheval.product_compare import (
+    compare_product_evidence,
+    render_product_comparison_json,
+    render_product_comparison_markdown,
+)
 from bencheval.proof_bundle import (
     default_proofs_dir,
     export_private_proof,
@@ -78,6 +97,7 @@ from bencheval.proof_bundle import (
     scan_private_proofs,
 )
 from bencheval.provider_registry import load_provider_catalog
+from bencheval.redaction import env_secret_values, redact_string
 from bencheval.report import generate_evidence_report_with_runtime_panel
 from bencheval.run_bundle import RedactionMode, export_run_bundle
 from bencheval.run_isolation import open_untrusted_regular_leaf
@@ -89,12 +109,14 @@ from bencheval.runtime_compare import (
     render_runtime_comparison_markdown,
 )
 from bencheval.runtime_registry import load_runtime_catalog
+from bencheval.stats import aggregate_pass_hat_k
 from bencheval.swebench_adapter import SWEBENCH_ADAPTER_ID, default_swebench_process_runner
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from bencheval.exposure_selection import ExposureSelection
 
 CompareFormat = Literal["markdown", "json"]
+CompareMode = Literal["auto", "product"]
 ExposureFormat = Literal["markdown", "json"]
 ExposureAnalysis = Literal["raw_only", "declared"]
 
@@ -103,6 +125,35 @@ def proof_inventory_counts(proofs: tuple[ProofViewDTO, ...]) -> tuple[int, int]:
     """Return verified and corrupt proof counts for truthful UI projections."""
     verified = sum(row.verified for row in proofs)
     return verified, len(proofs) - verified
+
+
+def _build_operational_summary(
+    records: list[EvidenceRecord],
+    *,
+    pricing_sheet: PricingSheet | None,
+) -> OperationalSummaryDTO | None:
+    if not records:
+        return None
+    eligible = [row for row in records if eligible_for_pass_at_k(row)]
+    conflict_count = sum(
+        1 for row in records if extract_record_diagnostics(row).dual_outcome_conflict is not None
+    )
+    est = estimate_records_cost(records, pricing_sheet)
+    pass_hat = {k: round(val, 6) for k, (val, _) in sorted(aggregate_pass_hat_k(records).items())}
+    return OperationalSummaryDTO(
+        pass_count=sum(1 for row in eligible if row.primary_pass),
+        eligible_count=len(eligible),
+        invalid_count=len(records) - len(eligible),
+        dual_outcome_conflict_count=conflict_count,
+        total_latency_sec=round(sum(row.latency_sec for row in records), 3),
+        phase_timings_sec=aggregate_phase_timings(records),
+        pass_hat_k=pass_hat,
+        total_tokens=est.total_tokens,
+        unattributed_tokens=est.unattributed_tokens,
+        estimated_cost_usd=est.estimated_usd,
+        estimated_cost_basis=est.basis,
+        pricing_version=est.pricing_version,
+    )
 
 
 def _normalized_output_selection(value: str | None) -> str | None:
@@ -649,24 +700,49 @@ class OperatorOperations:
             if row.run_id == run_id
         )
         records = read_evidence_jsonl(Path(summary.evidence_path)) if summary.evidence_path else []
-        evidence = tuple(
-            EvidenceSummaryDTO(
-                task_id=row.task_id,
-                instance_id=row.instance_id,
-                primary_pass=row.primary_pass,
-                partial_score=row.partial_score,
-                failure_class=row.failure_class,
-                attempt_validity=row.attempt_validity,
-                interpretation_label=row.interpretation_label,
-                cost_usd=row.cost_usd,
-                cost_basis=row.adapter_metadata.get("cost_basis"),
-                artifacts=tuple(
-                    [*row.artifact_paths]
-                    + ([row.verifier_log_path] if row.verifier_log_path else []),
+        pricing_sheet = (
+            load_default_pricing() if any(bool(row.token_usage) for row in records) else None
+        )
+        secrets = env_secret_values()
+        evidence_rows: list[EvidenceSummaryDTO] = []
+        for row in records[:200]:
+            diag = extract_record_diagnostics(row)
+            row_cost = estimate_record_cost(row, pricing_sheet)
+            exc_msg = (
+                redact_string(diag.runtime_exception_message, extra_secrets=secrets)
+                if diag.runtime_exception_message
+                else None
+            )
+            evidence_rows.append(
+                EvidenceSummaryDTO(
+                    task_id=row.task_id,
+                    instance_id=row.instance_id,
+                    primary_pass=row.primary_pass,
+                    partial_score=row.partial_score,
+                    failure_class=row.failure_class,
+                    attempt_validity=row.attempt_validity,
+                    interpretation_label=row.interpretation_label,
+                    cost_usd=row.cost_usd,
+                    cost_basis=row.adapter_metadata.get("cost_basis"),
+                    artifacts=tuple(
+                        [*row.artifact_paths]
+                        + ([row.verifier_log_path] if row.verifier_log_path else []),
+                    ),
+                    latency_sec=row.latency_sec,
+                    verifier_reward=diag.verifier_reward,
+                    runtime_exception_type=diag.runtime_exception_type,
+                    runtime_exception_message=exc_msg,
+                    runtime_exception_at=diag.runtime_exception_at,
+                    dual_outcome_conflict=diag.dual_outcome_conflict,
+                    phase_timings_sec=dict(diag.phase_timings_sec),
+                    token_usage=dict(row.token_usage) if row.token_usage is not None else None,
+                    estimated_cost_usd=row_cost.estimated_usd,
+                    estimated_cost_basis=row_cost.basis,
+                    pricing_version=row_cost.pricing_version,
                 ),
             )
-            for row in records[:200]
-        )
+        evidence = tuple(evidence_rows)
+        operational_summary = _build_operational_summary(records, pricing_sheet=pricing_sheet)
         qualification = self.qualify(Path(summary.evidence_path)) if summary.evidence_path else None
         has_evidence = bool(records)
         actions = (
@@ -699,6 +775,7 @@ class OperatorOperations:
             evidence_truncated=len(records) > len(evidence),
             qualification=qualification,
             actions=actions,
+            operational_summary=operational_summary,
         )
 
     def register(
@@ -788,12 +865,27 @@ class OperatorOperations:
             raise BenchEvalError(str(exc)) from exc
         return next(row for row in self.runs(manifest_path) if row.run_id == run_id)
 
-    def report(self, evidence_path: Path, output_path: Path) -> ArtifactResultDTO:
+    def report(
+        self,
+        evidence_path: Path,
+        output_path: Path,
+        *,
+        pricing_path: Path | None = None,
+    ) -> ArtifactResultDTO:
         symlink = _symlink_component(output_path)
         if symlink is not None:
             raise BenchEvalError(f"report output contains a symlink component: {symlink}")
+        pricing_sheet: PricingSheet | None = None
+        if pricing_path is not None:
+            p_symlink = _symlink_component(pricing_path)
+            if p_symlink is not None:
+                raise BenchEvalError(f"pricing path contains a symlink component: {p_symlink}")
+            pricing_sheet = load_pricing(pricing_path)
         records = read_evidence_jsonl(evidence_path)
-        _write_exclusive(output_path, generate_evidence_report_with_runtime_panel(records))
+        _write_exclusive(
+            output_path,
+            generate_evidence_report_with_runtime_panel(records, pricing_sheet=pricing_sheet),
+        )
         return _artifact(output_path, role="report")
 
     def compare(
@@ -803,40 +895,61 @@ class OperatorOperations:
         output_path: Path,
         *,
         output_format: CompareFormat,
+        mode: CompareMode = "auto",
+        pricing_path: Path | None = None,
     ) -> ArtifactResultDTO:
         symlink = _symlink_component(output_path)
         if symlink is not None:
             raise BenchEvalError(f"comparison output contains a symlink component: {symlink}")
+        pricing_sheet: PricingSheet | None = None
+        if pricing_path is not None:
+            p_symlink = _symlink_component(pricing_path)
+            if p_symlink is not None:
+                raise BenchEvalError(f"pricing path contains a symlink component: {p_symlink}")
+            pricing_sheet = load_pricing(pricing_path)
         baseline = read_evidence_jsonl(baseline_path)
         current = read_evidence_jsonl(current_path)
-        if is_dual_axis_comparison_drift(baseline, current):
-            raise BenchEvalError("dual-axis drift: hold model or runtime constant")
-        use_runtime = is_runtime_comparison_evidence(baseline, current)
-        use_model = not use_runtime and is_model_comparison_evidence(baseline, current)
-        if use_model:
-            result = compare_model_evidence(baseline, current)
-            text = (
-                render_model_comparison_json(result)
-                if output_format == "json"
-                else render_model_comparison_markdown(result)
+        if mode == "product":
+            result = compare_product_evidence(
+                baseline,
+                current,
+                pricing_sheet=pricing_sheet,
             )
-            valid = result.validity.valid
-        elif use_runtime:
-            result = compare_runtime_evidence(baseline, current)
             text = (
-                render_runtime_comparison_json(result)
+                render_product_comparison_json(result)
                 if output_format == "json"
-                else render_runtime_comparison_markdown(result)
+                else render_product_comparison_markdown(result)
             )
             valid = result.validity.valid
         else:
-            result = compare_evidence_runs(baseline, current)
-            text = (
-                render_comparison_json(result)
-                if output_format == "json"
-                else render_comparison_markdown(result)
-            )
-            valid = result.comparison_valid
+            if is_dual_axis_comparison_drift(baseline, current):
+                raise BenchEvalError("dual-axis drift: hold model or runtime constant")
+            use_runtime = is_runtime_comparison_evidence(baseline, current)
+            use_model = not use_runtime and is_model_comparison_evidence(baseline, current)
+            if use_model:
+                result = compare_model_evidence(baseline, current)
+                text = (
+                    render_model_comparison_json(result)
+                    if output_format == "json"
+                    else render_model_comparison_markdown(result)
+                )
+                valid = result.validity.valid
+            elif use_runtime:
+                result = compare_runtime_evidence(baseline, current)
+                text = (
+                    render_runtime_comparison_json(result)
+                    if output_format == "json"
+                    else render_runtime_comparison_markdown(result)
+                )
+                valid = result.validity.valid
+            else:
+                result = compare_evidence_runs(baseline, current)
+                text = (
+                    render_comparison_json(result)
+                    if output_format == "json"
+                    else render_comparison_markdown(result)
+                )
+                valid = result.comparison_valid
         _write_exclusive(output_path, text)
         artifact = _artifact(output_path, role="comparison")
         details: tuple[str, ...] = ()

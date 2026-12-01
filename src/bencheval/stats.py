@@ -1,8 +1,13 @@
-"""Wilson / Newcombe interval helpers for evidence compare (no scipy)."""
+"""Wilson / Newcombe intervals and pass^k reliability helpers (no scipy)."""
 
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from bencheval.evidence import EvidenceRecord
 
 Z_95 = 1.96
 
@@ -58,4 +63,74 @@ def exact_binomial_two_sided(b: int, c: int) -> float:
     return min(1.0, 2.0 * tail)
 
 
-__all__ = ["Z_95", "exact_binomial_two_sided", "newcombe_diff", "wilson"]
+def _validate_pass_k_args(c: int, n: int, k: int) -> None:
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in (c, n, k)):
+        raise ValueError("c, n, and k must be integers")
+    if n <= 0 or c < 0 or c > n or k < 1 or k > n:
+        raise ValueError(
+            f"invalid pass@k/pass^k arguments: c={c}, n={n}, k={k} "
+            "(require n > 0, 0 <= c <= n, 1 <= k <= n)",
+        )
+
+
+def pass_hat_k(c: int, n: int, k: int) -> float:
+    """Unbiased pass^k: probability all ``k`` draws without replacement succeed."""
+    _validate_pass_k_args(c, n, k)
+    if c < k:
+        return 0.0
+    return math.comb(c, k) / math.comb(n, k)
+
+
+def pass_at_k(c: int, n: int, k: int) -> float:
+    """Unbiased pass@k: probability at least one of ``k`` draws succeeds."""
+    _validate_pass_k_args(c, n, k)
+    if n - c < k:
+        return 1.0
+    return 1.0 - math.comb(n - c, k) / math.comb(n, k)
+
+
+def aggregate_pass_hat_k(
+    records: Sequence[EvidenceRecord],
+    *,
+    ks: Sequence[int] | None = None,
+) -> dict[int, tuple[float, int]]:
+    """Average ``pass^k`` across tasks with at least ``k`` eligible attempts."""
+    from bencheval.evidence import eligible_for_pass_at_k
+
+    eligible = [r for r in records if eligible_for_pass_at_k(r)]
+    if not eligible:
+        return {}
+    by_task: dict[str, tuple[int, int]] = {}
+    for record in eligible:
+        key = record.instance_id or record.task_id
+        c, n = by_task.get(key, (0, 0))
+        by_task[key] = (c + (1 if record.primary_pass else 0), n + 1)
+
+    max_n = max(n for _, n in by_task.values())
+    if ks is None:
+        target_ks = list(range(1, max_n + 1))
+    else:
+        validated: list[int] = []
+        for k in ks:
+            if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+                raise ValueError(f"k values must be positive integers, got {k!r}")
+            validated.append(k)
+        target_ks = sorted(set(validated))
+
+    out: dict[int, tuple[float, int]] = {}
+    for k in target_ks:
+        vals = [pass_hat_k(c, n, k) for c, n in by_task.values() if n >= k]
+        if vals:
+            out[k] = (sum(vals) / len(vals), len(vals))
+    return out
+
+
+__all__ = [
+    "Z_95",
+    "aggregate_pass_hat_k",
+    "exact_binomial_two_sided",
+    "newcombe_diff",
+    "pass_at_k",
+    "pass_hat_k",
+    "wilson",
+]

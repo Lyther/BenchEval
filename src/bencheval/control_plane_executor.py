@@ -638,6 +638,7 @@ def _evidence_from_outcome(
         retrieval_audit=(
             outcome.access_evidence.retrieval_audit if outcome.access_evidence is not None else None
         ),
+        token_usage=outcome.token_usage,
     )
 
 
