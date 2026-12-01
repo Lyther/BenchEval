@@ -54,6 +54,7 @@ import yaml
 
 from bencheval.benchmark_plan import plan_control_plane
 from bencheval.benchmark_registry import HfDatasetSnapshotIdentity, load_benchmark_catalog
+from bencheval.cli import main as cli_main
 from bencheval.control_plane_executor import execute_control_plane_run
 from bencheval.cybermetric_adapter import (
     ANSWER_PATTERN,
@@ -97,8 +98,10 @@ from bencheval.evidence import (
     eligible_for_pass_at_k,
 )
 from bencheval.exceptions import BenchEvalError
+from bencheval.live_proof import qualify_lane
 from bencheval.model_compare import assess_model_comparison_validity, is_model_comparison_evidence
 from bencheval.paths import repo_root, validate_config_bundle
+from bencheval.proof_bundle import export_private_proof, verify_private_proof
 from bencheval.provenance_gates import is_captured_harness_version, is_provisional_benchmark_version
 from bencheval.provider_registry import OpenAICompatibleLaunch, resolve_openai_compatible_launch
 from bencheval.slice_manifest import load_slice_manifest, slice_instance_ids, slices_for_benchmark
@@ -1088,16 +1091,37 @@ def test_run_slice_stops_launching_when_the_run_envelope_is_exhausted(
 # --- 6. catalog, slice, planner and doctor registration ------------------------------------
 
 
-def test_catalog_row_is_a_pinned_non_executable_cybersecurity_benchmark() -> None:
+def test_catalog_row_is_a_pinned_admitted_cybersecurity_benchmark() -> None:
     entry = load_benchmark_catalog().by_id_or_alias(CYBERMETRIC_BENCHMARK_ID)
     assert entry.id == CYBERMETRIC_BENCHMARK_ID
     assert entry.adapter_id == CYBERMETRIC_ADAPTER_ID
-    assert entry.executable is False
+    assert entry.executable is True
     assert entry.category == "cybersecurity"
     assert entry.task_count == 500
     assert entry.public_indexed is True
     assert entry.identity == DATASET_PIN
-    assert entry.default_slice == CYBERMETRIC_SLICE_ID
+    assert entry.default_slice == "smoke-5"
+
+
+def test_smoke_5_slice_pins_five_content_ids() -> None:
+    manifests = {m.slice.id: m for m in slices_for_benchmark(CYBERMETRIC_BENCHMARK_ID)}
+    assert "smoke-5" in manifests
+    smoke = manifests["smoke-5"]
+    full = manifests[CYBERMETRIC_SLICE_ID]
+    assert smoke.slice.selection_policy == "fixed_instance_ids"
+    assert smoke.slice.purpose == "adapter_smoke"
+    assert smoke.slice.valid_for == ("adapter_smoke",)
+    assert "benchmark_native_claim" in smoke.slice.invalid_for
+    assert "model_comparison" in smoke.slice.invalid_for
+    assert smoke.labels.contamination_warning is True
+    smoke_path = next(p for p in _slice_paths() if load_slice_manifest(p).slice.id == "smoke-5")
+    full_path = next(
+        p for p in _slice_paths() if load_slice_manifest(p).slice.id == CYBERMETRIC_SLICE_ID
+    )
+    smoke_ids = slice_instance_ids(smoke, smoke_path)
+    full_ids = set(slice_instance_ids(full, full_path))
+    assert len(smoke_ids) == 5 and len(set(smoke_ids)) == 5
+    assert set(smoke_ids).issubset(full_ids)
 
 
 def test_slice_pins_all_500_content_ids_for_model_comparison() -> None:
@@ -1153,7 +1177,7 @@ def test_the_real_planner_produces_the_lane_model_only() -> None:
         slice_id=CYBERMETRIC_SLICE_ID,
         runtime_id=None,
         model_id=_BASELINE_MODEL,
-        diagnostic=True,
+        diagnostic=False,
     )
     assert plan.adapter_id == CYBERMETRIC_ADAPTER_ID
     assert plan.harness_kind == CYBERMETRIC_HARNESS_KIND
@@ -1163,9 +1187,28 @@ def test_the_real_planner_produces_the_lane_model_only() -> None:
     assert plan.model_binding_snapshot is not None
     assert plan.model_binding_snapshot.provider_id == "bytellm"
 
+    smoke_plan = plan_control_plane(
+        benchmark_id=CYBERMETRIC_BENCHMARK_ID,
+        slice_id="smoke-5",
+        runtime_id=None,
+        model_id=_BASELINE_MODEL,
+    )
+    assert smoke_plan.slice_id == "smoke-5"
+    assert smoke_plan.diagnostic is False
+    assert len(smoke_plan.instances) == 5
 
-@pytest.mark.parametrize("scaffold", [{"runtime_id": "claude-code"}, {"agent_id": "terminus-2"}])
-def test_the_planner_refuses_a_runtime_or_agent_for_the_model_only_lane(scaffold) -> None:
+
+@pytest.mark.parametrize(
+    ("scaffold", "diagnostic"),
+    [
+        ({"runtime_id": "claude-code"}, False),
+        ({"agent_id": "terminus-2"}, True),
+    ],
+)
+def test_the_planner_refuses_a_runtime_or_agent_for_the_model_only_lane(
+    scaffold: dict[str, str],
+    diagnostic: bool,
+) -> None:
     """Refused *because* the lane is model-only -- an unknown-benchmark refusal is not this."""
     with pytest.raises(BenchEvalError, match=r"model-only|does not support harness"):
         plan_control_plane(
@@ -1174,7 +1217,7 @@ def test_the_planner_refuses_a_runtime_or_agent_for_the_model_only_lane(scaffold
             runtime_id=scaffold.get("runtime_id"),
             agent_id=scaffold.get("agent_id"),
             model_id=_BASELINE_MODEL,
-            diagnostic=True,
+            diagnostic=diagnostic,
         )
 
 
@@ -1245,7 +1288,7 @@ def test_execute_writes_one_scored_row_per_question_with_honest_labels(
         assert row.harness_version == cybermetric_harness_version()
         assert row.benchmark_version == cybermetric_benchmark_identity(snap.identity)
         assert row.interpretation_label == "diagnostic"
-        assert row.verifier_integrity_label != "native" and row.verifier_log_path is None
+        assert row.verifier_integrity_label == "bencheval" and row.verifier_log_path is None
         assert row.cost_usd == 0.0 and row.adapter_metadata["reported_cost_usd"] == "unavailable"
         assert row.token_usage is not None and row.token_usage["total_tokens"] > 0
         assert row.provider_id == "bytellm" and row.provider_config_hash
@@ -1268,6 +1311,7 @@ def test_execute_marks_a_transport_failure_ineligible_without_retrying_it(
     rows, _ = _execute(tmp_path, plan, runner, name="infra")
     row = next(r for r in rows if r.task_id == dataset.questions[3].instance_id)
     assert row.failure_class == "remote_infra_failure"
+    assert row.verifier_integrity_label is None
     assert eligible_for_pass_at_k(row) is False
     assert len(runner.scripts[victim]) == 1  # the correct answer was never requested
     assert len(rows) == len(dataset.questions)
@@ -1473,6 +1517,239 @@ def test_execute_bounds_the_whole_exchange_by_the_confirmed_wall(
     )
     assert attempt["response_content"] is None and attempt["parsed_answer"] is None
     assert attempt["transport_error"] and "allowance" in attempt["transport_error"]
+
+
+def test_admitted_run_qualifies_registers_passed_and_exports_proof(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snap = _Snapshot(tmp_path / "cache")
+    dataset = snap.dataset()
+    bundle = _bundle(tmp_path, monkeypatch, snap, dataset, executable=True)
+    plan = _plan(_BASELINE_MODEL, diagnostic=False)
+    run_id = "run-cybermetric-qualifies"
+    evidence_path = bundle / "results" / f"{run_id}.jsonl"
+    summary = execute_control_plane_run(
+        plan=plan,
+        output_path=evidence_path,
+        cybermetric_request_runner=_all_correct(dataset),
+        run_id=run_id,
+    )
+    assert summary.passed_count == len(dataset.questions)
+
+    qualification = qualify_lane(
+        evidence_path,
+        expected_instances=len(dataset.questions),
+        benchmark_id=CYBERMETRIC_BENCHMARK_ID,
+        slice_id=_FIXTURE_SLICE_ID,
+        require_runtime=False,
+        repo_root=bundle,
+    )
+    assert qualification.ok, qualification.reasons
+    assert len(qualification.eligible_rows) == len(dataset.questions)
+    assert all(r.verifier_integrity_label == "bencheval" for r in qualification.eligible_rows)
+
+    manifest_path = bundle / "results" / "runs.jsonl"
+    code = cli_main(
+        [
+            "evidence",
+            "register",
+            "--run-id",
+            run_id,
+            "--model",
+            _BASELINE_MODEL,
+            "--status",
+            "passed",
+            "--benchmark",
+            CYBERMETRIC_BENCHMARK_ID,
+            "--slice",
+            _FIXTURE_SLICE_ID,
+            "--evidence",
+            str(evidence_path),
+            "--host",
+            "test-host",
+            "--manifest-path",
+            str(manifest_path),
+        ],
+    )
+    assert code == 0, capsys.readouterr().err
+
+    proof_out = tmp_path / "proof-out"
+    exported = export_private_proof(
+        run_id=run_id,
+        evidence_path=evidence_path,
+        artifacts_dir=bundle / "results" / "raw" / run_id,
+        manifest_path=manifest_path,
+        output_dir=proof_out,
+    )
+    assert exported.classification == "complete"
+    assert verify_private_proof(proof_out, expected_proof_id=exported.proof_id) == exported.proof_id
+
+    # Exported/imported private_proof_v1 trees rewrite artifact_paths to
+    # artifacts/raw/cybermetric/... and must qualify both against proof_out and
+    # via default repo_root without explicit artifacts_dir.
+    proof_evidence = proof_out / "evidence.jsonl"
+    for candidate_root in (proof_out, bundle):
+        proof_q = qualify_lane(
+            proof_evidence,
+            expected_instances=len(dataset.questions),
+            benchmark_id=CYBERMETRIC_BENCHMARK_ID,
+            slice_id=_FIXTURE_SLICE_ID,
+            require_runtime=False,
+            repo_root=candidate_root,
+        )
+        assert proof_q.ok, proof_q.reasons
+
+    proof_manifest = tmp_path / "proof-runs.jsonl"
+    proof_reg_code = cli_main(
+        [
+            "evidence",
+            "register",
+            "--run-id",
+            run_id,
+            "--model",
+            _BASELINE_MODEL,
+            "--status",
+            "passed",
+            "--benchmark",
+            CYBERMETRIC_BENCHMARK_ID,
+            "--slice",
+            _FIXTURE_SLICE_ID,
+            "--evidence",
+            str(proof_evidence),
+            "--host",
+            "test-host",
+            "--manifest-path",
+            str(proof_manifest),
+        ],
+    )
+    assert proof_reg_code == 0, capsys.readouterr().err
+
+    # Missing attempt file on disk must fail qualification fail-closed; neither a
+    # repo-root decoy nor a symlink may restore qualification.
+    first_attempt = (
+        bundle
+        / "results"
+        / "raw"
+        / run_id
+        / "cybermetric"
+        / "attempts"
+        / f"{dataset.questions[0].instance_id}.json"
+    )
+    saved_attempt = first_attempt.read_text(encoding="utf-8")
+    first_attempt.unlink()
+    missing_q = qualify_lane(
+        evidence_path,
+        expected_instances=len(dataset.questions),
+        benchmark_id=CYBERMETRIC_BENCHMARK_ID,
+        slice_id=_FIXTURE_SLICE_ID,
+        require_runtime=False,
+        repo_root=bundle,
+    )
+    assert not missing_q.ok
+    assert any(
+        "no-native-verifier-result" in reason or "missing-artifacts" in reason
+        for reason in missing_q.reasons
+    )
+
+    decoy = bundle / "cybermetric" / "attempts" / f"{dataset.questions[0].instance_id}.json"
+    decoy.parent.mkdir(parents=True, exist_ok=True)
+    decoy.write_text(saved_attempt, encoding="utf-8")
+    decoy_q = qualify_lane(
+        evidence_path,
+        expected_instances=len(dataset.questions),
+        benchmark_id=CYBERMETRIC_BENCHMARK_ID,
+        slice_id=_FIXTURE_SLICE_ID,
+        require_runtime=False,
+        repo_root=bundle,
+    )
+    assert not decoy_q.ok
+
+    # Symlink under repo_root or run artifacts must be rejected.
+    first_attempt.symlink_to(decoy)
+    symlink_q = qualify_lane(
+        evidence_path,
+        expected_instances=len(dataset.questions),
+        benchmark_id=CYBERMETRIC_BENCHMARK_ID,
+        slice_id=_FIXTURE_SLICE_ID,
+        require_runtime=False,
+        repo_root=bundle,
+    )
+    assert not symlink_q.ok
+
+
+def test_diagnostic_cybermetric_and_non_cybermetric_bencheval_still_fail_qualification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    snap = _Snapshot(tmp_path / "cache")
+    dataset = snap.dataset()
+    bundle = _bundle(tmp_path, monkeypatch, snap, dataset, executable=True)
+    run_id = "run-cybermetric-diagnostic"
+    evidence_path = bundle / "results" / f"{run_id}.jsonl"
+    execute_control_plane_run(
+        plan=_plan(_BASELINE_MODEL, diagnostic=True),
+        output_path=evidence_path,
+        cybermetric_request_runner=_all_correct(dataset),
+        run_id=run_id,
+    )
+    diag_q = qualify_lane(
+        evidence_path,
+        expected_instances=1,
+        benchmark_id=CYBERMETRIC_BENCHMARK_ID,
+        slice_id=_FIXTURE_SLICE_ID,
+        require_runtime=False,
+        repo_root=bundle,
+    )
+    assert not diag_q.ok
+    assert any("diagnostic-interpretation" in r for r in diag_q.reasons)
+
+    manifest_path = bundle / "results" / "runs.jsonl"
+    code = cli_main(
+        [
+            "evidence",
+            "register",
+            "--run-id",
+            run_id,
+            "--model",
+            _BASELINE_MODEL,
+            "--status",
+            "passed",
+            "--benchmark",
+            CYBERMETRIC_BENCHMARK_ID,
+            "--slice",
+            _FIXTURE_SLICE_ID,
+            "--evidence",
+            str(evidence_path),
+            "--host",
+            "test-host",
+            "--manifest-path",
+            str(manifest_path),
+        ],
+    )
+    assert code == 1
+    assert "diagnostic-interpretation" in capsys.readouterr().err
+
+    # A non-cybermetric adapter claiming verifier_integrity_label="bencheval" stays rejected.
+    row = _rows(evidence_path)[0].model_copy(
+        update={
+            "benchmark_id": "gpqa-diamond",
+            "slice_id": "smoke",
+            "adapter_id": "gpqa",
+            "harness_kind": "inspect-evals",
+            "interpretation_label": "adapter_smoke",
+        },
+    )
+    spoof_path = bundle / "results" / "spoof-gpqa.jsonl"
+    spoof_path.write_text(row.model_dump_json() + "\n", encoding="utf-8")
+    spoof_q = qualify_lane(
+        spoof_path,
+        expected_instances=1,
+        benchmark_id="gpqa-diamond",
+        slice_id="smoke",
+        require_runtime=False,
+        repo_root=bundle,
+    )
+    assert not spoof_q.ok
+    assert any("no-native-verifier-result" in r for r in spoof_q.reasons)
 
 
 def test_execute_refuses_an_agent_for_the_model_only_lane(

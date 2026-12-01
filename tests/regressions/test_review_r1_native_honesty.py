@@ -72,7 +72,7 @@ def test_f001_f002_swe_demoted_and_bfcl_admitted() -> None:
     executable = {
         b.id for b in catalog.benchmarks if execution_support_label(b) == "executable_adapter"
     }
-    assert executable == {"terminal-bench", "gpqa-diamond", "hle", "bfcl-v4"}
+    assert executable == {"terminal-bench", "gpqa-diamond", "hle", "bfcl-v4", "cybermetric-500"}
 
 
 def test_f001_f002_execute_refuses_demoted_adapters(tmp_path: Path) -> None:

@@ -53,6 +53,7 @@ from bencheval.domain import (
     InterpretationLabel,
     RunPlan,
     RuntimeProfile,
+    VerifierIntegrityLabel,
 )
 from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
@@ -835,13 +836,18 @@ def _evidence_from_scored_instance(
     runtime_version: str | None = None,
     access_evidence: EffectiveAccessEvidence | None = None,
     token_usage: dict[str, int] | None = None,
+    verifier_integrity_label: VerifierIntegrityLabel | None = None,
 ) -> EvidenceRecord:
     artifact_paths = [p for p in paths if p]
     failure_labels: list[str] = []
     if not primary_pass and failure_class:
         failure_labels.append(failure_class)
     # Official/native scorer path only — stdout/stderr alone never authorize native.
-    verifier_label = "native" if verifier_log_path else None
+    verifier_label = (
+        verifier_integrity_label
+        if verifier_integrity_label is not None
+        else ("native" if verifier_log_path else None)
+    )
     return EvidenceRecord(
         run_id=run_id,
         task_id=instance_id,
@@ -1044,8 +1050,9 @@ def _evidence_from_cybermetric_outcome(
     execution_profile: ExecutionProfile,
     cleanup_result: CleanupResult | None = None,
 ) -> EvidenceRecord:
-    # The verifier is a BenchEval reimplementation of the pinned evaluator's
-    # parse-and-compare rule: never a native scorer log, so never ``native``.
+    # BenchEval reimplements the pinned cybermetric-evaluator-v1 parse-and-compare
+    # rule locally: never an upstream scorer log (never ``native``, verifier_log_path=None).
+    # Stamp ``bencheval`` on scored outcomes and leave unscored infra/budget failures None.
     return _evidence_from_scored_instance(
         plan=plan,
         run_id=run_id,
@@ -1065,6 +1072,7 @@ def _evidence_from_cybermetric_outcome(
         cleanup_result=cleanup_result,
         access_evidence=outcome.access_evidence,
         token_usage=dict(outcome.token_usage),
+        verifier_integrity_label="bencheval" if outcome.counts_toward_pass_at_k else None,
     )
 
 

@@ -1,6 +1,6 @@
 # GPQA Diamond Tier-2 ledger
 
-This ledger does **not** promote GPQA Diamond to Tier-2. It maps readiness §A–§E against imported `private_proof_v1` objects. Status values are `proven`, `partial`, `missing`, or `not-applicable`.
+This ledger records **approved route-scoped operational Tier-2 (2026-11-30)** for GPQA Diamond on the ledger-backed `bytellm` route. It maps readiness §A–§E against imported `private_proof_v1` objects; smoke population bounds (2 unique samples × 4 epochs) stay explicitly attached whenever reporting results. Status values are `proven`, `partial`, `missing`, or `not-applicable`.
 
 Imported complete proofs (independently verified after `bencheval proof import`):
 
@@ -16,7 +16,7 @@ All are `kimi-k2.7-code` / ByteLLM / `adapter_smoke`. The refresh is the AR-16 s
 
 | Item | Status | Evidence | Proof boundary | Remaining action | Portability |
 | --- | --- | --- | --- | --- | --- |
-| A. `execution_support=executable_adapter` | proven | `config/benchmarks.yaml` GPQA row; Tier-0 gate count=4 | Software catalog only | None | local-only |
+| A. `execution_support=executable_adapter` | proven | `config/benchmarks.yaml` GPQA row; Tier-0 gate count=5 | Software catalog only | None | local-only |
 | A. `adapter_status=manifest_available` | proven | Same catalog row | Software catalog only | None | local-only |
 | A. Cyber policy layer | not-applicable | GPQA is not a dual-use benchmark | — | None | not-applicable |
 | B. Native harness ≥1 instance | proven | Both imported proofs; official Inspect eval log | Aggregate smoke (2 unique × 4 epochs), not the full diamond set | None for Tier-1 | imported `private_proof_v1` |
@@ -35,6 +35,6 @@ All are `kimi-k2.7-code` / ByteLLM / `adapter_smoke`. The refresh is the AR-16 s
 | E. No smoke statistical claim | proven | Two-sample smoke is not treated as significance | — | None | local-only |
 | E. No calibration mix-in | not-applicable | Official GPQA Diamond smoke items only | — | None | not-applicable |
 
-**Tier-2 decision:** pending, not refused. Every §A–§E item is `proven` or `not-applicable` at the boundary recorded above, and no contract criterion is unmet. What is missing is a decision about **which public claim this row should license** and the population that claim would require — not an engineering artifact, a repair, or a prerequisite this ledger can discharge on its own.
+**Tier-2 decision:** **Approved — route-scoped operational Tier-2 (2026-11-30).** Covers the GPQA Diamond Inspect adapter on `bytellm` (`run-20260825-160511-036214-304c2cee`, 8/8 across 2 unique samples × 4 official epochs; cleanup replay `run-20260826-103433-678152-7ace1b73`; smoke refresh 2026-11-30 `run-20261130-072224-911348-f5268d54`). Every §A–§E item is `proven` or `not-applicable` at that boundary; any published summary must explicitly state the 2-unique × 4-epoch `smoke` population and never present an 8/8 smoke count as a full-benchmark or frontier ranking.
 
 Scope of the retained evidence: every live run is the `smoke` slice — 2 unique questions × 4 epochs — and none covers the Diamond set. A public Diamond comparison would need such a population; the adapter's admission does not.

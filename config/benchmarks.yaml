@@ -353,19 +353,23 @@ benchmarks:
     single_mode_required: false
     source_url: https://huggingface.co/datasets/tihanyin/CyberMetric
     notes: >
-      Model-only cybersecurity knowledge MCQ lane (roadmap SEC1.2). The population
-      of record is the first author's Apache-2.0 Hugging Face snapshot pinned below
-      (byte-identical to upstream GitHub 62cc8a9); the protocol is the pinned
-      upstream evaluator's prompt, parser and first-parseable-of-five attempt rule
-      (cybermetric-evaluator-v1), with transport failures classified
-      remote_infra_failure and never silently retried. Not admitted: executable
-      stays false until the live route qualification (SEC1.3), so every run needs
-      --diagnostic and never registers passed. Host asset: the pinned snapshot with
-      its README.md and LICENSE-2.0.txt under BENCHEVAL_CYBERMETRIC_CACHE/<revision>/,
-      verified by digest before any request. See docs/ops/benchmarks/cybermetric-500.md.
+      Admitted narrow model-only cybersecurity knowledge MCQ lane for regression
+      and paired model comparison (roadmap SEC1.2/SEC1.3; smoke-5 default smoke
+      slice, cybermetric-500-v1 for 500-question comparison). The population of
+      record is the first author's Apache-2.0 Hugging Face snapshot pinned below
+      (byte-identical to upstream GitHub 62cc8a9); the protocol is BenchEval's
+      local reimplementation of the pinned upstream evaluator's prompt, parser,
+      and first-parseable-of-five attempt rule (cybermetric-evaluator-v1,
+      verifier_integrity_label: bencheval, never native), with transport failures
+      classified remote_infra_failure and never silently retried. Prior
+      2026-09-21 SEC1.3 baseline runs remain diagnostic. Public-benchmark
+      contamination_risk is high; never claim contamination-free capability.
+      Host asset: the pinned snapshot with its README.md and LICENSE-2.0.txt
+      under BENCHEVAL_CYBERMETRIC_CACHE/<revision>/, verified by digest before
+      any request. See docs/ops/benchmarks/cybermetric-500.md.
     adapter_id: cybermetric
-    executable: false
-    default_slice: cybermetric-500-v1
+    executable: true
+    default_slice: smoke-5
     identity:
       kind: hf-dataset-snapshot
       repo: tihanyin/CyberMetric

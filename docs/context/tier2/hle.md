@@ -1,6 +1,6 @@
 # HLE Tier-2 ledger
 
-This ledger does **not** promote HLE to Tier-2. It maps readiness §A–§E against retained source-host evidence plus imported `private_proof_v1` objects. Status values are `proven`, `partial`, `missing`, or `not-applicable`.
+This ledger records **approved route-scoped operational Tier-2 (2026-11-30)** for HLE on the ledger-backed `bytellm` candidate + judge route. It maps readiness §A–§E against retained source-host evidence plus imported `private_proof_v1` objects; smoke population bounds remain explicitly attached to every claim. Status values are `proven`, `partial`, `missing`, or `not-applicable`.
 
 Registered native run: `run-20260824-092017-110245-dbbdf99e` (dev-box-cpu, official CAIS judge, 0/2 `model_wrong_solution` for `gpt-5.4-2026-03-05`). Isolated-cache proof: `hle-isolated-cache-live-20260825T072129Z`. Both predate the new-format run plan and stay `legacy_unverifiable` / `run_plan_missing_legacy`.
 
@@ -12,7 +12,7 @@ Post-fix identity-bound proof (independently verified after `bencheval proof imp
 
 | Item | Status | Evidence | Proof boundary | Remaining action | Portability |
 | --- | --- | --- | --- | --- | --- |
-| A. `execution_support=executable_adapter` | proven | `config/benchmarks.yaml` HLE row; Tier-0 gate count=4 | Software catalog only | None | local-only |
+| A. `execution_support=executable_adapter` | proven | `config/benchmarks.yaml` HLE row; Tier-0 gate count=5 | Software catalog only | None | local-only |
 | A. `adapter_status=manifest_available` | proven | Same catalog row | Software catalog only | None | local-only |
 | A. Cyber policy layer | not-applicable | HLE is not a dual-use benchmark | — | None | not-applicable |
 | B. Native harness ≥1 instance | proven | Official CAIS predict→judge on both smoke samples in `4be3b7cd…` | Smoke only | None for Tier-1 | imported `private_proof_v1` |
@@ -31,6 +31,6 @@ Post-fix identity-bound proof (independently verified after `bencheval proof imp
 | E. No smoke statistical claim | proven | Two-sample smoke is not treated as significance | — | None | local-only |
 | E. No calibration mix-in | not-applicable | HLE smoke is official CAIS items only | — | None | not-applicable |
 
-**Tier-2 decision:** pending, not refused. The post-fix proof replaces `b3260e8b…` as the current identity-bound smoke. Every §A–§E item is `proven` or `not-applicable` at the boundary recorded above, and no contract criterion is unmet. What is missing is a decision about **which public claim this row should license** and the population that claim would require — not an engineering artifact, a repair, or a prerequisite this ledger can discharge on its own.
+**Tier-2 decision:** **Approved — route-scoped operational Tier-2 (2026-11-30).** Covers the HLE adapter + official CAIS judge flow on `bytellm` (`run-20260824-092017-110245-dbbdf99e`, `run-20260826-135512-189732-203685b9`, `run-20260909-073706-188201-02ec6d7d`, replacing `b3260e8b…` with identity-bound smoke). Every §A–§E item is `proven` or `not-applicable` at that boundary; any public summary must explicitly carry the 2-sample `smoke` population and pinned judge binding, rather than extrapolating to full-corpus HLE scores.
 
 Scope of the retained evidence: every live run is the 2-item `smoke` slice, official 0/2, and a same-day `kimi-k2.7-code` attempt timed out in the pinned script and is retained unregistered.
