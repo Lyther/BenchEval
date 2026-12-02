@@ -14,6 +14,7 @@ from bencheval.evidence import (
     count_ineligible_pass_at_k,
     eligible_for_pass_at_k,
     extract_record_diagnostics,
+    extract_record_measured_cost_usd,
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.pricing import (
@@ -480,7 +481,17 @@ def _summarize_side(
         dual_outcome_conflicts=conflicts,
         phase_timings_sec=aggregate_phase_timings(all_rows),
         total_latency_sec=round(sum(r.latency_sec for r in all_rows), 3),
-        total_cost_usd=round(sum(r.cost_usd for r in all_rows), 8),
+        total_cost_usd=round(
+            sum(
+                (
+                    c
+                    for c in (extract_record_measured_cost_usd(r) for r in all_rows)
+                    if c is not None
+                ),
+                0.0,
+            ),
+            8,
+        ),
         cost_estimate=estimate_records_cost(all_rows, pricing_sheet),
     )
 
@@ -520,7 +531,10 @@ def _instance_summary_fields(
     fail_cls = next((r.failure_class for r in reversed(rows) if r.failure_class is not None), None)
     conflict = any(d.dual_outcome_conflict is not None for d in diag_rows)
     timings = aggregate_phase_timings(rows)
-    total_cost = round(sum(r.cost_usd for r in rows), 8)
+    total_cost = round(
+        sum((c for c in (extract_record_measured_cost_usd(r) for r in rows) if c is not None), 0.0),
+        8,
+    )
     total_lat = round(sum(r.latency_sec for r in rows), 3)
     return (
         all_pass,

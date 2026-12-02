@@ -51,6 +51,7 @@ from bencheval.evidence import (
     aggregate_phase_timings,
     eligible_for_pass_at_k,
     extract_record_diagnostics,
+    extract_record_measured_cost_usd,
     extract_record_token_usage,
     parse_evidence_jsonl,
 )
@@ -59,7 +60,7 @@ from bencheval.evidence_compare import (
     render_comparison_json,
     render_comparison_markdown,
 )
-from bencheval.exceptions import BenchEvalError, EvidenceValidationError, LiveRunManifestError
+from bencheval.exceptions import BenchEvalError, LiveRunManifestError
 from bencheval.export import export_evidence
 from bencheval.ids import new_run_id
 from bencheval.live_proof import producer_content_ok, qualify_lane, registration_identity_mismatch
@@ -112,7 +113,7 @@ from bencheval.runtime_compare import (
     render_runtime_comparison_markdown,
 )
 from bencheval.runtime_registry import load_runtime_catalog
-from bencheval.stats import aggregate_pass_hat_k
+from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
 from bencheval.swebench_adapter import SWEBENCH_ADAPTER_ID, default_swebench_process_runner
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -162,24 +163,25 @@ def _build_operational_summary(
 ) -> OperationalSummaryDTO | None:
     if not records:
         return None
-    eligible = [row for row in records if eligible_for_pass_at_k(row)]
+    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+    eligible = [row for row in deduped if eligible_for_pass_at_k(row)]
     conflict_count = sum(
-        1 for row in records if extract_record_diagnostics(row).dual_outcome_conflict is not None
+        1 for row in deduped if extract_record_diagnostics(row).dual_outcome_conflict is not None
     )
-    est = estimate_records_cost(records, pricing_sheet)
-    try:
+    est = estimate_records_cost(deduped, pricing_sheet)
+    if conflicts:
+        pass_hat: dict[int, float] = {}
+    else:
         pass_hat = {
-            k: round(val, 6) for k, (val, _) in sorted(aggregate_pass_hat_k(records).items())
+            k: round(val, 6) for k, (val, _) in sorted(aggregate_pass_hat_k(deduped).items())
         }
-    except EvidenceValidationError:
-        pass_hat = {}
     return OperationalSummaryDTO(
         pass_count=sum(1 for row in eligible if row.primary_pass),
         eligible_count=len(eligible),
-        invalid_count=len(records) - len(eligible),
+        invalid_count=len(deduped) - len(eligible),
         dual_outcome_conflict_count=conflict_count,
-        total_latency_sec=round(sum(row.latency_sec for row in records), 3),
-        phase_timings_sec=aggregate_phase_timings(records),
+        total_latency_sec=round(sum(row.latency_sec for row in deduped), 3),
+        phase_timings_sec=aggregate_phase_timings(deduped),
         pass_hat_k=pass_hat,
         total_tokens=est.total_tokens,
         unattributed_tokens=est.unattributed_tokens,
@@ -830,17 +832,20 @@ class OperatorOperations:
             if summary.evidence_path
             else []
         )
+        deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+        display_records = deduped if not conflicts else records
         pricing_sheet = (
             load_default_pricing()
-            if any(bool(extract_record_token_usage(row)[0]) for row in records)
+            if any(bool(extract_record_token_usage(row)[0]) for row in display_records)
             else None
         )
         secrets = env_secret_values()
         evidence_rows: list[EvidenceSummaryDTO] = []
-        for row in records[:200]:
+        for row in display_records[:200]:
             diag = extract_record_diagnostics(row)
             row_cost = estimate_record_cost(row, pricing_sheet)
             effective_usage, _ = extract_record_token_usage(row)
+            measured_cost = extract_record_measured_cost_usd(row)
             exc_msg = (
                 redact_string(diag.runtime_exception_message, extra_secrets=secrets)
                 if diag.runtime_exception_message
@@ -855,7 +860,7 @@ class OperatorOperations:
                     failure_class=row.failure_class,
                     attempt_validity=row.attempt_validity,
                     interpretation_label=row.interpretation_label,
-                    cost_usd=row.cost_usd,
+                    cost_usd=measured_cost if measured_cost is not None else row.cost_usd,
                     cost_basis=row.adapter_metadata.get("cost_basis"),
                     artifacts=tuple(
                         [*row.artifact_paths]

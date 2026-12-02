@@ -10,6 +10,7 @@ from bencheval.evidence import (
     EvidenceRecord,
     count_ineligible_pass_at_k,
     eligible_for_pass_at_k,
+    extract_record_measured_cost_usd,
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.provenance_gates import (
@@ -324,8 +325,22 @@ def compare_model_evidence(
         current_pass_ci_high=c_ci.ci_high,
         pass_rate_delta_ci_low=float(delta_lo),
         pass_rate_delta_ci_high=float(delta_hi),
-        baseline_total_cost_usd=sum(base_by_inst[i].cost_usd for i in paired),
-        current_total_cost_usd=sum(cur_by_inst[i].cost_usd for i in paired),
+        baseline_total_cost_usd=sum(
+            (
+                c
+                for c in (extract_record_measured_cost_usd(base_by_inst[i]) for i in paired)
+                if c is not None
+            ),
+            0.0,
+        ),
+        current_total_cost_usd=sum(
+            (
+                c
+                for c in (extract_record_measured_cost_usd(cur_by_inst[i]) for i in paired)
+                if c is not None
+            ),
+            0.0,
+        ),
         baseline_failed_attempts=sum(1 for i in paired if not base_by_inst[i].primary_pass),
         current_failed_attempts=sum(1 for i in paired if not cur_by_inst[i].primary_pass),
         baseline_invalid_excluded=count_ineligible_pass_at_k(baseline),

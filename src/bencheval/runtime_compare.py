@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -10,6 +11,7 @@ from bencheval.evidence import (
     EvidenceRecord,
     count_ineligible_pass_at_k,
     eligible_for_pass_at_k,
+    extract_record_measured_cost_usd,
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.provenance_gates import (
@@ -69,8 +71,8 @@ class RuntimeInstanceDelta:
     current_runtime_id: str
     baseline_pass: bool
     current_pass: bool
-    baseline_cost_usd: float
-    current_cost_usd: float
+    baseline_cost_usd: float | None
+    current_cost_usd: float | None
     baseline_latency_sec: float
     current_latency_sec: float
 
@@ -94,8 +96,8 @@ class RuntimeComparisonReport:
     current_pass_ci: RuntimePassRateCI
     pass_rate_delta_ci_low: float
     pass_rate_delta_ci_high: float
-    baseline_total_cost_usd: float
-    current_total_cost_usd: float
+    baseline_total_cost_usd: float | None
+    current_total_cost_usd: float | None
     baseline_total_latency_sec: float
     current_total_latency_sec: float
     baseline_failed_attempts: int
@@ -106,6 +108,8 @@ class RuntimeComparisonReport:
     missing_in_current: tuple[str, ...]
     missing_in_baseline: tuple[str, ...]
     generated_at: datetime
+    baseline_cost_unmetered_count: int = 0
+    current_cost_unmetered_count: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -145,6 +149,8 @@ class RuntimeComparisonReport:
             "pass_rate_delta_ci_high": self.pass_rate_delta_ci_high,
             "baseline_total_cost_usd": self.baseline_total_cost_usd,
             "current_total_cost_usd": self.current_total_cost_usd,
+            "baseline_cost_unmetered_count": self.baseline_cost_unmetered_count,
+            "current_cost_unmetered_count": self.current_cost_unmetered_count,
             "baseline_total_latency_sec": self.baseline_total_latency_sec,
             "current_total_latency_sec": self.current_total_latency_sec,
             "baseline_failed_attempts": self.baseline_failed_attempts,
@@ -422,6 +428,29 @@ def is_dual_axis_comparison_drift(
     return models_b != models_c and runtimes_b != runtimes_c
 
 
+def _summarize_side_cost(records: Sequence[EvidenceRecord]) -> tuple[float | None, int]:
+    if not records:
+        return (0.0, 0)
+    costs = [extract_record_measured_cost_usd(r) for r in records]
+    unmetered = sum(1 for c in costs if c is None)
+    if unmetered == len(records):
+        return (None, unmetered)
+    return (sum(c for c in costs if c is not None), unmetered)
+
+
+def _fmt_runtime_cost(
+    total: float | None,
+    unmetered_count: int,
+    total_instances: int,
+) -> str:
+    if total is None:
+        return "unavailable"
+    if unmetered_count > 0:
+        metered = total_instances - unmetered_count
+        return f"{total:.4f} (partial: {metered}/{total_instances} metered)"
+    return f"{total:.4f}"
+
+
 def compare_runtime_evidence(
     baseline: list[EvidenceRecord],
     current: list[EvidenceRecord],
@@ -456,8 +485,8 @@ def compare_runtime_evidence(
                 current_runtime_id=validity.current_runtime_id,
                 baseline_pass=b_row.primary_pass,
                 current_pass=c_row.primary_pass,
-                baseline_cost_usd=b_row.cost_usd,
-                current_cost_usd=c_row.cost_usd,
+                baseline_cost_usd=extract_record_measured_cost_usd(b_row),
+                current_cost_usd=extract_record_measured_cost_usd(c_row),
                 baseline_latency_sec=b_row.latency_sec,
                 current_latency_sec=c_row.latency_sec,
             ),
@@ -470,6 +499,8 @@ def compare_runtime_evidence(
         for row in instance_deltas
     ]
     delta_lo, delta_hi = paired_diff_ci(paired_task_deltas)
+    b_cost_total, b_cost_unmetered = _summarize_side_cost([base_by_inst[i] for i in paired])
+    c_cost_total, c_cost_unmetered = _summarize_side_cost([cur_by_inst[i] for i in paired])
 
     adapter_ids = {r.adapter_id for r in baseline if r.adapter_id}
     model_ids = {r.model_id for r in baseline if r.model_id}
@@ -497,8 +528,8 @@ def compare_runtime_evidence(
         current_pass_ci=c_ci,
         pass_rate_delta_ci_low=float(delta_lo),
         pass_rate_delta_ci_high=float(delta_hi),
-        baseline_total_cost_usd=sum(base_by_inst[i].cost_usd for i in paired),
-        current_total_cost_usd=sum(cur_by_inst[i].cost_usd for i in paired),
+        baseline_total_cost_usd=b_cost_total,
+        current_total_cost_usd=c_cost_total,
         baseline_total_latency_sec=sum(base_by_inst[i].latency_sec for i in paired),
         current_total_latency_sec=sum(cur_by_inst[i].latency_sec for i in paired),
         baseline_failed_attempts=sum(1 for i in paired if not base_by_inst[i].primary_pass),
@@ -509,6 +540,8 @@ def compare_runtime_evidence(
         missing_in_current=tuple(missing_in_current),
         missing_in_baseline=tuple(missing_in_baseline),
         generated_at=datetime.now(tz=UTC),
+        baseline_cost_unmetered_count=b_cost_unmetered,
+        current_cost_unmetered_count=c_cost_unmetered,
     )
 
 
@@ -530,6 +563,16 @@ def render_runtime_comparison_markdown(report: RuntimeComparisonReport) -> str:
     if report.caveats:
         lines.extend(["## Caveats", ""] + [f"- {c}" for c in report.caveats] + [""])
 
+    base_cost_str = _fmt_runtime_cost(
+        report.baseline_total_cost_usd,
+        report.baseline_cost_unmetered_count,
+        report.instance_count,
+    )
+    cur_cost_str = _fmt_runtime_cost(
+        report.current_total_cost_usd,
+        report.current_cost_unmetered_count,
+        report.instance_count,
+    )
     lines.extend(
         [
             "## Per-runtime summary",
@@ -541,13 +584,13 @@ def render_runtime_comparison_markdown(report: RuntimeComparisonReport) -> str:
             f"[{report.baseline_pass_ci.ci_low:.3f}, {report.baseline_pass_ci.ci_high:.3f}] | "
             f"{report.baseline_pass_ci.pass_count} | {report.baseline_pass_ci.attempt_count} | "
             f"{report.baseline_invalid_excluded} | "
-            f"{report.baseline_total_cost_usd:.4f} | {report.baseline_total_latency_sec:.2f} | "
+            f"{base_cost_str} | {report.baseline_total_latency_sec:.2f} | "
             f"{report.baseline_failed_attempts} |",
             f"| {report.current_runtime_id} | {report.current_pass_rate:.3f} | "
             f"[{report.current_pass_ci.ci_low:.3f}, {report.current_pass_ci.ci_high:.3f}] | "
             f"{report.current_pass_ci.pass_count} | {report.current_pass_ci.attempt_count} | "
             f"{report.current_invalid_excluded} | "
-            f"{report.current_total_cost_usd:.4f} | {report.current_total_latency_sec:.2f} | "
+            f"{cur_cost_str} | {report.current_total_latency_sec:.2f} | "
             f"{report.current_failed_attempts} |",
             "",
             f"- Pass rate delta: {report.pass_rate_delta:+.3f} "
@@ -576,11 +619,14 @@ def render_runtime_comparison_markdown(report: RuntimeComparisonReport) -> str:
         ],
     )
     for row in report.instance_deltas:
-        d_cost = row.current_cost_usd - row.baseline_cost_usd
+        if row.baseline_cost_usd is None or row.current_cost_usd is None:
+            d_cost_str = "unavailable"
+        else:
+            d_cost_str = f"{row.current_cost_usd - row.baseline_cost_usd:+.4f}"
         d_lat = row.current_latency_sec - row.baseline_latency_sec
         lines.append(
             f"| {row.instance_id} | {row.baseline_pass} | {row.current_pass} | "
-            f"{d_cost:+.4f} | {d_lat:+.3f} |",
+            f"{d_cost_str} | {d_lat:+.3f} |",
         )
     lines.append("")
     if report.instance_count < 30:
