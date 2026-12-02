@@ -12,6 +12,7 @@ from bencheval.evidence import (
     extract_record_diagnostics,
     extract_record_token_usage,
 )
+from bencheval.exceptions import EvidenceValidationError
 from bencheval.pricing import PricingSheet, estimate_records_cost, load_default_pricing
 from bencheval.redaction import env_secret_values, redact_string
 from bencheval.runtime_compare import (
@@ -19,7 +20,7 @@ from bencheval.runtime_compare import (
     is_runtime_comparison_evidence,
     render_runtime_comparison_markdown,
 )
-from bencheval.stats import aggregate_pass_hat_k
+from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
 
 
 def _md_cell(text: str) -> str:
@@ -179,24 +180,20 @@ def _operational_diagnostics_section(records: list[EvidenceRecord]) -> list[str]
     return lines
 
 
-def _all_costs_unmetered(records: list[EvidenceRecord]) -> bool:
-    total_cost = sum(Decimal(str(r.cost_usd)) for r in records)
-    if total_cost > Decimal("0"):
+def _is_record_cost_unmetered(record: EvidenceRecord) -> bool:
+    if record.cost_usd > 0.0:
         return False
-    explicit_unmetered = all(
-        r.adapter_metadata.get("reported_cost_usd") == "unavailable"
+    if (
+        record.adapter_metadata.get("reported_cost_usd") == "unavailable"
+        or record.adapter_metadata.get("cost_basis") == "unmeasured_no_provider_metering"
         or (
-            isinstance(r.native_score, dict)
-            and r.native_score.get("cost_basis") == "unmeasured_no_provider_metering"
+            isinstance(record.native_score, dict)
+            and record.native_score.get("cost_basis") == "unmeasured_no_provider_metering"
         )
-        for r in records
-    )
-    if explicit_unmetered:
+    ):
         return True
-    extracted = [extract_record_token_usage(r) for r in records]
-    has_tokens = any(bool(usage) for usage, _ in extracted)
-    has_native_cost = any(nc is not None and nc > 0.0 for _, nc in extracted)
-    return has_tokens and not has_native_cost
+    usage, native_cost = extract_record_token_usage(record)
+    return bool(usage) and not (native_cost is not None and native_cost > 0.0)
 
 
 def generate_evidence_report(
@@ -214,6 +211,13 @@ def generate_evidence_report(
             ],
         )
 
+    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+    if conflicts:
+        raise EvidenceValidationError(
+            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
+        )
+    records = deduped
+
     run_ids = {r.run_id for r in records}
     task_ids = {r.task_id for r in records}
     pass_count = sum(1 for r in records if r.primary_pass)
@@ -227,11 +231,17 @@ def generate_evidence_report(
         for label in record.failure_labels:
             failure_counts[label] += 1
 
-    total_cost_line = (
-        "- Total cost (USD): unavailable (unmetered)"
-        if _all_costs_unmetered(records)
-        else f"- Total cost (USD): {total_cost:.4f}"
-    )
+    unmetered_count = sum(1 for r in records if _is_record_cost_unmetered(r))
+    if unmetered_count == len(records):
+        total_cost_line = "- Total cost (USD): unavailable (unmetered)"
+    elif unmetered_count > 0:
+        metered_count = len(records) - unmetered_count
+        total_cost_line = (
+            f"- Total cost (USD): {total_cost:.4f} "
+            f"(partial: {metered_count}/{len(records)} metered, {unmetered_count} unmetered)"
+        )
+    else:
+        total_cost_line = f"- Total cost (USD): {total_cost:.4f}"
 
     lines = [
         "# BenchEval Evidence Report",
@@ -260,11 +270,12 @@ def generate_evidence_report(
 
     for record in records:
         verifier = _md_cell(record.verifier_log_path or "")
+        cost_cell = "unavailable" if _is_record_cost_unmetered(record) else f"{record.cost_usd:.4f}"
         lines.append(
             f"| {_md_cell(record.task_id)} | {_md_cell(record.model_id)} | "
             f"{_md_cell(record.backend)} | "
             f"{'yes' if record.primary_pass else 'no'} | {record.partial_score:.4f} | "
-            f"{record.cost_usd:.4f} | {record.latency_sec:.2f} | {verifier} |",
+            f"{cost_cell} | {record.latency_sec:.2f} | {verifier} |",
         )
 
     lines.extend(["", "## Failure taxonomy", ""])

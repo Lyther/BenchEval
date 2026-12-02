@@ -18,7 +18,7 @@ from bencheval.provenance_gates import (
     is_provisional_benchmark_version,
     is_uncaptured_harness_version,
 )
-from bencheval.stats import newcombe_diff, wilson
+from bencheval.stats import paired_diff_ci, wilson
 
 
 def _instance_key(record: EvidenceRecord) -> str:
@@ -465,15 +465,11 @@ def compare_runtime_evidence(
 
     b_ci, c_ci = _pass_rate_ci_on_shared_instances(baseline, current)
     delta = c_ci.pass_rate - b_ci.pass_rate
-    delta_lo, delta_hi = newcombe_diff(
-        b_ci.pass_rate,
-        b_ci.ci_low,
-        b_ci.ci_high,
-        c_ci.pass_rate,
-        c_ci.ci_low,
-        c_ci.ci_high,
-        delta,
-    )
+    paired_task_deltas = [
+        (1.0 if row.current_pass else 0.0) - (1.0 if row.baseline_pass else 0.0)
+        for row in instance_deltas
+    ]
+    delta_lo, delta_hi = paired_diff_ci(paired_task_deltas)
 
     adapter_ids = {r.adapter_id for r in baseline if r.adapter_id}
     model_ids = {r.model_id for r in baseline if r.model_id}
@@ -555,7 +551,7 @@ def render_runtime_comparison_markdown(report: RuntimeComparisonReport) -> str:
             f"{report.current_failed_attempts} |",
             "",
             f"- Pass rate delta: {report.pass_rate_delta:+.3f} "
-            f"(95% CI [{report.pass_rate_delta_ci_low:+.3f}, "
+            f"(paired 95% CI [{report.pass_rate_delta_ci_low:+.3f}, "
             f"{report.pass_rate_delta_ci_high:+.3f}])",
             "",
         ],

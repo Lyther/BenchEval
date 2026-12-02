@@ -29,7 +29,12 @@ from bencheval.provenance_gates import (
     is_uncaptured_harness_version,
 )
 from bencheval.runtime_compare import _axis_values, _instance_key
-from bencheval.stats import aggregate_pass_hat_k, newcombe_diff, wilson_rate
+from bencheval.stats import (
+    aggregate_pass_hat_k,
+    deduplicate_attempt_records,
+    paired_diff_ci,
+    wilson_rate,
+)
 
 _PRODUCT_AXES: tuple[str, ...] = ("model_id", "runtime_id", "agent_id", "provider_id")
 
@@ -201,39 +206,16 @@ class ProductComparisonReport:
         }
 
 
-def _attempt_identity_key(
-    record: EvidenceRecord,
-) -> tuple[str, str, str | None, int | None]:
-    return (
-        _instance_key(record),
-        record.run_id,
-        record.physical_launch_id,
-        record.logical_attempt_number,
-    )
-
-
 def _dedupe_side_rows(
     rows: Sequence[EvidenceRecord],
     side_name: str,
 ) -> tuple[list[EvidenceRecord], list[str]]:
-    seen: dict[tuple[str, str, str | None, int | None], EvidenceRecord] = {}
-    deduped: list[EvidenceRecord] = []
-    conflicts: list[str] = []
-    seen_conflicts: set[str] = set()
-    for record in rows:
-        key = _attempt_identity_key(record)
-        existing = seen.get(key)
-        if existing is None:
-            seen[key] = record
-            deduped.append(record)
-            continue
-        if record == existing:
-            continue
-        reason = f"conflicting duplicate attempt key within {side_name}: {key[0]}"
-        if reason not in seen_conflicts:
-            seen_conflicts.add(reason)
-            conflicts.append(reason)
-    return deduped, conflicts
+    deduped, conflicts = deduplicate_attempt_records(rows, scope_by_config=False)
+    reasons = [
+        f"conflicting duplicate attempt key within {side_name}: {task_key}"
+        for task_key in conflicts
+    ]
+    return deduped, reasons
 
 
 def _group_by_instance(records: Sequence[EvidenceRecord]) -> dict[str, list[EvidenceRecord]]:
@@ -308,7 +290,9 @@ def assess_product_comparison_validity(
                 reasons.append(f"{axis} must be constant within {side_name}")
             elif axis == "model_id" and None in values:
                 reasons.append(f"model_id must be set on all {side_name} rows")
-        if {r.runtime_id for r in side_rows} != {None}:
+        has_runtime = {r.runtime_id for r in side_rows} != {None}
+        has_agent = {r.agent_id for r in side_rows} != {None}
+        if has_runtime:
             rt_versions = {r.runtime_version for r in side_rows}
             if len(rt_versions) != 1:
                 reasons.append(f"runtime_version must be constant within {side_name}")
@@ -324,6 +308,22 @@ def assess_product_comparison_validity(
                     f"runtime_config_hash must be captured within {side_name} "
                     "when runtime_id is set",
                 )
+        elif has_agent:
+            rt_versions = {r.runtime_version for r in side_rows}
+            if rt_versions != {None} and len(rt_versions) != 1:
+                reasons.append(f"runtime_version must be constant within {side_name}")
+            rt_hashes = {r.runtime_config_hash for r in side_rows}
+            if len(rt_hashes) != 1:
+                reasons.append(f"runtime_config_hash must be constant within {side_name}")
+            elif any(not is_captured_axis(v) for v in rt_hashes):
+                reasons.append(
+                    f"runtime_config_hash must be captured within {side_name} when agent_id is set",
+                )
+        else:
+            rt_hashes = {r.runtime_config_hash for r in side_rows}
+            if rt_hashes != {None} and len(rt_hashes) != 1:
+                reasons.append(f"runtime_config_hash must be constant within {side_name}")
+
         if {r.provider_id for r in side_rows} != {None}:
             prov_hashes = {r.provider_config_hash for r in side_rows}
             if len(prov_hashes) != 1:
@@ -333,13 +333,31 @@ def assess_product_comparison_validity(
                     f"provider_config_hash must be captured within {side_name} "
                     "when provider_id is set",
                 )
+        else:
+            prov_hashes = {r.provider_config_hash for r in side_rows}
+            if prov_hashes != {None} and len(prov_hashes) != 1:
+                reasons.append(f"provider_config_hash must be constant within {side_name}")
 
-    varied_axes = tuple(
+    varied_list = [
         axis
         for axis in _PRODUCT_AXES
         if {getattr(r, axis) for r in deduped_baseline}
         != {getattr(r, axis) for r in deduped_current}
-    )
+    ]
+    if "runtime_id" not in varied_list and "agent_id" not in varied_list:
+        if {r.runtime_version for r in deduped_baseline} != {
+            r.runtime_version for r in deduped_current
+        }:
+            varied_list.append("runtime_version")
+        if {r.runtime_config_hash for r in deduped_baseline} != {
+            r.runtime_config_hash for r in deduped_current
+        }:
+            varied_list.append("runtime_config_hash")
+    if "provider_id" not in varied_list and {r.provider_config_hash for r in deduped_baseline} != {
+        r.provider_config_hash for r in deduped_current
+    }:
+        varied_list.append("provider_config_hash")
+    varied_axes = tuple(varied_list)
     if len(varied_axes) >= 2:
         caveats.append("product_comparison_confounded_axes")
 
@@ -582,15 +600,13 @@ def compare_product_evidence(
     base_side = _summarize_side(deduped_baseline, paired, pricing_sheet=sheet)
     cur_side = _summarize_side(deduped_current, paired, pricing_sheet=sheet)
     delta = cur_side.pass_rate - base_side.pass_rate
-    delta_lo, delta_hi = newcombe_diff(
-        base_side.pass_rate,
-        base_side.ci_low,
-        base_side.ci_high,
-        cur_side.pass_rate,
-        cur_side.ci_low,
-        cur_side.ci_high,
-        delta,
-    )
+    paired_set = set(paired)
+    paired_task_deltas = [
+        row.current_pass_rate - row.baseline_pass_rate
+        for row in instance_deltas
+        if row.instance_id in paired_set
+    ]
+    delta_lo, delta_hi = paired_diff_ci(paired_task_deltas)
 
     return ProductComparisonReport(
         benchmark_id=validity.benchmark_id,
@@ -696,7 +712,7 @@ def render_product_comparison_markdown(report: ProductComparisonReport) -> str:
         [
             "",
             f"- Pass rate delta: {report.pass_rate_delta:+.3f} "
-            f"(95% CI [{report.pass_rate_delta_ci_low:+.3f}, "
+            f"(paired 95% CI [{report.pass_rate_delta_ci_low:+.3f}, "
             f"{report.pass_rate_delta_ci_high:+.3f}])",
             f"- Baseline phase timings: {_fmt_timings(report.baseline.phase_timings_sec)}",
             f"- Current phase timings: {_fmt_timings(report.current.phase_timings_sec)}",

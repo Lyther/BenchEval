@@ -90,6 +90,11 @@ def _bundled_config_root() -> Path | None:
     return root if _has_config_marker(root) else None
 
 
+def _package_checkout_root() -> Path:
+    # src layout: <checkout>/src/bencheval/paths.py -> package_root.parents[1] is <checkout>.
+    return Path(__file__).resolve().parent.parents[1]
+
+
 def repo_root() -> Path:
     """Directory containing the BenchEval config bundle (project or ``BENCHEVAL_HOME``).
 
@@ -118,9 +123,7 @@ def repo_root() -> Path:
         validate_config_bundle(from_cwd)
         return from_cwd
 
-    # src layout: <checkout>/src/bencheval/paths.py -> parents[1] is the checkout.
-    package_root = Path(__file__).resolve().parent
-    layout_guess = package_root.parents[1]
+    layout_guess = _package_checkout_root()
     if _has_config_marker(layout_guess):
         validate_config_bundle(layout_guess)
         return layout_guess.resolve()
@@ -145,16 +148,37 @@ def results_root() -> Path:
     return cwd / "results"
 
 
-def warehouse_views_dir() -> Path | None:
-    """Resolve SQL views directory from repo checkout or packaged wheel data."""
-    candidate = repo_root() / "warehouse" / "views"
-    if candidate.is_dir():
-        return candidate
+def _resolve_support_dir(rel: Path) -> Path | None:
+    """Resolve a non-config resource dir across active config root, wheel data, and checkout."""
+    candidates: list[Path] = [repo_root()]
     bundled = _bundled_config_root()
     if bundled is not None:
-        bundled_views = bundled / "warehouse" / "views"
-        if bundled_views.is_dir():
-            return bundled_views
+        candidates.append(bundled)
+    candidates.append(_package_checkout_root())
+    for base in candidates:
+        candidate = base / rel
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def warehouse_views_dir() -> Path | None:
+    """Resolve SQL views directory from config root, wheel data, or editable checkout."""
+    return _resolve_support_dir(Path("warehouse") / "views")
+
+
+def tier2_ledgers_dir() -> Path | None:
+    """Resolve Tier-2 readiness ledgers from config root, wheel data, or editable checkout."""
+    return _resolve_support_dir(Path("docs") / "context" / "tier2")
+
+
+def legacy_bundled_results_root() -> Path | None:
+    """Return legacy pre-F005 ``bencheval/_bundled/results`` dir if still present after upgrade."""
+    bundled = _bundled_config_root()
+    if bundled is not None:
+        legacy = bundled / "results"
+        if legacy.is_dir():
+            return legacy
     return None
 
 
@@ -187,8 +211,10 @@ __all__ = [
     "ConfigSource",
     "describe_config_root",
     "is_project_checkout",
+    "legacy_bundled_results_root",
     "repo_root",
     "results_root",
+    "tier2_ledgers_dir",
     "validate_config_bundle",
     "warehouse_views_dir",
 ]

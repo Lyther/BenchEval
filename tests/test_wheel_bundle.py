@@ -421,3 +421,106 @@ def test_wheel_workspaces_isolate_results_and_duckdb_views_succeed(tmp_path: Pat
         extra_with=("duckdb",),
     )
     assert views_check.returncode == 0, views_check.stderr
+
+    # 5. Wheel includes Tier-2 ledgers so readiness() reports all 4 route-scoped approvals (F006).
+    readiness_check = _wheel_run(
+        wheel,
+        [
+            "python",
+            "-c",
+            "from bencheval.application import OperatorOperations; "
+            "by_id = {r.benchmark_id: r for r in OperatorOperations().readiness()}; "
+            "assert all(by_id[b].tier2_state == 'route-scoped-approved' and "
+            "by_id[b].blockers == () for b in "
+            "('terminal-bench', 'gpqa-diamond', 'hle', 'bfcl-v4'))",
+        ],
+        cwd=ws_a,
+        env=env,
+    )
+    assert readiness_check.returncode == 0, readiness_check.stderr
+
+
+def test_source_install_with_exported_bencheval_home_exports_duckdb_views(tmp_path: Path) -> None:
+    """F012 + F006: source install with exported BENCHEVAL_HOME exports views and readiness."""
+    from datetime import UTC, datetime
+
+    from bencheval.evidence import EvidenceRecord
+
+    repo = Path(__file__).resolve().parents[1]
+    bundle = tmp_path / "bundle"
+    (bundle / "config").mkdir(parents=True)
+    _copy_control_plane_bundle(repo, bundle)
+    validate_config_bundle(bundle)
+
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    ev_path = workdir / "ev.jsonl"
+    row = EvidenceRecord(
+        run_id="run-bundle-export",
+        task_id="fix-git",
+        instance_id="fix-git",
+        model_id="kimi-k2.7-code",
+        runtime_id="codex-cli",
+        runtime_version="0.148.0",
+        runtime_config_hash="sha256:rt",
+        provider_id="bytellm",
+        provider_config_hash="sha256:prov",
+        benchmark_id="terminal-bench",
+        benchmark_version="terminal-bench@2.1+data-abc",
+        slice_id="tier1-one",
+        adapter_id="terminal-bench-harbor",
+        harness_kind="harbor",
+        harness_version="harbor@0.17.1",
+        backend="harbor",
+        execution_profile="E2",
+        primary_pass=True,
+        partial_score=1.0,
+        cost_usd=0.0,
+        latency_sec=10.0,
+        created_at=datetime(2026, 12, 1, 12, 0, tzinfo=UTC),
+    )
+    ev_path.write_text(row.model_dump_json() + "\n", encoding="utf-8")
+
+    env = {**os.environ, "BENCHEVAL_HOME": str(bundle)}
+    wh_dir = workdir / "warehouse"
+    exp = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from bencheval.cli import main; "
+            f"raise SystemExit(main(['export', {str(ev_path)!r}, "
+            f"'--format', 'duckdb', '--output', {str(wh_dir)!r}]))",
+        ],
+        cwd=str(workdir),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert exp.returncode == 0, exp.stderr
+    db_path = Path(json.loads(exp.stdout)["output"])
+    assert db_path.is_file()
+
+    views_and_readiness = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import duckdb; "
+            "from bencheval.application import OperatorOperations; "
+            f"con = duckdb.connect({str(db_path)!r}, read_only=True); "
+            "assert con.execute('SELECT COUNT(*) FROM attempt_scores').fetchone()[0] == 1; "
+            "assert con.execute('SELECT COUNT(*) FROM cost_latency').fetchone()[0] == 1; "
+            "assert con.execute('SELECT COUNT(*) FROM runtime_comparison').fetchone()[0] == 1; "
+            "con.close(); "
+            "by_id = {r.benchmark_id: r for r in OperatorOperations().readiness()}; "
+            "assert all(by_id[b].tier2_state == 'route-scoped-approved' and "
+            "by_id[b].blockers == () for b in "
+            "('terminal-bench', 'gpqa-diamond', 'hle', 'bfcl-v4'))",
+        ],
+        cwd=str(workdir),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert views_and_readiness.returncode == 0, views_and_readiness.stderr

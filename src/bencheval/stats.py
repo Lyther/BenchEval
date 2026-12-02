@@ -6,6 +6,8 @@ import math
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from bencheval.exceptions import EvidenceValidationError
+
 if TYPE_CHECKING:
     from bencheval.evidence import EvidenceRecord
 
@@ -67,6 +69,32 @@ def newcombe_diff(
     return (ci_low, ci_high)
 
 
+def paired_diff_ci(task_deltas: Sequence[float]) -> tuple[float, float]:
+    """Wilson-regularized paired difference CI for per-task rate deltas in ``[-1, 1]``."""
+    if not task_deltas:
+        return (0.0, 0.0)
+    clamped: list[float] = []
+    for raw in task_deltas:
+        if (
+            isinstance(raw, bool)
+            or not isinstance(raw, (int, float))
+            or not math.isfinite(float(raw))
+        ):
+            raise ValueError(f"task_deltas values must be finite numbers in [-1, 1], got {raw!r}")
+        val = float(raw)
+        if val < -1.0 - 1e-12 or val > 1.0 + 1e-12:
+            raise ValueError(f"task_deltas values must be in [-1, 1], got {raw!r}")
+        clamped.append(min(1.0, max(-1.0, val)))
+
+    z2 = Z_95 * Z_95
+    n_adj = len(clamped) + z2
+    mean_adj = sum(clamped) / n_adj
+    sq_adj = (sum(d * d for d in clamped) + z2) / n_adj
+    var_adj = max(0.0, sq_adj - mean_adj * mean_adj)
+    halfwidth = Z_95 * math.sqrt(var_adj / n_adj)
+    return (max(-1.0, mean_adj - halfwidth), min(1.0, mean_adj + halfwidth))
+
+
 def exact_binomial_two_sided(b: int, c: int) -> float:
     """Two-sided exact binomial p-value for discordant pair counts ``b`` and ``c``.
 
@@ -113,8 +141,10 @@ def pass_at_k(c: int, n: int, k: int) -> float:
 def _evaluated_config_key(record: EvidenceRecord) -> tuple[object, ...]:
     return (
         record.benchmark_id,
+        record.benchmark_version,
         record.slice_id,
         record.adapter_id,
+        record.harness_kind,
         record.harness_version,
         record.model_id,
         record.runtime_id,
@@ -123,7 +153,49 @@ def _evaluated_config_key(record: EvidenceRecord) -> tuple[object, ...]:
         record.agent_id,
         record.provider_id,
         record.provider_config_hash,
+        record.judge_model_id,
     )
+
+
+def _attempt_identity_key(
+    record: EvidenceRecord,
+    *,
+    scope_by_config: bool = True,
+) -> tuple[object, ...]:
+    task_key = record.instance_id or record.task_id
+    launch_part: tuple[object, ...] = (
+        ("physical", record.physical_launch_id)
+        if record.physical_launch_id is not None
+        else ("run", record.run_id, record.logical_attempt_number)
+    )
+    if scope_by_config:
+        return (_evaluated_config_key(record), task_key, launch_part)
+    return (task_key, launch_part)
+
+
+def deduplicate_attempt_records(
+    records: Sequence[EvidenceRecord],
+    *,
+    scope_by_config: bool = True,
+) -> tuple[list[EvidenceRecord], tuple[str, ...]]:
+    """Collapse exact replayed rows and isolate conflicting duplicate launch keys."""
+    first_seen: dict[tuple[object, ...], EvidenceRecord] = {}
+    ordered_keys: list[tuple[object, ...]] = []
+    conflicted_keys: set[tuple[object, ...]] = set()
+    conflicted_tasks: set[str] = set()
+    for record in records:
+        key = _attempt_identity_key(record, scope_by_config=scope_by_config)
+        existing = first_seen.get(key)
+        if existing is None:
+            first_seen[key] = record
+            ordered_keys.append(key)
+            continue
+        if record == existing:
+            continue
+        conflicted_keys.add(key)
+        conflicted_tasks.add(record.instance_id or record.task_id)
+    deduped = [first_seen[k] for k in ordered_keys if k not in conflicted_keys]
+    return deduped, tuple(sorted(conflicted_tasks))
 
 
 def aggregate_pass_hat_k(
@@ -134,25 +206,17 @@ def aggregate_pass_hat_k(
     """Average ``pass^k`` across tasks with at least ``k`` distinct eligible attempts."""
     from bencheval.evidence import eligible_for_pass_at_k
 
-    eligible = [r for r in records if eligible_for_pass_at_k(r)]
+    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+    if conflicts:
+        raise EvidenceValidationError(
+            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
+        )
+    eligible = [r for r in deduped if eligible_for_pass_at_k(r)]
     if not eligible:
         return {}
     by_task: dict[tuple[tuple[object, ...], str], tuple[int, int]] = {}
-    seen_launches: set[tuple[object, ...]] = set()
     for record in eligible:
-        config_key = _evaluated_config_key(record)
-        task_key = record.instance_id or record.task_id
-        launch_key = (
-            config_key,
-            task_key,
-            record.run_id,
-            record.physical_launch_id,
-            record.logical_attempt_number,
-        )
-        if launch_key in seen_launches:
-            continue
-        seen_launches.add(launch_key)
-        group_key = (config_key, task_key)
+        group_key = (_evaluated_config_key(record), record.instance_id or record.task_id)
         c, n = by_task.get(group_key, (0, 0))
         by_task[group_key] = (c + (1 if record.primary_pass else 0), n + 1)
 
@@ -178,8 +242,10 @@ def aggregate_pass_hat_k(
 __all__ = [
     "Z_95",
     "aggregate_pass_hat_k",
+    "deduplicate_attempt_records",
     "exact_binomial_two_sided",
     "newcombe_diff",
+    "paired_diff_ci",
     "pass_at_k",
     "pass_hat_k",
     "wilson",

@@ -59,7 +59,7 @@ from bencheval.evidence_compare import (
     render_comparison_json,
     render_comparison_markdown,
 )
-from bencheval.exceptions import BenchEvalError, LiveRunManifestError
+from bencheval.exceptions import BenchEvalError, EvidenceValidationError, LiveRunManifestError
 from bencheval.export import export_evidence
 from bencheval.ids import new_run_id
 from bencheval.live_proof import producer_content_ok, qualify_lane, registration_identity_mismatch
@@ -78,7 +78,7 @@ from bencheval.model_compare import (
     render_model_comparison_markdown,
 )
 from bencheval.model_registry import load_model_registry
-from bencheval.paths import repo_root, results_root
+from bencheval.paths import results_root, tier2_ledgers_dir
 from bencheval.pricing import (
     PricingSheet,
     _parse_pricing_text,
@@ -167,7 +167,12 @@ def _build_operational_summary(
         1 for row in records if extract_record_diagnostics(row).dual_outcome_conflict is not None
     )
     est = estimate_records_cost(records, pricing_sheet)
-    pass_hat = {k: round(val, 6) for k, (val, _) in sorted(aggregate_pass_hat_k(records).items())}
+    try:
+        pass_hat = {
+            k: round(val, 6) for k, (val, _) in sorted(aggregate_pass_hat_k(records).items())
+        }
+    except EvidenceValidationError:
+        pass_hat = {}
     return OperationalSummaryDTO(
         pass_count=sum(1 for row in eligible if row.primary_pass),
         eligible_count=len(eligible),
@@ -1435,7 +1440,7 @@ class OperatorOperations:
         return tuple(views)
 
     def readiness(self) -> tuple[ReadinessItemDTO, ...]:
-        root = repo_root()
+        ledgers_dir = tier2_ledgers_dir()
         registered = {
             row.benchmark_id
             for row in self.runs()
@@ -1446,12 +1451,14 @@ class OperatorOperations:
         }
         result: list[ReadinessItemDTO] = []
         for benchmark in load_benchmark_catalog().benchmarks:
-            ledger = root / "docs" / "context" / "tier2" / f"{benchmark.id}.md"
-            if ledger.is_file():
+            ledger = (ledgers_dir / f"{benchmark.id}.md") if ledgers_dir is not None else None
+            if ledger is not None and ledger.is_file():
                 ledger_text = ledger.read_text(encoding="utf-8")
                 tier2_state = _parse_tier2_decision(ledger_text)
+                ledger_path: str | None = str(ledger)
             else:
                 tier2_state = "missing-ledger"
+                ledger_path = None
             blockers: list[str] = []
             if not benchmark.executable:
                 blockers.append("catalog-only or diagnostic-only")
@@ -1470,7 +1477,7 @@ class OperatorOperations:
                         else "proof-required"
                     ),
                     tier2_state=tier2_state,
-                    ledger=str(ledger) if ledger.is_file() else None,
+                    ledger=ledger_path,
                     blockers=tuple(blockers),
                 ),
             )

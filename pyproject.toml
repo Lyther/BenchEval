@@ -29,6 +29,7 @@ bencheval = "bencheval.cli:main"
 "config/slices" = "bencheval/_bundled/config/slices"
 "config/studies" = "bencheval/_bundled/config/studies"
 "warehouse/views" = "bencheval/_bundled/warehouse/views"
+"docs/context/tier2" = "bencheval/_bundled/docs/context/tier2"
 
 [project.optional-dependencies]
 eval = [

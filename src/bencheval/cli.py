@@ -843,6 +843,18 @@ def _evidence_list(args: argparse.Namespace) -> int:
         rows = read_live_run_projections(manifest_path)
     except BenchEvalError as e:
         sys.stderr.write(f"error: {e}\n")
+        if args.manifest_path is None and not manifest_path.exists():
+            from bencheval.paths import legacy_bundled_results_root
+
+            legacy_root = legacy_bundled_results_root()
+            if legacy_root is not None:
+                legacy_manifest = legacy_root / "manifests" / "runs.jsonl"
+                if legacy_manifest.is_file():
+                    sys.stderr.write(
+                        "hint: found pre-existing wheel-bundled results under "
+                        f"{legacy_root}; inspect with --manifest-path {legacy_manifest} "
+                        f"or migrate them into {manifest_path.parent.parent}\n",
+                    )
         return 1
     payload = [
         {
