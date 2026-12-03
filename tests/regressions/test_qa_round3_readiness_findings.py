@@ -174,6 +174,8 @@ def test_f001_run_detail_deduplicates_replayed_attempts_and_preserves_native_cos
 
     detail = OperatorOperations().run_detail("run-claude-dup", manifest_path=manifest_path)
     assert len(detail.evidence) == 1
+    assert detail.evidence_total == 1
+    assert detail.evidence_truncated is False
     assert detail.evidence[0].cost_usd == pytest.approx(0.321428)
     assert detail.operational_summary is not None
     assert detail.operational_summary.eligible_count == 1
@@ -225,10 +227,16 @@ def test_f009_harbor_native_cost_and_unmetered_runtime_panel_consistency() -> No
     assert metered_rt.current_total_cost_usd == pytest.approx(0.1)
     assert "-0.2214" in render_runtime_comparison_markdown(metered_rt)
 
-    # Product and model comparisons also recover native Harbor cost_usd.
+    # Product and model comparisons also recover native Harbor cost_usd and keep unmetered None.
     prod_cmp = compare_product_evidence([claude], [codex])
     assert prod_cmp.baseline.total_cost_usd == pytest.approx(0.321428)
-    assert prod_cmp.current.total_cost_usd == pytest.approx(0.0)
+    assert prod_cmp.baseline.cost_metered_count == 1
+    assert prod_cmp.baseline.cost_unmetered_count == 0
+    assert prod_cmp.current.total_cost_usd is None
+    assert prod_cmp.current.cost_metered_count == 0
+    assert prod_cmp.current.cost_unmetered_count == 1
+    assert prod_cmp.instance_deltas[0].baseline_cost_usd == pytest.approx(0.321428)
+    assert prod_cmp.instance_deltas[0].current_cost_usd is None
 
     mc_claude = claude.model_copy(
         update={"model_id": "model-a", "interpretation_label": "model_comparison"},
@@ -244,4 +252,8 @@ def test_f009_harbor_native_cost_and_unmetered_runtime_panel_consistency() -> No
     )
     model_cmp = compare_model_evidence([mc_claude], [mc_codex])
     assert model_cmp.baseline_total_cost_usd == pytest.approx(0.321428)
-    assert model_cmp.current_total_cost_usd == pytest.approx(0.0)
+    assert model_cmp.baseline_cost_metered_count == 1
+    assert model_cmp.baseline_cost_unmetered_count == 0
+    assert model_cmp.current_total_cost_usd is None
+    assert model_cmp.current_cost_metered_count == 0
+    assert model_cmp.current_cost_unmetered_count == 1

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
@@ -173,6 +175,17 @@ def _attempt_identity_key(
     return (task_key, launch_part)
 
 
+def attempt_launch_key(
+    record: EvidenceRecord,
+    *,
+    scope_by_config: bool = True,
+) -> str:
+    """Return a deterministic collision-resistant key for one distinct launch."""
+    key = _attempt_identity_key(record, scope_by_config=scope_by_config)
+    canonical = json.dumps(key, separators=(",", ":"), ensure_ascii=True)
+    return f"sha256:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
+
+
 def deduplicate_attempt_records(
     records: Sequence[EvidenceRecord],
     *,
@@ -242,6 +255,7 @@ def aggregate_pass_hat_k(
 __all__ = [
     "Z_95",
     "aggregate_pass_hat_k",
+    "attempt_launch_key",
     "deduplicate_attempt_records",
     "exact_binomial_two_sided",
     "newcombe_diff",

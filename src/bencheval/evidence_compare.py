@@ -6,7 +6,11 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from bencheval.evidence import EvidenceRecord, eligible_for_pass_at_k
+from bencheval.evidence import (
+    EvidenceRecord,
+    eligible_for_pass_at_k,
+    extract_record_measured_cost_usd,
+)
 from bencheval.exceptions import ComparisonError
 
 EvidenceKey = tuple[str, str, str]
@@ -178,6 +182,11 @@ def compare_evidence_runs(
     for task_id, model_id, backend in shared:
         base_row = base_index[(task_id, model_id, backend)]
         cur_row = cur_index[(task_id, model_id, backend)]
+        base_cost = extract_record_measured_cost_usd(base_row)
+        cur_cost = extract_record_measured_cost_usd(cur_row)
+        delta_cost = (
+            cur_cost - base_cost if base_cost is not None and cur_cost is not None else None
+        )
         task_deltas.append(
             TaskEvidenceDelta(
                 task_id=task_id,
@@ -189,9 +198,9 @@ def compare_evidence_runs(
                 baseline_partial_score=base_row.partial_score,
                 current_partial_score=cur_row.partial_score,
                 delta_partial_score=cur_row.partial_score - base_row.partial_score,
-                baseline_cost_usd=base_row.cost_usd,
-                current_cost_usd=cur_row.cost_usd,
-                delta_cost_usd=cur_row.cost_usd - base_row.cost_usd,
+                baseline_cost_usd=base_cost,
+                current_cost_usd=cur_cost,
+                delta_cost_usd=delta_cost,
                 baseline_latency_sec=base_row.latency_sec,
                 current_latency_sec=cur_row.latency_sec,
                 delta_latency_sec=cur_row.latency_sec - base_row.latency_sec,
@@ -211,7 +220,7 @@ def compare_evidence_runs(
                 baseline_partial_score=base_row.partial_score,
                 current_partial_score=None,
                 delta_partial_score=None,
-                baseline_cost_usd=base_row.cost_usd,
+                baseline_cost_usd=extract_record_measured_cost_usd(base_row),
                 current_cost_usd=None,
                 delta_cost_usd=None,
                 baseline_latency_sec=base_row.latency_sec,
@@ -234,7 +243,7 @@ def compare_evidence_runs(
                 current_partial_score=cur_row.partial_score,
                 delta_partial_score=None,
                 baseline_cost_usd=None,
-                current_cost_usd=cur_row.cost_usd,
+                current_cost_usd=extract_record_measured_cost_usd(cur_row),
                 delta_cost_usd=None,
                 baseline_latency_sec=None,
                 current_latency_sec=cur_row.latency_sec,

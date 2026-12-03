@@ -14,7 +14,7 @@ from bencheval.evidence import (
     count_ineligible_pass_at_k,
     eligible_for_pass_at_k,
     extract_record_diagnostics,
-    extract_record_measured_cost_usd,
+    summarize_measured_cost_usd,
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.pricing import (
@@ -69,8 +69,10 @@ class ProductSideSummary:
     dual_outcome_conflicts: int
     phase_timings_sec: dict[str, float]
     total_latency_sec: float
-    total_cost_usd: float
+    total_cost_usd: float | None
     cost_estimate: CostEstimate
+    cost_metered_count: int = 0
+    cost_unmetered_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,10 +94,14 @@ class ProductInstanceDelta:
     current_dual_outcome_conflict: bool
     baseline_phase_timings_sec: dict[str, float]
     current_phase_timings_sec: dict[str, float]
-    baseline_cost_usd: float
-    current_cost_usd: float
+    baseline_cost_usd: float | None
+    current_cost_usd: float | None
     baseline_latency_sec: float
     current_latency_sec: float
+    baseline_cost_metered_count: int = 0
+    baseline_cost_unmetered_count: int = 0
+    current_cost_metered_count: int = 0
+    current_cost_unmetered_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +147,8 @@ class ProductComparisonReport:
                 "phase_timings_sec": dict(side.phase_timings_sec),
                 "total_latency_sec": side.total_latency_sec,
                 "total_cost_usd": side.total_cost_usd,
+                "cost_metered_count": side.cost_metered_count,
+                "cost_unmetered_count": side.cost_unmetered_count,
                 "cost_estimate": {
                     "estimated_usd": side.cost_estimate.estimated_usd,
                     "basis": side.cost_estimate.basis,
@@ -198,6 +206,10 @@ class ProductComparisonReport:
                     "current_phase_timings_sec": dict(row.current_phase_timings_sec),
                     "baseline_cost_usd": row.baseline_cost_usd,
                     "current_cost_usd": row.current_cost_usd,
+                    "baseline_cost_metered_count": row.baseline_cost_metered_count,
+                    "baseline_cost_unmetered_count": row.baseline_cost_unmetered_count,
+                    "current_cost_metered_count": row.current_cost_metered_count,
+                    "current_cost_unmetered_count": row.current_cost_unmetered_count,
                     "baseline_latency_sec": row.baseline_latency_sec,
                     "current_latency_sec": row.current_latency_sec,
                 }
@@ -464,6 +476,9 @@ def _summarize_side(
     conflicts = sum(
         1 for r in all_rows if extract_record_diagnostics(r).dual_outcome_conflict is not None
     )
+    total_cost_usd, cost_metered_count, cost_unmetered_count = summarize_measured_cost_usd(
+        all_rows,
+    )
     return ProductSideSummary(
         runtime_id=_single_axis(all_rows, "runtime_id"),
         agent_id=_single_axis(all_rows, "agent_id"),
@@ -481,18 +496,10 @@ def _summarize_side(
         dual_outcome_conflicts=conflicts,
         phase_timings_sec=aggregate_phase_timings(all_rows),
         total_latency_sec=round(sum(r.latency_sec for r in all_rows), 3),
-        total_cost_usd=round(
-            sum(
-                (
-                    c
-                    for c in (extract_record_measured_cost_usd(r) for r in all_rows)
-                    if c is not None
-                ),
-                0.0,
-            ),
-            8,
-        ),
+        total_cost_usd=total_cost_usd,
         cost_estimate=estimate_records_cost(all_rows, pricing_sheet),
+        cost_metered_count=cost_metered_count,
+        cost_unmetered_count=cost_unmetered_count,
     )
 
 
@@ -507,8 +514,10 @@ def _instance_summary_fields(
     str | None,
     bool,
     dict[str, float],
+    float | None,
     float,
-    float,
+    int,
+    int,
 ]:
     eligible = [r for r in rows if eligible_for_pass_at_k(r)]
     n = len(eligible)
@@ -531,10 +540,7 @@ def _instance_summary_fields(
     fail_cls = next((r.failure_class for r in reversed(rows) if r.failure_class is not None), None)
     conflict = any(d.dual_outcome_conflict is not None for d in diag_rows)
     timings = aggregate_phase_timings(rows)
-    total_cost = round(
-        sum((c for c in (extract_record_measured_cost_usd(r) for r in rows) if c is not None), 0.0),
-        8,
-    )
+    total_cost, cost_metered, cost_unmetered = summarize_measured_cost_usd(rows)
     total_lat = round(sum(r.latency_sec for r in rows), 3)
     return (
         all_pass,
@@ -547,6 +553,8 @@ def _instance_summary_fields(
         timings,
         total_cost,
         total_lat,
+        cost_metered,
+        cost_unmetered,
     )
 
 
@@ -608,6 +616,10 @@ def compare_product_evidence(
                 current_cost_usd=c_fields[8],
                 baseline_latency_sec=b_fields[9],
                 current_latency_sec=c_fields[9],
+                baseline_cost_metered_count=b_fields[10],
+                baseline_cost_unmetered_count=b_fields[11],
+                current_cost_metered_count=c_fields[10],
+                current_cost_unmetered_count=c_fields[11],
             ),
         )
 
@@ -650,12 +662,23 @@ def _fmt_stack(side: ProductSideSummary) -> str:
 
 def _fmt_cost(side: ProductSideSummary) -> str:
     ce = side.cost_estimate
+    total_rows = side.cost_metered_count + side.cost_unmetered_count
     if ce.estimated_usd is None:
-        if side.total_cost_usd == 0.0:
+        if side.total_cost_usd is None or side.total_cost_usd == 0.0:
             return "unavailable"
+        if side.cost_unmetered_count > 0:
+            return (
+                f"${side.total_cost_usd:.4f} "
+                f"(partial: {side.cost_metered_count}/{total_rows} metered)"
+            )
         return f"${side.total_cost_usd:.4f} (unavailable)"
     ver = f", {ce.pricing_version}" if ce.pricing_version else ""
-    return f"${ce.estimated_usd:.4f} ({ce.basis}{ver})"
+    coverage = (
+        f", {ce.priced_records}/{ce.priced_records + ce.unpriced_records} priced"
+        if ce.unpriced_records > 0
+        else ""
+    )
+    return f"${ce.estimated_usd:.4f} ({ce.basis}{ver}{coverage})"
 
 
 def _fmt_timings(timings: dict[str, float]) -> str:

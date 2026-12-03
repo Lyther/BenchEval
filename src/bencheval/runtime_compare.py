@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -12,6 +11,7 @@ from bencheval.evidence import (
     count_ineligible_pass_at_k,
     eligible_for_pass_at_k,
     extract_record_measured_cost_usd,
+    summarize_measured_cost_usd,
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.provenance_gates import (
@@ -110,6 +110,8 @@ class RuntimeComparisonReport:
     generated_at: datetime
     baseline_cost_unmetered_count: int = 0
     current_cost_unmetered_count: int = 0
+    baseline_cost_metered_count: int = 0
+    current_cost_metered_count: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -149,7 +151,9 @@ class RuntimeComparisonReport:
             "pass_rate_delta_ci_high": self.pass_rate_delta_ci_high,
             "baseline_total_cost_usd": self.baseline_total_cost_usd,
             "current_total_cost_usd": self.current_total_cost_usd,
+            "baseline_cost_metered_count": self.baseline_cost_metered_count,
             "baseline_cost_unmetered_count": self.baseline_cost_unmetered_count,
+            "current_cost_metered_count": self.current_cost_metered_count,
             "current_cost_unmetered_count": self.current_cost_unmetered_count,
             "baseline_total_latency_sec": self.baseline_total_latency_sec,
             "current_total_latency_sec": self.current_total_latency_sec,
@@ -428,16 +432,6 @@ def is_dual_axis_comparison_drift(
     return models_b != models_c and runtimes_b != runtimes_c
 
 
-def _summarize_side_cost(records: Sequence[EvidenceRecord]) -> tuple[float | None, int]:
-    if not records:
-        return (0.0, 0)
-    costs = [extract_record_measured_cost_usd(r) for r in records]
-    unmetered = sum(1 for c in costs if c is None)
-    if unmetered == len(records):
-        return (None, unmetered)
-    return (sum(c for c in costs if c is not None), unmetered)
-
-
 def _fmt_runtime_cost(
     total: float | None,
     unmetered_count: int,
@@ -499,8 +493,12 @@ def compare_runtime_evidence(
         for row in instance_deltas
     ]
     delta_lo, delta_hi = paired_diff_ci(paired_task_deltas)
-    b_cost_total, b_cost_unmetered = _summarize_side_cost([base_by_inst[i] for i in paired])
-    c_cost_total, c_cost_unmetered = _summarize_side_cost([cur_by_inst[i] for i in paired])
+    b_cost_total, b_cost_metered, b_cost_unmetered = summarize_measured_cost_usd(
+        [base_by_inst[i] for i in paired],
+    )
+    c_cost_total, c_cost_metered, c_cost_unmetered = summarize_measured_cost_usd(
+        [cur_by_inst[i] for i in paired],
+    )
 
     adapter_ids = {r.adapter_id for r in baseline if r.adapter_id}
     model_ids = {r.model_id for r in baseline if r.model_id}
@@ -542,6 +540,8 @@ def compare_runtime_evidence(
         generated_at=datetime.now(tz=UTC),
         baseline_cost_unmetered_count=b_cost_unmetered,
         current_cost_unmetered_count=c_cost_unmetered,
+        baseline_cost_metered_count=b_cost_metered,
+        current_cost_metered_count=c_cost_metered,
     )
 
 

@@ -138,7 +138,7 @@ class EvidenceSummaryDTO(ViewDTO):
     failure_class: str | None
     attempt_validity: str | None
     interpretation_label: str | None
-    cost_usd: float
+    cost_usd: float | None
     cost_basis: str | None
     artifacts: tuple[str, ...]
     latency_sec: float | None = None
