@@ -315,6 +315,7 @@ def extract_harbor_token_usage(
     n_cache: int | None = None
     n_output: int | None = None
     cost: float | None = None
+    missing_cost = False
     for ctx in contexts:
         val_in = _nonneg_int(ctx.get("n_input_tokens"))
         val_cache = _nonneg_int(ctx.get("n_cache_tokens"))
@@ -328,6 +329,10 @@ def extract_harbor_token_usage(
             n_output = (n_output or 0) + val_out
         if val_cost is not None:
             cost = (cost or 0.0) + val_cost
+        elif _has_token_or_cost_metrics(ctx) or ("cost_usd" in ctx and ctx["cost_usd"] is None):
+            missing_cost = True
+    if missing_cost:
+        cost = None
 
     usage: dict[str, int] = {}
     if n_input is not None:
@@ -364,8 +369,17 @@ def extract_record_measured_cost_usd(record: EvidenceRecord) -> float | None:
     if native_cost is not None and native_cost > 0.0:
         return native_cost
     native = record.native_score
+    step_results = native.get("step_results") if isinstance(native, dict) else None
+    has_unmetered_step_cost = isinstance(step_results, list) and any(
+        isinstance(step, dict)
+        and isinstance(step.get("agent_result"), dict)
+        and "cost_usd" in step["agent_result"]
+        and step["agent_result"]["cost_usd"] is None
+        for step in step_results
+    )
     if (
-        record.adapter_metadata.get("cost_basis") == "unmeasured_no_provider_metering"
+        record.adapter_metadata.get("cost_basis")
+        in {"unmeasured_no_provider_metering", "unavailable"}
         or (
             isinstance(native, dict)
             and native.get("cost_basis") == "unmeasured_no_provider_metering"
@@ -377,9 +391,30 @@ def extract_record_measured_cost_usd(record: EvidenceRecord) -> float | None:
             and "cost_usd" in native["agent_result"]
             and native["agent_result"]["cost_usd"] is None
         )
+        or has_unmetered_step_cost
     ):
         return None
     return 0.0
+
+
+def summarize_measured_cost_usd(
+    records: Sequence[EvidenceRecord],
+) -> tuple[float | None, int, int]:
+    """Return ``(total_cost_usd, metered_count, unmetered_count)`` for ``records``.
+
+    Returns ``(0.0, 0, 0)`` for an empty sequence and ``(None, 0, len(records))``
+    when every record lacks provider cost metering. Partial metering returns the
+    metered subtotal alongside both counts so callers preserve metering coverage.
+    """
+    if not records:
+        return (0.0, 0, 0)
+    costs = [extract_record_measured_cost_usd(r) for r in records]
+    metered_vals = [c for c in costs if c is not None]
+    metered_count = len(metered_vals)
+    unmetered_count = len(records) - metered_count
+    if metered_count == 0:
+        return (None, 0, unmetered_count)
+    return (round(sum(metered_vals), 8), metered_count, unmetered_count)
 
 
 def extract_record_diagnostics(record: EvidenceRecord) -> EvidenceDiagnostics:

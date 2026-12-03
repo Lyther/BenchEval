@@ -10,7 +10,7 @@ from bencheval.evidence import (
     EvidenceRecord,
     count_ineligible_pass_at_k,
     eligible_for_pass_at_k,
-    extract_record_measured_cost_usd,
+    summarize_measured_cost_usd,
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.provenance_gates import (
@@ -62,8 +62,8 @@ class ModelComparisonReport:
     current_pass_ci_high: float
     pass_rate_delta_ci_low: float
     pass_rate_delta_ci_high: float
-    baseline_total_cost_usd: float
-    current_total_cost_usd: float
+    baseline_total_cost_usd: float | None
+    current_total_cost_usd: float | None
     baseline_failed_attempts: int
     current_failed_attempts: int
     baseline_invalid_excluded: int
@@ -71,6 +71,10 @@ class ModelComparisonReport:
     missing_in_current: tuple[str, ...]
     missing_in_baseline: tuple[str, ...]
     generated_at: datetime
+    baseline_cost_metered_count: int = 0
+    baseline_cost_unmetered_count: int = 0
+    current_cost_metered_count: int = 0
+    current_cost_unmetered_count: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -100,6 +104,10 @@ class ModelComparisonReport:
             "pass_rate_delta_ci_high": self.pass_rate_delta_ci_high,
             "baseline_total_cost_usd": self.baseline_total_cost_usd,
             "current_total_cost_usd": self.current_total_cost_usd,
+            "baseline_cost_metered_count": self.baseline_cost_metered_count,
+            "baseline_cost_unmetered_count": self.baseline_cost_unmetered_count,
+            "current_cost_metered_count": self.current_cost_metered_count,
+            "current_cost_unmetered_count": self.current_cost_unmetered_count,
             "baseline_failed_attempts": self.baseline_failed_attempts,
             "current_failed_attempts": self.current_failed_attempts,
             "baseline_invalid_excluded": self.baseline_invalid_excluded,
@@ -305,6 +313,13 @@ def compare_model_evidence(
         raise ComparisonError("adapter_id must be present and constant on baseline")
     adapter_id = next(iter(adapter_ids))
 
+    b_cost_total, b_cost_metered, b_cost_unmetered = summarize_measured_cost_usd(
+        [base_by_inst[i] for i in paired],
+    )
+    c_cost_total, c_cost_metered, c_cost_unmetered = summarize_measured_cost_usd(
+        [cur_by_inst[i] for i in paired],
+    )
+
     return ModelComparisonReport(
         benchmark_id=validity.benchmark_id,
         slice_id=validity.slice_id,
@@ -325,22 +340,8 @@ def compare_model_evidence(
         current_pass_ci_high=c_ci.ci_high,
         pass_rate_delta_ci_low=float(delta_lo),
         pass_rate_delta_ci_high=float(delta_hi),
-        baseline_total_cost_usd=sum(
-            (
-                c
-                for c in (extract_record_measured_cost_usd(base_by_inst[i]) for i in paired)
-                if c is not None
-            ),
-            0.0,
-        ),
-        current_total_cost_usd=sum(
-            (
-                c
-                for c in (extract_record_measured_cost_usd(cur_by_inst[i]) for i in paired)
-                if c is not None
-            ),
-            0.0,
-        ),
+        baseline_total_cost_usd=b_cost_total,
+        current_total_cost_usd=c_cost_total,
         baseline_failed_attempts=sum(1 for i in paired if not base_by_inst[i].primary_pass),
         current_failed_attempts=sum(1 for i in paired if not cur_by_inst[i].primary_pass),
         baseline_invalid_excluded=count_ineligible_pass_at_k(baseline),
@@ -348,6 +349,10 @@ def compare_model_evidence(
         missing_in_current=tuple(missing_in_current),
         missing_in_baseline=tuple(missing_in_baseline),
         generated_at=datetime.now(tz=UTC),
+        baseline_cost_metered_count=b_cost_metered,
+        baseline_cost_unmetered_count=b_cost_unmetered,
+        current_cost_metered_count=c_cost_metered,
+        current_cost_unmetered_count=c_cost_unmetered,
     )
 
 

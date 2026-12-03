@@ -832,8 +832,10 @@ class OperatorOperations:
             if summary.evidence_path
             else []
         )
-        deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
-        display_records = deduped if not conflicts else records
+        matched_records = [row for row in records if row.run_id == run_id]
+        foreign_run_ids = sorted({row.run_id for row in records if row.run_id != run_id})
+        deduped, conflicts = deduplicate_attempt_records(matched_records, scope_by_config=True)
+        display_records = deduped if not conflicts else matched_records
         pricing_sheet = (
             load_default_pricing()
             if any(bool(extract_record_token_usage(row)[0]) for row in display_records)
@@ -860,7 +862,7 @@ class OperatorOperations:
                     failure_class=row.failure_class,
                     attempt_validity=row.attempt_validity,
                     interpretation_label=row.interpretation_label,
-                    cost_usd=measured_cost if measured_cost is not None else row.cost_usd,
+                    cost_usd=measured_cost,
                     cost_basis=row.adapter_metadata.get("cost_basis"),
                     artifacts=tuple(
                         [*row.artifact_paths]
@@ -880,9 +882,27 @@ class OperatorOperations:
                 ),
             )
         evidence = tuple(evidence_rows)
-        operational_summary = _build_operational_summary(records, pricing_sheet=pricing_sheet)
+        operational_summary = _build_operational_summary(
+            matched_records,
+            pricing_sheet=pricing_sheet,
+        )
         qualification = self.qualify(Path(summary.evidence_path)) if summary.evidence_path else None
-        has_evidence = bool(records)
+        if qualification is not None and foreign_run_ids:
+            if not matched_records:
+                extra_reason = (
+                    f"evidence file contains no rows for run_id {run_id!r} "
+                    f"(found {', '.join(foreign_run_ids)})"
+                )
+            else:
+                extra_reason = (
+                    f"evidence file mixes rows from other run_id(s): {', '.join(foreign_run_ids)}"
+                )
+            qualification = QualificationViewDTO(
+                ok=False,
+                eligible_count=0,
+                reasons=(*qualification.reasons, extra_reason),
+            )
+        has_evidence = bool(matched_records)
         actions = (
             ActionDTO(
                 id="report.generate",
@@ -909,8 +929,8 @@ class OperatorOperations:
             summary=summary,
             history=history,
             evidence=evidence,
-            evidence_total=len(records),
-            evidence_truncated=len(records) > len(evidence),
+            evidence_total=len(display_records),
+            evidence_truncated=len(display_records) > len(evidence),
             qualification=qualification,
             actions=actions,
             operational_summary=operational_summary,

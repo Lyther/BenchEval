@@ -450,7 +450,7 @@ def _evidence_table_rows(detail: RunDetailDTO) -> list[dict[str, str]]:
             tok_text = f"{in_tok + out_tok:,}"
         else:
             tok_text = "-"
-        if row.cost_usd > 0.0:
+        if row.cost_usd is not None and row.cost_usd > 0.0:
             cost_text = f"${row.cost_usd:.4f} ({row.estimated_cost_basis or 'reported'})"
         elif row.estimated_cost_usd is not None:
             cost_text = f"~${row.estimated_cost_usd:.4f} ({row.estimated_cost_basis})"

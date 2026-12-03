@@ -5,8 +5,13 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
-from bencheval.evidence import EvidenceRecord, read_evidence_jsonl
-from bencheval.exceptions import BenchEvalError
+from bencheval.evidence import (
+    EvidenceRecord,
+    extract_record_measured_cost_usd,
+    read_evidence_jsonl,
+)
+from bencheval.exceptions import BenchEvalError, EvidenceValidationError
+from bencheval.stats import attempt_launch_key, deduplicate_attempt_records
 
 
 def _is_control_plane_record(record: EvidenceRecord) -> bool:
@@ -68,6 +73,10 @@ def _table_schemas(pa):
                 ("egress_control", pa.string()),
                 ("repository_history", pa.string()),
                 ("retrieval_audit", pa.string()),
+                ("cost_metered", pa.bool_()),
+                ("physical_launch_id", pa.string()),
+                ("logical_attempt_number", pa.int64()),
+                ("launch_key", pa.string()),
             ],
         ),
         "failures": pa.schema(
@@ -119,6 +128,7 @@ def _table_from_rows(pa, name: str, rows: list[dict[str, object]], schemas: dict
 def _attempt_rows(records: list[EvidenceRecord]) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     for record in records:
+        measured_cost = extract_record_measured_cost_usd(record)
         rows.append(
             {
                 "run_id": record.run_id,
@@ -129,7 +139,7 @@ def _attempt_rows(records: list[EvidenceRecord]) -> list[dict[str, object]]:
                 "execution_profile": record.execution_profile,
                 "primary_pass": record.primary_pass,
                 "partial_score": record.partial_score,
-                "cost_usd": record.cost_usd,
+                "cost_usd": measured_cost,
                 "latency_sec": record.latency_sec,
                 "verifier_log_path": record.verifier_log_path,
                 "created_at": record.created_at.isoformat(),
@@ -147,6 +157,10 @@ def _attempt_rows(records: list[EvidenceRecord]) -> list[dict[str, object]]:
                 "egress_control": record.egress_control,
                 "repository_history": record.repository_history,
                 "retrieval_audit": record.retrieval_audit,
+                "cost_metered": measured_cost is not None,
+                "physical_launch_id": record.physical_launch_id,
+                "logical_attempt_number": record.logical_attempt_number,
+                "launch_key": attempt_launch_key(record, scope_by_config=True),
             },
         )
     return rows
@@ -218,7 +232,12 @@ def export_evidence(
     fmt: str,
     output_dir: Path,
 ) -> Path:
-    records = read_evidence_jsonl(evidence_path)
+    raw_records = read_evidence_jsonl(evidence_path)
+    records, conflicts = deduplicate_attempt_records(raw_records, scope_by_config=True)
+    if conflicts:
+        raise EvidenceValidationError(
+            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
+        )
     pa, pq, duck = _require_analytics_deps(require_duckdb=fmt == "duckdb")
     schemas = _table_schemas(pa)
     output_dir.mkdir(parents=True, exist_ok=True)
