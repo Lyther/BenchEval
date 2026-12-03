@@ -345,12 +345,41 @@ def extract_harbor_token_usage(
 def extract_record_token_usage(
     record: EvidenceRecord,
 ) -> tuple[dict[str, int] | None, float | None]:
-    """Return ``record.token_usage`` or fall back to raw Harbor ``native_score`` metrics."""
+    """Return ``record.token_usage`` and/or raw Harbor ``native_score`` metrics."""
+    harbor_usage, native_cost = (
+        extract_harbor_token_usage(record.native_score) if record.native_score else (None, None)
+    )
     if record.token_usage:
-        return dict(record.token_usage), None
-    if record.native_score:
-        return extract_harbor_token_usage(record.native_score)
-    return None, None
+        return dict(record.token_usage), native_cost
+    return harbor_usage, native_cost
+
+
+def extract_record_measured_cost_usd(record: EvidenceRecord) -> float | None:
+    """Return measured provider cost in USD, ``None`` if unmetered, or ``0.0`` if plain."""
+    if record.adapter_metadata.get("reported_cost_usd") == "unavailable":
+        return None
+    if record.cost_usd > 0.0:
+        return record.cost_usd
+    usage, native_cost = extract_record_token_usage(record)
+    if native_cost is not None and native_cost > 0.0:
+        return native_cost
+    native = record.native_score
+    if (
+        record.adapter_metadata.get("cost_basis") == "unmeasured_no_provider_metering"
+        or (
+            isinstance(native, dict)
+            and native.get("cost_basis") == "unmeasured_no_provider_metering"
+        )
+        or bool(usage)
+        or (
+            isinstance(native, dict)
+            and isinstance(native.get("agent_result"), dict)
+            and "cost_usd" in native["agent_result"]
+            and native["agent_result"]["cost_usd"] is None
+        )
+    ):
+        return None
+    return 0.0
 
 
 def extract_record_diagnostics(record: EvidenceRecord) -> EvidenceDiagnostics:

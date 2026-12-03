@@ -10,6 +10,7 @@ from bencheval.evidence import (
     EvidenceRecord,
     count_ineligible_pass_at_k,
     eligible_for_pass_at_k,
+    extract_record_measured_cost_usd,
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.provenance_gates import (
@@ -24,7 +25,7 @@ from bencheval.runtime_compare import (
     _instance_key,
     _pass_rate_ci_on_shared_instances,
 )
-from bencheval.stats import newcombe_diff
+from bencheval.stats import paired_diff_ci
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,15 +293,12 @@ def compare_model_evidence(
 
     b_ci, c_ci = _pass_rate_ci_on_shared_instances(baseline, current)
     delta = c_ci.pass_rate - b_ci.pass_rate
-    delta_lo, delta_hi = newcombe_diff(
-        b_ci.pass_rate,
-        b_ci.ci_low,
-        b_ci.ci_high,
-        c_ci.pass_rate,
-        c_ci.ci_low,
-        c_ci.ci_high,
-        delta,
-    )
+    paired_task_deltas = [
+        (1.0 if cur_by_inst[iid].primary_pass else 0.0)
+        - (1.0 if base_by_inst[iid].primary_pass else 0.0)
+        for iid in paired
+    ]
+    delta_lo, delta_hi = paired_diff_ci(paired_task_deltas)
 
     adapter_ids = {r.adapter_id for r in baseline if r.adapter_id}
     if len(adapter_ids) != 1:
@@ -327,8 +325,22 @@ def compare_model_evidence(
         current_pass_ci_high=c_ci.ci_high,
         pass_rate_delta_ci_low=float(delta_lo),
         pass_rate_delta_ci_high=float(delta_hi),
-        baseline_total_cost_usd=sum(base_by_inst[i].cost_usd for i in paired),
-        current_total_cost_usd=sum(cur_by_inst[i].cost_usd for i in paired),
+        baseline_total_cost_usd=sum(
+            (
+                c
+                for c in (extract_record_measured_cost_usd(base_by_inst[i]) for i in paired)
+                if c is not None
+            ),
+            0.0,
+        ),
+        current_total_cost_usd=sum(
+            (
+                c
+                for c in (extract_record_measured_cost_usd(cur_by_inst[i]) for i in paired)
+                if c is not None
+            ),
+            0.0,
+        ),
         baseline_failed_attempts=sum(1 for i in paired if not base_by_inst[i].primary_pass),
         current_failed_attempts=sum(1 for i in paired if not cur_by_inst[i].primary_pass),
         baseline_invalid_excluded=count_ineligible_pass_at_k(baseline),
@@ -365,7 +377,7 @@ def render_model_comparison_markdown(report: ModelComparisonReport) -> str:
             f"- Current pass rate: {report.current_pass_rate:.3f} "
             f"[{report.current_pass_ci_low:.3f}, {report.current_pass_ci_high:.3f}]",
             f"- Pass rate delta: {report.pass_rate_delta:+.3f} "
-            f"(95% CI [{report.pass_rate_delta_ci_low:+.3f}, "
+            f"(paired 95% CI [{report.pass_rate_delta_ci_low:+.3f}, "
             f"{report.pass_rate_delta_ci_high:+.3f}])",
             f"- Excluded from Pass@k (invalid/output-cap): baseline "
             f"{report.baseline_invalid_excluded}, current {report.current_invalid_excluded}",

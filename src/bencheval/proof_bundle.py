@@ -30,7 +30,7 @@ from bencheval.live_run_manifest import (
     project_live_runs,
     read_live_runs,
 )
-from bencheval.paths import repo_root as _repo_root
+from bencheval.paths import results_root as _results_root
 from bencheval.report import generate_evidence_report_with_runtime_panel
 from bencheval.run_bundle import _portable_private_artifact, _resolve_private_artifact, _sha256_file
 from bencheval.run_isolation import (
@@ -108,7 +108,7 @@ class PrivateProofScan:
 
 
 def default_proofs_dir() -> Path:
-    return _repo_root() / "results" / "proofs"
+    return _results_root() / "proofs"
 
 
 def _validate_relpath(value: str) -> str:
@@ -353,7 +353,7 @@ def _require_optional_axis(actual: object, expected: str | None, *, axis: str) -
     _require_axis(actual, expected, axis=axis)
 
 
-def _is_bound_aggregate_population(plan: RunPlan, records: list[EvidenceRecord]) -> bool:
+def is_bound_aggregate_population(plan: RunPlan, records: list[EvidenceRecord]) -> bool:
     if plan.adapter_id not in _AGGREGATE_ADAPTER_IDS or len(records) != 1:
         return False
     record = records[0]
@@ -370,6 +370,9 @@ def _is_bound_aggregate_population(plan: RunPlan, records: list[EvidenceRecord])
         and not isinstance(planned_slots, bool)
         and planned_slots == len(plan.instances)
     )
+
+
+_is_bound_aggregate_population = is_bound_aggregate_population
 
 
 def _assert_complete_identity(
@@ -1326,6 +1329,7 @@ __all__ = [
     "export_private_proof",
     "import_private_proof",
     "inspect_private_proof",
+    "is_bound_aggregate_population",
     "list_private_proofs",
     "load_verified_proof_inputs",
     "scan_private_proofs",

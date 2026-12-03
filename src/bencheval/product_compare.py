@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ from bencheval.evidence import (
     count_ineligible_pass_at_k,
     eligible_for_pass_at_k,
     extract_record_diagnostics,
+    extract_record_measured_cost_usd,
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.pricing import (
@@ -28,7 +30,12 @@ from bencheval.provenance_gates import (
     is_uncaptured_harness_version,
 )
 from bencheval.runtime_compare import _axis_values, _instance_key
-from bencheval.stats import aggregate_pass_hat_k, newcombe_diff, wilson
+from bencheval.stats import (
+    aggregate_pass_hat_k,
+    deduplicate_attempt_records,
+    paired_diff_ci,
+    wilson_rate,
+)
 
 _PRODUCT_AXES: tuple[str, ...] = ("model_id", "runtime_id", "agent_id", "provider_id")
 
@@ -200,6 +207,18 @@ class ProductComparisonReport:
         }
 
 
+def _dedupe_side_rows(
+    rows: Sequence[EvidenceRecord],
+    side_name: str,
+) -> tuple[list[EvidenceRecord], list[str]]:
+    deduped, conflicts = deduplicate_attempt_records(rows, scope_by_config=False)
+    reasons = [
+        f"conflicting duplicate attempt key within {side_name}: {task_key}"
+        for task_key in conflicts
+    ]
+    return deduped, reasons
+
+
 def _group_by_instance(records: Sequence[EvidenceRecord]) -> dict[str, list[EvidenceRecord]]:
     grouped: dict[str, list[EvidenceRecord]] = {}
     for record in records:
@@ -222,7 +241,11 @@ def assess_product_comparison_validity(
 
     reasons: list[str] = []
     caveats: list[str] = []
-    combined = baseline + current
+    deduped_baseline, base_conflicts = _dedupe_side_rows(baseline, "baseline")
+    deduped_current, cur_conflicts = _dedupe_side_rows(current, "current")
+    reasons.extend(base_conflicts)
+    reasons.extend(cur_conflicts)
+    combined = deduped_baseline + deduped_current
 
     benchmarks = _axis_values(combined, lambda r: r.benchmark_id)
     slices = _axis_values(combined, lambda r: r.slice_id)
@@ -261,14 +284,16 @@ def assess_product_comparison_validity(
     if any(r.interpretation_label == "diagnostic" for r in combined):
         reasons.append("diagnostic interpretation_label rows cannot qualify a product comparison")
 
-    for side_name, side_rows in (("baseline", baseline), ("current", current)):
+    for side_name, side_rows in (("baseline", deduped_baseline), ("current", deduped_current)):
         for axis in _PRODUCT_AXES:
             values = {getattr(r, axis) for r in side_rows}
             if len(values) != 1:
                 reasons.append(f"{axis} must be constant within {side_name}")
             elif axis == "model_id" and None in values:
                 reasons.append(f"model_id must be set on all {side_name} rows")
-        if {r.runtime_id for r in side_rows} != {None}:
+        has_runtime = {r.runtime_id for r in side_rows} != {None}
+        has_agent = {r.agent_id for r in side_rows} != {None}
+        if has_runtime:
             rt_versions = {r.runtime_version for r in side_rows}
             if len(rt_versions) != 1:
                 reasons.append(f"runtime_version must be constant within {side_name}")
@@ -276,31 +301,89 @@ def assess_product_comparison_validity(
                 reasons.append(
                     f"runtime_version must be captured within {side_name} when runtime_id is set",
                 )
-        if {r.provider_id for r in side_rows} != {None} and (
-            len({r.provider_config_hash for r in side_rows}) != 1
-        ):
-            reasons.append(f"provider_config_hash must be constant within {side_name}")
+            rt_hashes = {r.runtime_config_hash for r in side_rows}
+            if len(rt_hashes) != 1:
+                reasons.append(f"runtime_config_hash must be constant within {side_name}")
+            elif any(not is_captured_axis(v) for v in rt_hashes):
+                reasons.append(
+                    f"runtime_config_hash must be captured within {side_name} "
+                    "when runtime_id is set",
+                )
+        elif has_agent:
+            rt_versions = {r.runtime_version for r in side_rows}
+            if rt_versions != {None} and len(rt_versions) != 1:
+                reasons.append(f"runtime_version must be constant within {side_name}")
+            rt_hashes = {r.runtime_config_hash for r in side_rows}
+            if len(rt_hashes) != 1:
+                reasons.append(f"runtime_config_hash must be constant within {side_name}")
+            elif any(not is_captured_axis(v) for v in rt_hashes):
+                reasons.append(
+                    f"runtime_config_hash must be captured within {side_name} when agent_id is set",
+                )
+        else:
+            rt_hashes = {r.runtime_config_hash for r in side_rows}
+            if rt_hashes != {None} and len(rt_hashes) != 1:
+                reasons.append(f"runtime_config_hash must be constant within {side_name}")
 
-    varied_axes = tuple(
+        if {r.provider_id for r in side_rows} != {None}:
+            prov_hashes = {r.provider_config_hash for r in side_rows}
+            if len(prov_hashes) != 1:
+                reasons.append(f"provider_config_hash must be constant within {side_name}")
+            elif any(not is_captured_axis(v) for v in prov_hashes):
+                reasons.append(
+                    f"provider_config_hash must be captured within {side_name} "
+                    "when provider_id is set",
+                )
+        else:
+            prov_hashes = {r.provider_config_hash for r in side_rows}
+            if prov_hashes != {None} and len(prov_hashes) != 1:
+                reasons.append(f"provider_config_hash must be constant within {side_name}")
+
+    varied_list = [
         axis
         for axis in _PRODUCT_AXES
-        if {getattr(r, axis) for r in baseline} != {getattr(r, axis) for r in current}
-    )
+        if {getattr(r, axis) for r in deduped_baseline}
+        != {getattr(r, axis) for r in deduped_current}
+    ]
+    if "runtime_id" not in varied_list and "agent_id" not in varied_list:
+        if {r.runtime_version for r in deduped_baseline} != {
+            r.runtime_version for r in deduped_current
+        }:
+            varied_list.append("runtime_version")
+        if {r.runtime_config_hash for r in deduped_baseline} != {
+            r.runtime_config_hash for r in deduped_current
+        }:
+            varied_list.append("runtime_config_hash")
+    if "provider_id" not in varied_list and {r.provider_config_hash for r in deduped_baseline} != {
+        r.provider_config_hash for r in deduped_current
+    }:
+        varied_list.append("provider_config_hash")
+    varied_axes = tuple(varied_list)
     if len(varied_axes) >= 2:
         caveats.append("product_comparison_confounded_axes")
 
-    eligible_b = [r for r in baseline if eligible_for_pass_at_k(r)]
-    eligible_c = [r for r in current if eligible_for_pass_at_k(r)]
+    eligible_b = [r for r in deduped_baseline if eligible_for_pass_at_k(r)]
+    eligible_c = [r for r in deduped_current if eligible_for_pass_at_k(r)]
     if not eligible_b or not eligible_c:
         reasons.append("zero eligible attempts; comparison requires eligible rows")
     else:
-        base_all = _group_by_instance(baseline)
-        cur_all = _group_by_instance(current)
+        base_all = _group_by_instance(deduped_baseline)
+        cur_all = _group_by_instance(deduped_current)
         base_elig_ids = {_instance_key(r) for r in eligible_b}
         cur_elig_ids = {_instance_key(r) for r in eligible_c}
         paired = base_elig_ids & cur_elig_ids
         if not paired:
             reasons.append("zero shared eligible instances between baseline and current")
+        else:
+            base_counts = Counter(
+                _instance_key(r) for r in eligible_b if _instance_key(r) in paired
+            )
+            cur_counts = Counter(_instance_key(r) for r in eligible_c if _instance_key(r) in paired)
+            all_counts = list(base_counts.values()) + list(cur_counts.values())
+            if len(set(all_counts)) > 1 or any(
+                base_counts[iid] != cur_counts[iid] for iid in paired
+            ):
+                caveats.append("unequal_repeat_allocation")
         shared_ids = set(base_all) & set(cur_all)
         asymmetric = [iid for iid in shared_ids if (iid in base_elig_ids) != (iid in cur_elig_ids)]
         if asymmetric:
@@ -309,14 +392,14 @@ def assess_product_comparison_validity(
                 f"(asymmetric: {','.join(sorted(asymmetric))})",
             )
 
-    failed_b = sum(1 for r in baseline if not r.primary_pass)
-    failed_c = sum(1 for r in current if not r.primary_pass)
+    failed_b = sum(1 for r in deduped_baseline if not r.primary_pass)
+    failed_c = sum(1 for r in deduped_current if not r.primary_pass)
     if failed_b or failed_c:
         caveats.append(
             f"failed attempts reported not dropped (baseline={failed_b}, current={failed_c})",
         )
-    invalid_b = count_ineligible_pass_at_k(baseline)
-    invalid_c = count_ineligible_pass_at_k(current)
+    invalid_b = count_ineligible_pass_at_k(deduped_baseline)
+    invalid_c = count_ineligible_pass_at_k(deduped_current)
     if invalid_b or invalid_c:
         caveats.append(
             f"pass@k invalid rows excluded from CIs (baseline={invalid_b}, current={invalid_c})",
@@ -363,10 +446,19 @@ def _summarize_side(
     ]
     n = len(eligible_shared)
     k = sum(1 for r in eligible_shared if r.primary_pass)
-    if n == 0:
+    by_task: dict[str, list[EvidenceRecord]] = {}
+    for row in eligible_shared:
+        by_task.setdefault(_instance_key(row), []).append(row)
+    task_count = len(by_task)
+    if task_count == 0:
         pass_rate, ci_low, ci_high = 0.0, 0.0, 0.0
     else:
-        p, lo, hi = wilson(k, n)
+        task_successes = sum(
+            sum(1 for row in task_rows if row.primary_pass) / len(task_rows)
+            for task_rows in by_task.values()
+        )
+        task_successes = min(float(task_count), max(0.0, task_successes))
+        p, lo, hi = wilson_rate(task_successes, task_count)
         pass_rate, ci_low, ci_high = float(p), float(lo), float(hi)
 
     conflicts = sum(
@@ -382,14 +474,24 @@ def _summarize_side(
         ci_high=ci_high,
         pass_count=k,
         attempt_count=n,
-        task_count=len({_instance_key(r) for r in eligible_shared}),
+        task_count=task_count,
         pass_hat_k=aggregate_pass_hat_k(eligible_shared),
         failed_attempts=sum(1 for r in eligible_shared if not r.primary_pass),
         invalid_excluded=count_ineligible_pass_at_k(all_rows),
         dual_outcome_conflicts=conflicts,
         phase_timings_sec=aggregate_phase_timings(all_rows),
         total_latency_sec=round(sum(r.latency_sec for r in all_rows), 3),
-        total_cost_usd=round(sum(r.cost_usd for r in all_rows), 8),
+        total_cost_usd=round(
+            sum(
+                (
+                    c
+                    for c in (extract_record_measured_cost_usd(r) for r in all_rows)
+                    if c is not None
+                ),
+                0.0,
+            ),
+            8,
+        ),
         cost_estimate=estimate_records_cost(all_rows, pricing_sheet),
     )
 
@@ -429,7 +531,10 @@ def _instance_summary_fields(
     fail_cls = next((r.failure_class for r in reversed(rows) if r.failure_class is not None), None)
     conflict = any(d.dual_outcome_conflict is not None for d in diag_rows)
     timings = aggregate_phase_timings(rows)
-    total_cost = round(sum(r.cost_usd for r in rows), 8)
+    total_cost = round(
+        sum((c for c in (extract_record_measured_cost_usd(r) for r in rows) if c is not None), 0.0),
+        8,
+    )
     total_lat = round(sum(r.latency_sec for r in rows), 3)
     return (
         all_pass,
@@ -465,10 +570,12 @@ def compare_product_evidence(
     adapter_id = next(iter(adapter_ids))
 
     sheet = pricing_sheet if pricing_sheet is not None else load_default_pricing()
-    base_all = _group_by_instance(baseline)
-    cur_all = _group_by_instance(current)
-    base_elig_ids = {_instance_key(r) for r in baseline if eligible_for_pass_at_k(r)}
-    cur_elig_ids = {_instance_key(r) for r in current if eligible_for_pass_at_k(r)}
+    deduped_baseline, _ = _dedupe_side_rows(baseline, "baseline")
+    deduped_current, _ = _dedupe_side_rows(current, "current")
+    base_all = _group_by_instance(deduped_baseline)
+    cur_all = _group_by_instance(deduped_current)
+    base_elig_ids = {_instance_key(r) for r in deduped_baseline if eligible_for_pass_at_k(r)}
+    cur_elig_ids = {_instance_key(r) for r in deduped_current if eligible_for_pass_at_k(r)}
     paired = sorted(base_elig_ids & cur_elig_ids)
     shared_all = sorted(set(base_all) & set(cur_all))
     missing_in_current = sorted(set(base_all) - set(cur_all))
@@ -504,18 +611,16 @@ def compare_product_evidence(
             ),
         )
 
-    base_side = _summarize_side(baseline, paired, pricing_sheet=sheet)
-    cur_side = _summarize_side(current, paired, pricing_sheet=sheet)
+    base_side = _summarize_side(deduped_baseline, paired, pricing_sheet=sheet)
+    cur_side = _summarize_side(deduped_current, paired, pricing_sheet=sheet)
     delta = cur_side.pass_rate - base_side.pass_rate
-    delta_lo, delta_hi = newcombe_diff(
-        base_side.pass_rate,
-        base_side.ci_low,
-        base_side.ci_high,
-        cur_side.pass_rate,
-        cur_side.ci_low,
-        cur_side.ci_high,
-        delta,
-    )
+    paired_set = set(paired)
+    paired_task_deltas = [
+        row.current_pass_rate - row.baseline_pass_rate
+        for row in instance_deltas
+        if row.instance_id in paired_set
+    ]
+    delta_lo, delta_hi = paired_diff_ci(paired_task_deltas)
 
     return ProductComparisonReport(
         benchmark_id=validity.benchmark_id,
@@ -546,6 +651,8 @@ def _fmt_stack(side: ProductSideSummary) -> str:
 def _fmt_cost(side: ProductSideSummary) -> str:
     ce = side.cost_estimate
     if ce.estimated_usd is None:
+        if side.total_cost_usd == 0.0:
+            return "unavailable"
         return f"${side.total_cost_usd:.4f} (unavailable)"
     ver = f", {ce.pricing_version}" if ce.pricing_version else ""
     return f"${ce.estimated_usd:.4f} ({ce.basis}{ver})"
@@ -619,7 +726,7 @@ def render_product_comparison_markdown(report: ProductComparisonReport) -> str:
         [
             "",
             f"- Pass rate delta: {report.pass_rate_delta:+.3f} "
-            f"(95% CI [{report.pass_rate_delta_ci_low:+.3f}, "
+            f"(paired 95% CI [{report.pass_rate_delta_ci_low:+.3f}, "
             f"{report.pass_rate_delta_ci_high:+.3f}])",
             f"- Baseline phase timings: {_fmt_timings(report.baseline.phase_timings_sec)}",
             f"- Current phase timings: {_fmt_timings(report.current.phase_timings_sec)}",

@@ -209,10 +209,12 @@ def _run_command(args: argparse.Namespace) -> int:
         sys.stderr.write("aborted\n")
         return 1
 
+    from bencheval.paths import results_root
+
     rid = new_run_id()
-    root = Path.cwd()
-    output = Path(args.output) if args.output else root / "results" / "evidence" / f"{rid}.jsonl"
-    artifacts = Path(args.artifacts_dir) if args.artifacts_dir else root / "results" / "raw" / rid
+    root = results_root()
+    output = Path(args.output) if args.output else root / "evidence" / f"{rid}.jsonl"
+    artifacts = Path(args.artifacts_dir) if args.artifacts_dir else root / "raw" / rid
     try:
         summary = execute_control_plane_run(
             plan=plan,
@@ -841,6 +843,18 @@ def _evidence_list(args: argparse.Namespace) -> int:
         rows = read_live_run_projections(manifest_path)
     except BenchEvalError as e:
         sys.stderr.write(f"error: {e}\n")
+        if args.manifest_path is None and not manifest_path.exists():
+            from bencheval.paths import legacy_bundled_results_root
+
+            legacy_root = legacy_bundled_results_root()
+            if legacy_root is not None:
+                legacy_manifest = legacy_root / "manifests" / "runs.jsonl"
+                if legacy_manifest.is_file():
+                    sys.stderr.write(
+                        "hint: found pre-existing wheel-bundled results under "
+                        f"{legacy_root}; inspect with --manifest-path {legacy_manifest} "
+                        f"or migrate them into {manifest_path.parent.parent}\n",
+                    )
         return 1
     payload = [
         {

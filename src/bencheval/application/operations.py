@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import socket
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -50,6 +51,7 @@ from bencheval.evidence import (
     aggregate_phase_timings,
     eligible_for_pass_at_k,
     extract_record_diagnostics,
+    extract_record_measured_cost_usd,
     extract_record_token_usage,
     parse_evidence_jsonl,
 )
@@ -77,7 +79,7 @@ from bencheval.model_compare import (
     render_model_comparison_markdown,
 )
 from bencheval.model_registry import load_model_registry
-from bencheval.paths import repo_root
+from bencheval.paths import results_root, tier2_ledgers_dir
 from bencheval.pricing import (
     PricingSheet,
     _parse_pricing_text,
@@ -95,6 +97,7 @@ from bencheval.proof_bundle import (
     export_private_proof,
     import_private_proof,
     inspect_private_proof,
+    is_bound_aggregate_population,
     scan_private_proofs,
 )
 from bencheval.provider_registry import load_provider_catalog
@@ -110,7 +113,7 @@ from bencheval.runtime_compare import (
     render_runtime_comparison_markdown,
 )
 from bencheval.runtime_registry import load_runtime_catalog
-from bencheval.stats import aggregate_pass_hat_k
+from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
 from bencheval.swebench_adapter import SWEBENCH_ADAPTER_ID, default_swebench_process_runner
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -131,6 +134,22 @@ _MAX_CONSOLE_MANIFEST_BYTES = 32 * 1024 * 1024
 _MAX_CATALOG_CURSOR_CHARS = 4096
 
 
+def _parse_tier2_decision(ledger_text: str) -> str:
+    marker = "**Tier-2 decision:**"
+    for line in ledger_text.splitlines():
+        if marker not in line:
+            continue
+        decision = line.split(marker, maxsplit=1)[1].replace("*", "").strip().lower()
+        if decision.startswith("not claimed"):
+            return "not-claimed"
+        if decision.startswith("approved") and "route-scoped" in decision:
+            return "route-scoped-approved"
+        if decision.startswith(("approved", "claimed")):
+            return "claimed"
+        return "unknown"
+    return "unknown"
+
+
 def proof_inventory_counts(proofs: tuple[ProofViewDTO, ...]) -> tuple[int, int]:
     """Return verified and corrupt proof counts for truthful UI projections."""
     verified = sum(row.verified for row in proofs)
@@ -144,19 +163,25 @@ def _build_operational_summary(
 ) -> OperationalSummaryDTO | None:
     if not records:
         return None
-    eligible = [row for row in records if eligible_for_pass_at_k(row)]
+    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+    eligible = [row for row in deduped if eligible_for_pass_at_k(row)]
     conflict_count = sum(
-        1 for row in records if extract_record_diagnostics(row).dual_outcome_conflict is not None
+        1 for row in deduped if extract_record_diagnostics(row).dual_outcome_conflict is not None
     )
-    est = estimate_records_cost(records, pricing_sheet)
-    pass_hat = {k: round(val, 6) for k, (val, _) in sorted(aggregate_pass_hat_k(records).items())}
+    est = estimate_records_cost(deduped, pricing_sheet)
+    if conflicts:
+        pass_hat: dict[int, float] = {}
+    else:
+        pass_hat = {
+            k: round(val, 6) for k, (val, _) in sorted(aggregate_pass_hat_k(deduped).items())
+        }
     return OperationalSummaryDTO(
         pass_count=sum(1 for row in eligible if row.primary_pass),
         eligible_count=len(eligible),
-        invalid_count=len(records) - len(eligible),
+        invalid_count=len(deduped) - len(eligible),
         dual_outcome_conflict_count=conflict_count,
-        total_latency_sec=round(sum(row.latency_sec for row in records), 3),
-        phase_timings_sec=aggregate_phase_timings(records),
+        total_latency_sec=round(sum(row.latency_sec for row in deduped), 3),
+        phase_timings_sec=aggregate_phase_timings(deduped),
         pass_hat_k=pass_hat,
         total_tokens=est.total_tokens,
         unattributed_tokens=est.unattributed_tokens,
@@ -654,18 +679,16 @@ class OperatorOperations:
                 "benchmark is not executable; explicit diagnostic mode is required"
             )
         rid = run_id or new_run_id()
-        root = Path.cwd()
+        res_root = results_root()
         selected_output = _normalized_output_selection(request.output_path)
         selected_artifacts = _normalized_output_selection(request.artifacts_dir)
         output = (
             Path(selected_output)
             if selected_output is not None
-            else root / "results" / "evidence" / f"{rid}.jsonl"
+            else res_root / "evidence" / f"{rid}.jsonl"
         )
         artifacts = (
-            Path(selected_artifacts)
-            if selected_artifacts is not None
-            else root / "results" / "raw" / rid
+            Path(selected_artifacts) if selected_artifacts is not None else res_root / "raw" / rid
         )
         for role, path in (("evidence output", output), ("artifacts output", artifacts)):
             symlink = _symlink_component(path)
@@ -740,18 +763,42 @@ class OperatorOperations:
                 eligible_count=0,
                 reasons=("evidence lacks benchmark/slice identity",),
             )
-        plan = plan_control_plane(
-            benchmark_id=first.benchmark_id,
-            slice_id=first.slice_id,
-            runtime_id=first.runtime_id,
-            agent_id=first.agent_id,
-            provider_id=first.provider_id,
-            model_id=first.model_id,
-            diagnostic=first.interpretation_label == "diagnostic",
-        )
+        try:
+            plan = plan_control_plane(
+                benchmark_id=first.benchmark_id,
+                slice_id=first.slice_id,
+                runtime_id=first.runtime_id,
+                agent_id=first.agent_id,
+                provider_id=first.provider_id,
+                model_id=first.model_id,
+                diagnostic=first.interpretation_label == "diagnostic",
+            )
+        except BenchEvalError as exc:
+            return QualificationViewDTO(
+                ok=False,
+                eligible_count=0,
+                reasons=(f"current launch admission unavailable: {exc}",),
+            )
+        if is_bound_aggregate_population(plan, records):
+            expected = 1
+        elif any(
+            isinstance(row.adapter_metadata, Mapping)
+            and row.adapter_metadata.get("evidence_shape") == "aggregate_slice"
+            for row in records
+        ):
+            return QualificationViewDTO(
+                ok=False,
+                eligible_count=0,
+                reasons=(
+                    "aggregate evidence does not match planned slice population "
+                    f"({len(plan.instances)} planned samples)",
+                ),
+            )
+        else:
+            expected = len(plan.instances)
         result = qualify_lane(
             evidence_path,
-            expected_instances=len(plan.instances),
+            expected_instances=expected,
             benchmark_id=first.benchmark_id,
             slice_id=first.slice_id,
             require_runtime=first.runtime_id is not None,
@@ -785,17 +832,20 @@ class OperatorOperations:
             if summary.evidence_path
             else []
         )
+        deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+        display_records = deduped if not conflicts else records
         pricing_sheet = (
             load_default_pricing()
-            if any(bool(extract_record_token_usage(row)[0]) for row in records)
+            if any(bool(extract_record_token_usage(row)[0]) for row in display_records)
             else None
         )
         secrets = env_secret_values()
         evidence_rows: list[EvidenceSummaryDTO] = []
-        for row in records[:200]:
+        for row in display_records[:200]:
             diag = extract_record_diagnostics(row)
             row_cost = estimate_record_cost(row, pricing_sheet)
             effective_usage, _ = extract_record_token_usage(row)
+            measured_cost = extract_record_measured_cost_usd(row)
             exc_msg = (
                 redact_string(diag.runtime_exception_message, extra_secrets=secrets)
                 if diag.runtime_exception_message
@@ -810,7 +860,7 @@ class OperatorOperations:
                     failure_class=row.failure_class,
                     attempt_validity=row.attempt_validity,
                     interpretation_label=row.interpretation_label,
-                    cost_usd=row.cost_usd,
+                    cost_usd=measured_cost if measured_cost is not None else row.cost_usd,
                     cost_basis=row.adapter_metadata.get("cost_basis"),
                     artifacts=tuple(
                         [*row.artifact_paths]
@@ -1395,7 +1445,7 @@ class OperatorOperations:
         return tuple(views)
 
     def readiness(self) -> tuple[ReadinessItemDTO, ...]:
-        root = repo_root()
+        ledgers_dir = tier2_ledgers_dir()
         registered = {
             row.benchmark_id
             for row in self.runs()
@@ -1406,22 +1456,18 @@ class OperatorOperations:
         }
         result: list[ReadinessItemDTO] = []
         for benchmark in load_benchmark_catalog().benchmarks:
-            ledger = root / "docs" / "context" / "tier2" / f"{benchmark.id}.md"
-            if ledger.is_file():
+            ledger = (ledgers_dir / f"{benchmark.id}.md") if ledgers_dir is not None else None
+            if ledger is not None and ledger.is_file():
                 ledger_text = ledger.read_text(encoding="utf-8")
-                tier2_state = (
-                    "not-claimed"
-                    if "**Tier-2 decision:** not claimed" in ledger_text
-                    else "claimed"
-                    if "**Tier-2 decision:** claimed" in ledger_text
-                    else "unknown"
-                )
+                tier2_state = _parse_tier2_decision(ledger_text)
+                ledger_path: str | None = str(ledger)
             else:
                 tier2_state = "missing-ledger"
+                ledger_path = None
             blockers: list[str] = []
             if not benchmark.executable:
                 blockers.append("catalog-only or diagnostic-only")
-            if tier2_state != "claimed":
+            if tier2_state not in {"claimed", "route-scoped-approved"}:
                 blockers.append("Tier-2 is not claimed")
             result.append(
                 ReadinessItemDTO(
@@ -1436,7 +1482,7 @@ class OperatorOperations:
                         else "proof-required"
                     ),
                     tier2_state=tier2_state,
-                    ledger=str(ledger) if ledger.is_file() else None,
+                    ledger=ledger_path,
                     blockers=tuple(blockers),
                 ),
             )

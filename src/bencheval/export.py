@@ -260,10 +260,10 @@ def export_evidence(
                     f"CREATE TABLE {name} AS SELECT * FROM read_parquet(?)",
                     [str(parquet_dir / f"{name}.parquet")],
                 )
-            from bencheval.paths import repo_root
+            from bencheval.paths import warehouse_views_dir
 
-            views_dir = repo_root() / "warehouse" / "views"
-            if views_dir.is_dir():
+            views_dir = warehouse_views_dir()
+            if views_dir is not None:
                 for sql_path in sorted(views_dir.glob("*.sql")):
                     con.execute(sql_path.read_text(encoding="utf-8"))
         finally:

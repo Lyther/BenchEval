@@ -10,8 +10,10 @@ from bencheval.evidence import (
     EvidenceRecord,
     aggregate_phase_timings,
     extract_record_diagnostics,
+    extract_record_measured_cost_usd,
     extract_record_token_usage,
 )
+from bencheval.exceptions import ComparisonError, EvidenceValidationError
 from bencheval.pricing import PricingSheet, estimate_records_cost, load_default_pricing
 from bencheval.redaction import env_secret_values, redact_string
 from bencheval.runtime_compare import (
@@ -19,7 +21,7 @@ from bencheval.runtime_compare import (
     is_runtime_comparison_evidence,
     render_runtime_comparison_markdown,
 )
-from bencheval.stats import aggregate_pass_hat_k
+from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
 
 
 def _md_cell(text: str) -> str:
@@ -194,18 +196,41 @@ def generate_evidence_report(
             ],
         )
 
+    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+    if conflicts:
+        raise EvidenceValidationError(
+            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
+        )
+    records = deduped
+
     run_ids = {r.run_id for r in records}
     task_ids = {r.task_id for r in records}
     pass_count = sum(1 for r in records if r.primary_pass)
     pass_rate = pass_count / len(records)
     avg_partial = sum(r.partial_score for r in records) / len(records)
-    total_cost = sum(Decimal(str(r.cost_usd)) for r in records)
+    measured_costs = [extract_record_measured_cost_usd(r) for r in records]
+    total_cost = sum(
+        (Decimal(str(cost)) for cost in measured_costs if cost is not None),
+        Decimal("0"),
+    )
     total_latency = sum(r.latency_sec for r in records)
 
     failure_counts: Counter[str] = Counter()
     for record in records:
         for label in record.failure_labels:
             failure_counts[label] += 1
+
+    unmetered_count = sum(1 for cost in measured_costs if cost is None)
+    if unmetered_count == len(records):
+        total_cost_line = "- Total cost (USD): unavailable (unmetered)"
+    elif unmetered_count > 0:
+        metered_count = len(records) - unmetered_count
+        total_cost_line = (
+            f"- Total cost (USD): {total_cost:.4f} "
+            f"(partial: {metered_count}/{len(records)} metered, {unmetered_count} unmetered)"
+        )
+    else:
+        total_cost_line = f"- Total cost (USD): {total_cost:.4f}"
 
     lines = [
         "# BenchEval Evidence Report",
@@ -217,7 +242,7 @@ def generate_evidence_report(
         f"- Unique tasks: {len(task_ids)}",
         f"- Pass rate: {pass_rate:.2%} ({pass_count}/{len(records)})",
         f"- Average partial score: {avg_partial:.4f}",
-        f"- Total cost (USD): {total_cost:.4f}",
+        total_cost_line,
         f"- Total latency (sec): {total_latency:.2f}",
         *_summary_extensions(records, pricing_sheet),
         "",
@@ -232,13 +257,14 @@ def generate_evidence_report(
         ],
     )
 
-    for record in records:
+    for record, measured_cost in zip(records, measured_costs, strict=True):
         verifier = _md_cell(record.verifier_log_path or "")
+        cost_cell = "unavailable" if measured_cost is None else f"{measured_cost:.4f}"
         lines.append(
             f"| {_md_cell(record.task_id)} | {_md_cell(record.model_id)} | "
             f"{_md_cell(record.backend)} | "
             f"{'yes' if record.primary_pass else 'no'} | {record.partial_score:.4f} | "
-            f"{record.cost_usd:.4f} | {record.latency_sec:.2f} | {verifier} |",
+            f"{cost_cell} | {record.latency_sec:.2f} | {verifier} |",
         )
 
     lines.extend(["", "## Failure taxonomy", ""])
@@ -258,21 +284,29 @@ def generate_evidence_report(
 
 def generate_runtime_comparison_panel(records: list[EvidenceRecord]) -> str | None:
     """Pairwise runtime panels when evidence has multiple runtimes on one benchmark/slice."""
-    if not is_runtime_comparison_evidence(records):
+    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+    if conflicts:
+        raise EvidenceValidationError(
+            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
+        )
+    if not is_runtime_comparison_evidence(deduped):
         return None
-    runtimes = sorted({r.runtime_id for r in records if r.runtime_id})
+    runtimes = sorted({r.runtime_id for r in deduped if r.runtime_id})
     if len(runtimes) < 2:
         return None
 
     panels: list[str] = []
     for i, base_rt in enumerate(runtimes):
         for cur_rt in runtimes[i + 1 :]:
-            baseline = [r for r in records if r.runtime_id == base_rt]
-            current = [r for r in records if r.runtime_id == cur_rt]
-            report = compare_runtime_evidence(baseline, current)
+            baseline = [r for r in deduped if r.runtime_id == base_rt]
+            current = [r for r in deduped if r.runtime_id == cur_rt]
+            try:
+                report = compare_runtime_evidence(baseline, current)
+            except ComparisonError:
+                continue
             panels.append(render_runtime_comparison_markdown(report))
 
-    return "\n".join(panels)
+    return "\n".join(panels) if panels else None
 
 
 def generate_evidence_report_with_runtime_panel(
@@ -280,8 +314,15 @@ def generate_evidence_report_with_runtime_panel(
     *,
     pricing_sheet: PricingSheet | None = None,
 ) -> str:
-    base = generate_evidence_report(records, pricing_sheet=pricing_sheet)
-    panel = generate_runtime_comparison_panel(records)
+    if not records:
+        return generate_evidence_report(records, pricing_sheet=pricing_sheet)
+    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+    if conflicts:
+        raise EvidenceValidationError(
+            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
+        )
+    base = generate_evidence_report(deduped, pricing_sheet=pricing_sheet)
+    panel = generate_runtime_comparison_panel(deduped)
     if panel is None:
         return base
     return base + "\n" + panel

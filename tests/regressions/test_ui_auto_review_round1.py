@@ -332,7 +332,7 @@ def test_corrupt_proof_index_renders_durable_page_error(tmp_path: Path) -> None:
             str(port),
             "--no-open",
         ],
-        cwd=checkout,
+        cwd=home,
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

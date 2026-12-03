@@ -44,6 +44,7 @@ from bencheval.evidence import (
 )
 from bencheval.exceptions import BenchEvalError
 from bencheval.paths import repo_root as default_repo_root
+from bencheval.paths import results_root as default_results_root
 from bencheval.provenance_gates import (
     is_captured_axis,
     is_captured_harness_version,
@@ -154,6 +155,7 @@ def _resolve_artifact_ref(
     repo_root: Path,
     artifacts_dir: Path | None = None,
     evidence_dir: Path | None = None,
+    results_dir: Path | None = None,
 ) -> Path | None:
     path = Path(raw)
     if path.is_absolute():
@@ -164,6 +166,8 @@ def _resolve_artifact_ref(
     if record.adapter_id in BENCH_OWNED_VERIFIER_ADAPTERS and raw.startswith("cybermetric/"):
         if artifacts_dir is not None:
             bases.append(artifacts_dir)
+        if results_dir is not None and _is_safe_single_segment(record.run_id):
+            bases.append(results_dir / "raw" / record.run_id)
         if _is_safe_single_segment(record.run_id):
             bases.append(repo_root / "results" / "raw" / record.run_id)
     else:
@@ -171,6 +175,10 @@ def _resolve_artifact_ref(
             bases.append(artifacts_dir)
         if evidence_dir is not None and _is_bundle_root(evidence_dir):
             bases.append(evidence_dir)
+        if results_dir is not None:
+            bases.append(results_dir.parent)
+            if _is_safe_single_segment(record.run_id):
+                bases.append(results_dir / "raw" / record.run_id)
         bases.append(repo_root)
         if _is_safe_single_segment(record.run_id):
             bases.append(repo_root / "results" / "raw" / record.run_id)
@@ -187,6 +195,7 @@ def _has_native_verifier_result(
     repo_root: Path,
     artifacts_dir: Path | None = None,
     evidence_dir: Path | None = None,
+    results_dir: Path | None = None,
 ) -> bool:
     """True when the row carries an explicit verified scorer result on disk."""
     if record.verifier_integrity_label in NATIVE_VERIFIER_LABELS:
@@ -200,6 +209,7 @@ def _has_native_verifier_result(
                     repo_root=repo_root,
                     artifacts_dir=artifacts_dir,
                     evidence_dir=evidence_dir,
+                    results_dir=results_dir,
                 )
                 is not None
             )
@@ -217,6 +227,7 @@ def _has_native_verifier_result(
                 repo_root=repo_root,
                 artifacts_dir=artifacts_dir,
                 evidence_dir=evidence_dir,
+                results_dir=results_dir,
             )
             is not None
             for ref in _cybermetric_attempt_refs(record.instance_id)
@@ -230,6 +241,7 @@ def is_native_harness_attempt(
     repo_root: Path,
     artifacts_dir: Path | None = None,
     evidence_dir: Path | None = None,
+    results_dir: Path | None = None,
 ) -> bool:
     """True when the attempt reached a verified scorer for a verdict.
 
@@ -244,6 +256,7 @@ def is_native_harness_attempt(
         repo_root=repo_root,
         artifacts_dir=artifacts_dir,
         evidence_dir=evidence_dir,
+        results_dir=results_dir,
     )
 
 
@@ -253,6 +266,7 @@ def _missing_artifact_refs(
     repo_root: Path,
     artifacts_dir: Path | None = None,
     evidence_dir: Path | None = None,
+    results_dir: Path | None = None,
 ) -> list[str]:
     refs = list(record.artifact_paths)
     if record.verifier_log_path:
@@ -266,6 +280,7 @@ def _missing_artifact_refs(
                 repo_root=repo_root,
                 artifacts_dir=artifacts_dir,
                 evidence_dir=evidence_dir,
+                results_dir=results_dir,
             )
             is None
         ):
@@ -280,6 +295,7 @@ def _row_disqualifiers(
     repo_root: Path,
     artifacts_dir: Path | None = None,
     evidence_dir: Path | None = None,
+    results_dir: Path | None = None,
 ) -> list[str]:
     """Row-level reject categories; an empty list means the row counts."""
     categories: list[str] = []
@@ -290,6 +306,7 @@ def _row_disqualifiers(
         repo_root=repo_root,
         artifacts_dir=artifacts_dir,
         evidence_dir=evidence_dir,
+        results_dir=results_dir,
     ):
         if (
             record.failure_class is not None
@@ -325,6 +342,7 @@ def _row_disqualifiers(
         repo_root=repo_root,
         artifacts_dir=artifacts_dir,
         evidence_dir=evidence_dir,
+        results_dir=results_dir,
     )
     if missing_refs:
         categories.append(f"missing-artifacts({','.join(missing_refs)})")
@@ -365,6 +383,7 @@ def qualify_lane(
     cannot be read or parsed (the CLI maps that to exit code 2).
     """
     root = repo_root if repo_root is not None else default_repo_root()
+    results_dir = default_results_root() if repo_root is None else None
     evidence_file = Path(evidence_path)
     rows = read_evidence_jsonl(evidence_file)
     evidence_dir = evidence_file.resolve().parent
@@ -386,6 +405,7 @@ def qualify_lane(
             repo_root=root,
             artifacts_dir=artifacts_dir,
             evidence_dir=evidence_dir,
+            results_dir=results_dir,
         )
         if row.benchmark_id != benchmark_id or row.slice_id != slice_id:
             categories.append(
@@ -466,6 +486,7 @@ def eligible_native_instance_ids(
 ) -> set[str]:
     """Instance ids of rows that count as eligible native-harness attempts."""
     root = repo_root if repo_root is not None else default_repo_root()
+    results_dir = default_results_root() if repo_root is None else None
     evidence_file = Path(evidence_path)
     evidence_dir = evidence_file.resolve().parent
     ids: set[str] = set()
@@ -477,6 +498,7 @@ def eligible_native_instance_ids(
             require_runtime=require_runtime,
             repo_root=root,
             evidence_dir=evidence_dir,
+            results_dir=results_dir,
         ):
             continue
         ids.add(row.instance_id)
