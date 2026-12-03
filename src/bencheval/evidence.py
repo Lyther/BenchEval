@@ -315,6 +315,7 @@ def extract_harbor_token_usage(
     n_cache: int | None = None
     n_output: int | None = None
     cost: float | None = None
+    missing_cost = False
     for ctx in contexts:
         val_in = _nonneg_int(ctx.get("n_input_tokens"))
         val_cache = _nonneg_int(ctx.get("n_cache_tokens"))
@@ -328,6 +329,10 @@ def extract_harbor_token_usage(
             n_output = (n_output or 0) + val_out
         if val_cost is not None:
             cost = (cost or 0.0) + val_cost
+        elif _has_token_or_cost_metrics(ctx) or ("cost_usd" in ctx and ctx["cost_usd"] is None):
+            missing_cost = True
+    if missing_cost:
+        cost = None
 
     usage: dict[str, int] = {}
     if n_input is not None:

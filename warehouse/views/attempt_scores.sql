@@ -1,36 +1,27 @@
 CREATE OR REPLACE VIEW attempt_scores AS
-WITH distinct_launches AS (
-    SELECT
-        run_id,
-        task_id,
-        task_version,
-        model_id,
-        backend,
-        execution_profile,
-        primary_pass,
-        partial_score,
-        cost_usd,
-        latency_sec,
-        created_at,
-        cost_metered,
-        ROW_NUMBER() OVER (
-            PARTITION BY launch_key
-            ORDER BY created_at, run_id, task_id
-        ) AS _launch_rn
+WITH unique_attempts AS (
+    SELECT DISTINCT *
     FROM attempts
+),
+unconflicted_keys AS (
+    SELECT launch_key
+    FROM unique_attempts
+    GROUP BY launch_key
+    HAVING COUNT(*) = 1
 )
 SELECT
-    run_id,
-    task_id,
-    task_version,
-    model_id,
-    backend,
-    execution_profile,
-    primary_pass,
-    partial_score,
-    cost_usd,
-    latency_sec,
-    created_at,
-    cost_metered
-FROM distinct_launches
-WHERE _launch_rn = 1;
+    a.run_id,
+    a.task_id,
+    a.task_version,
+    a.model_id,
+    a.backend,
+    a.execution_profile,
+    a.primary_pass,
+    a.partial_score,
+    a.cost_usd,
+    a.latency_sec,
+    a.created_at,
+    a.cost_metered
+FROM unique_attempts AS a
+INNER JOIN unconflicted_keys AS u
+    ON a.launch_key = u.launch_key;

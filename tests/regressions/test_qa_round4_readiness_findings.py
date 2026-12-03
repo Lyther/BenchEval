@@ -9,7 +9,12 @@ from pathlib import Path
 import pytest
 
 from bencheval.application import OperatorOperations
-from bencheval.evidence import EvidenceRecord
+from bencheval.evidence import (
+    EvidenceRecord,
+    extract_harbor_token_usage,
+    extract_record_measured_cost_usd,
+    summarize_measured_cost_usd,
+)
 from bencheval.evidence_compare import compare_evidence_runs, render_comparison_json
 from bencheval.exceptions import EvidenceValidationError
 from bencheval.export import export_evidence
@@ -149,7 +154,9 @@ def test_f014_run_detail_binds_to_selected_run_id_in_combined_files(tmp_path: Pa
     assert codex_detail.operational_summary.estimated_cost_usd is None
     assert codex_detail.qualification is not None
     assert codex_detail.qualification.ok is False
+    assert codex_detail.qualification.eligible_count == 0
     assert any("run_id" in reason for reason in codex_detail.qualification.reasons)
+    assert any("run-claude-1" in reason for reason in codex_detail.qualification.reasons)
     codex_rows = _evidence_table_rows(codex_detail)
     assert codex_rows[0]["tokens"] == "89,188"
     assert codex_rows[0]["cost"] == "unavailable"
@@ -167,6 +174,8 @@ def test_f014_run_detail_binds_to_selected_run_id_in_combined_files(tmp_path: Pa
     assert claude_detail.operational_summary.estimated_cost_usd == pytest.approx(0.321428)
     assert claude_detail.qualification is not None
     assert claude_detail.qualification.ok is False
+    assert claude_detail.qualification.eligible_count == 0
+    assert any("run-codex-1" in reason for reason in claude_detail.qualification.reasons)
 
     # Independent control: GPQA (1/1) + HLE (0/1) in one combined file must keep HLE at 0/1.
     gpqa_log = tmp_path / "gpqa.json"
@@ -261,7 +270,8 @@ def test_f014_run_detail_binds_to_selected_run_id_in_combined_files(tmp_path: Pa
     assert hle_detail.operational_summary.eligible_count == 1
     assert hle_detail.qualification is not None
     assert hle_detail.qualification.ok is False
-    assert hle_detail.qualification.reasons
+    assert hle_detail.qualification.eligible_count == 0
+    assert any("run-gpqa-1" in reason for reason in hle_detail.qualification.reasons)
 
     # Foreign evidence file containing no matching run_id must withhold per-run headline.
     foreign_ev = tmp_path / "foreign.jsonl"
@@ -349,6 +359,32 @@ def test_f001_duckdb_parquet_and_run_detail_deduplicate_exact_replays(tmp_path: 
                 "SELECT COUNT(*) FROM cost_latency WHERE run_id = 'run-claude-1'",
             ).fetchone()[0]
             == 1
+        )
+
+        # Conflicting duplicate inserts sharing launch_key must be excluded across all SQL views.
+        con_replay.execute(
+            """
+            INSERT INTO attempts
+            SELECT * REPLACE (FALSE AS primary_pass, 0.99 AS cost_usd)
+            FROM attempts
+            WHERE runtime_id = 'claude-code'
+            LIMIT 1
+            """,
+        )
+        remaining = con_replay.execute(query).fetchall()
+        assert len(remaining) == 1
+        assert remaining[0][0] == "codex-cli"
+        assert (
+            con_replay.execute(
+                "SELECT COUNT(*) FROM attempt_scores WHERE run_id = 'run-claude-1'",
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            con_replay.execute(
+                "SELECT COUNT(*) FROM cost_latency WHERE run_id = 'run-claude-1'",
+            ).fetchone()[0]
+            == 0
         )
     finally:
         con_base.close()
@@ -537,3 +573,67 @@ def test_f009_machine_readable_and_warehouse_costs_preserve_null_and_coverage(
         assert rows[1] == ("codex-cli", None, 0, 1)
     finally:
         con.close()
+
+
+def test_bugbot_partial_step_costs_require_complete_step_metering() -> None:
+    claude = _claude_row(run_id="run-claude-1", task_id="fix-git")
+    partial_steps = _harbor_row(
+        run_id="run-partial-steps",
+        runtime_id="claude-code",
+        task_id="fix-git",
+        native_score={
+            "verifier_result": {"rewards": {"reward": 1.0}},
+            "agent_result": {},
+            "step_results": [
+                {
+                    "agent_result": {
+                        "n_input_tokens": 1000,
+                        "n_output_tokens": 100,
+                        "cost_usd": 0.10,
+                    },
+                },
+                {
+                    "agent_result": {
+                        "n_input_tokens": 2000,
+                        "n_output_tokens": 200,
+                        "cost_usd": None,
+                    },
+                },
+            ],
+        },
+    )
+    usage, step_cost = extract_harbor_token_usage(partial_steps.native_score or {})
+    assert usage == {"prompt_tokens": 3000, "completion_tokens": 300, "total_tokens": 3300}
+    assert step_cost is None
+    assert extract_record_measured_cost_usd(partial_steps) is None
+    assert summarize_measured_cost_usd([partial_steps]) == (None, 0, 1)
+    assert summarize_measured_cost_usd([claude, partial_steps]) == (
+        pytest.approx(0.321428),
+        1,
+        1,
+    )
+
+    # Top-level agent_result.cost_usd remains authoritative when present alongside uncosted steps.
+    rolled_up = _harbor_row(
+        run_id="run-rollup",
+        runtime_id="claude-code",
+        task_id="fix-git",
+        native_score={
+            "verifier_result": {"rewards": {"reward": 1.0}},
+            "agent_result": {
+                "n_input_tokens": 3000,
+                "n_output_tokens": 300,
+                "cost_usd": 0.321428,
+            },
+            "step_results": [
+                {
+                    "agent_result": {
+                        "n_input_tokens": 1000,
+                        "n_output_tokens": 100,
+                        "cost_usd": None,
+                    },
+                },
+            ],
+        },
+    )
+    assert extract_record_measured_cost_usd(rolled_up) == pytest.approx(0.321428)

@@ -893,20 +893,15 @@ class OperatorOperations:
                     f"evidence file contains no rows for run_id {run_id!r} "
                     f"(found {', '.join(foreign_run_ids)})"
                 )
-                qualification = QualificationViewDTO(
-                    ok=False,
-                    eligible_count=0,
-                    reasons=(*qualification.reasons, extra_reason),
-                )
-            elif qualification.ok:
+            else:
                 extra_reason = (
                     f"evidence file mixes rows from other run_id(s): {', '.join(foreign_run_ids)}"
                 )
-                qualification = QualificationViewDTO(
-                    ok=False,
-                    eligible_count=qualification.eligible_count,
-                    reasons=(*qualification.reasons, extra_reason),
-                )
+            qualification = QualificationViewDTO(
+                ok=False,
+                eligible_count=0,
+                reasons=(*qualification.reasons, extra_reason),
+            )
         has_evidence = bool(matched_records)
         actions = (
             ActionDTO(
