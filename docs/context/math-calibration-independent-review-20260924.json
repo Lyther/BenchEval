@@ -1,0 +1,324 @@
+{
+  "bfcl_live": {
+    "containers": {
+      "by_category": {
+        "live_multiple": 33,
+        "live_parallel_multiple": 2,
+        "live_simple": 18
+      },
+      "groups": 59,
+      "groups_shared_with_static_candidates": 0,
+      "numeric": 96,
+      "withheld_groups": 34,
+      "withheld_items": 53
+    },
+    "live_rows": 1351,
+    "rows": 2351,
+    "strict": {
+      "by_category": {
+        "live_multiple": 33,
+        "live_parallel_multiple": 2,
+        "live_simple": 13
+      },
+      "groups": 54,
+      "groups_shared_with_static_candidates": 0,
+      "numeric": 91,
+      "withheld_groups": 29,
+      "withheld_items": 48
+    }
+  },
+  "kind": "bencheval-independent-review/0.1",
+  "limits": [
+    "No model, provider, GPU or training call.",
+    "Numerical trig witnesses supplement the algebraic proof."
+  ],
+  "math": {
+    "checker_replay": {
+      "cases": 192,
+      "format_diagnostics_accepted": 0,
+      "reproduced": 192,
+      "semantic_cases": 144,
+      "semantic_disagreements": {
+        "counting_and_probability/313.json": 6
+      }
+    },
+    "derivations": {
+      "algebra/183.json": {
+        "Dec": {
+          "agrees": true,
+          "derived": "7",
+          "supplied": "7"
+        },
+        "Nov": {
+          "agrees": true,
+          "derived": "2",
+          "supplied": "2"
+        },
+        "Oct": {
+          "agrees": true,
+          "derived": "8",
+          "supplied": "8"
+        }
+      },
+      "algebra/846.json": {
+        "Dec": {
+          "agrees": true,
+          "derived": "92",
+          "supplied": "92"
+        },
+        "Nov": {
+          "agrees": true,
+          "derived": "1176",
+          "supplied": "1176"
+        },
+        "Oct": {
+          "agrees": true,
+          "derived": "1134",
+          "supplied": "1134"
+        }
+      },
+      "counting_and_probability/313.json": {
+        "Dec": {
+          "agrees": false,
+          "derived": "4",
+          "supplied": "15"
+        },
+        "Nov": {
+          "agrees": false,
+          "derived": "4",
+          "supplied": "18"
+        },
+        "Oct": {
+          "agrees": false,
+          "derived": "4",
+          "supplied": "19"
+        }
+      },
+      "geometry/673.json": {
+        "Dec": {
+          "agrees": true,
+          "derived": "4468",
+          "supplied": "4468"
+        },
+        "Nov": {
+          "agrees": true,
+          "derived": "1515",
+          "supplied": "1515"
+        },
+        "Oct": {
+          "agrees": true,
+          "derived": "2379",
+          "supplied": "2379"
+        }
+      },
+      "intermediate_algebra/279.json": {
+        "Dec": {
+          "agrees": true,
+          "derived": "11458",
+          "supplied": "11458"
+        },
+        "Nov": {
+          "agrees": true,
+          "derived": "11961",
+          "supplied": "11961"
+        },
+        "Oct": {
+          "agrees": true,
+          "derived": "14424",
+          "supplied": "14424"
+        }
+      },
+      "number_theory/1260.json": {
+        "Dec": {
+          "agrees": true,
+          "derived": "40320",
+          "supplied": "40320"
+        },
+        "Nov": {
+          "agrees": true,
+          "derived": "6",
+          "supplied": "6"
+        },
+        "Oct": {
+          "agrees": true,
+          "derived": "720",
+          "supplied": "720"
+        }
+      },
+      "prealgebra/1331.json": {
+        "Dec": {
+          "agrees": true,
+          "derived": "454",
+          "supplied": "454"
+        },
+        "Nov": {
+          "agrees": true,
+          "derived": "867",
+          "supplied": "867"
+        },
+        "Oct": {
+          "agrees": true,
+          "derived": "509",
+          "supplied": "509"
+        }
+      },
+      "precalculus/276.json": {
+        "Dec": {
+          "agrees": true,
+          "derived": "310",
+          "supplied": "310"
+        },
+        "Nov": {
+          "agrees": true,
+          "derived": "324",
+          "supplied": "324"
+        },
+        "Oct": {
+          "agrees": true,
+          "derived": "928",
+          "supplied": "928"
+        }
+      }
+    },
+    "pool": {
+      "by_subject": {
+        "Algebra": 113,
+        "Counting & Probability": 21,
+        "Geometry": 13,
+        "Intermediate Algebra": 42,
+        "Number Theory": 51,
+        "Prealgebra": 78,
+        "Precalculus": 9
+      },
+      "differs_from_census": {
+        "only_here": [
+          "prealgebra/1482.json"
+        ],
+        "only_in_census": []
+      },
+      "distinct_triplets": 401,
+      "hard": 559,
+      "integral_pool": 327,
+      "integral_triplets": 327,
+      "numeric_all_three": 464,
+      "selection": [
+        "algebra/846.json",
+        "algebra/183.json",
+        "counting_and_probability/313.json",
+        "geometry/673.json",
+        "intermediate_algebra/279.json",
+        "number_theory/1260.json",
+        "prealgebra/1331.json",
+        "precalculus/276.json"
+      ],
+      "selection_matches_preflight": true,
+      "snapshot_items": {
+        "Dec": 1745,
+        "Nov": 1745,
+        "Oct": 1745
+      }
+    },
+    "printed_answer_screen": {
+      "all_three_instances": 28,
+      "all_three_parents": [
+        "algebra/1527.json",
+        "algebra/1561.json",
+        "algebra/178.json",
+        "algebra/188.json",
+        "algebra/2126.json",
+        "algebra/2237.json",
+        "algebra/2530.json",
+        "algebra/2619.json",
+        "algebra/530.json",
+        "algebra/686.json",
+        "algebra/776.json",
+        "algebra/880.json",
+        "algebra/905.json",
+        "algebra/938.json",
+        "algebra/998.json",
+        "intermediate_algebra/1153.json",
+        "intermediate_algebra/2059.json",
+        "intermediate_algebra/703.json",
+        "number_theory/1117.json",
+        "number_theory/1133.json",
+        "number_theory/1276.json",
+        "number_theory/34.json",
+        "number_theory/618.json",
+        "number_theory/682.json",
+        "prealgebra/1166.json",
+        "prealgebra/1475.json",
+        "precalculus/182.json",
+        "precalculus/276.json"
+      ],
+      "any_instance": 60,
+      "rule": "reference integer appears as a standalone number in its own question"
+    },
+    "valid_parents": [
+      "algebra/183.json",
+      "algebra/846.json",
+      "geometry/673.json",
+      "intermediate_algebra/279.json",
+      "number_theory/1260.json",
+      "prealgebra/1331.json",
+      "precalculus/276.json"
+    ],
+    "witness_details": {
+      "algebra/1001.json": {
+        "Dec": {
+          "solutions": [
+            "4/5"
+          ],
+          "supplied": "4/5"
+        },
+        "Nov": {
+          "solutions": [],
+          "supplied": "14/3"
+        },
+        "Oct": {
+          "solutions": [
+            "37/9"
+          ],
+          "supplied": "37/9"
+        }
+      },
+      "counting_and_probability/313.json": {
+        "Dec": {
+          "all_variable_sum_count": 15,
+          "variables": 14
+        },
+        "Nov": {
+          "all_variable_sum_count": 18,
+          "variables": 17
+        },
+        "Oct": {
+          "all_variable_sum_count": 19,
+          "variables": 18
+        }
+      },
+      "intermediate_algebra/279.json": {
+        "Dec": [
+          "x - 21",
+          "x + 21",
+          "x**2 - 34*x + 578",
+          "x**2 + 441",
+          "x**2 + 34*x + 578"
+        ],
+        "Nov": [
+          "x - 7",
+          "x + 7",
+          "x**2 - 16*x + 128",
+          "x**2 + 49",
+          "x**2 + 16*x + 128"
+        ],
+        "Oct": [
+          "x - 4",
+          "x + 4",
+          "x**2 - 20*x + 200",
+          "x**2 + 16",
+          "x**2 + 20*x + 200"
+        ]
+      }
+    }
+  },
+  "math_packet_sha256": "b8de2d433782770e85c33093ad8fe9166aecfd1fd89ff39c87f75ee3b0e993d9"
+}

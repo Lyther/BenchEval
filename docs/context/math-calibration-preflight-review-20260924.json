@@ -1,0 +1,148 @@
+{
+  "kind": "functional-math-mc0-acceptance-review/0.1",
+  "date": "2026-09-24",
+  "status": "MC0.1 and MC0.3 accepted; MC0.2 native and format evidence verified; semantic annotation amendment required",
+  "peer_packet": {
+    "path": "dev-box-cpu:/home/lizhao.1337/bencheval-math-mc0-preflight-20260924-packet.tar.gz",
+    "sha256": "e74f035e0b6ca61fa19cc69ed850fdd50ceb4b447d1cadf795755df555f5e5f4",
+    "files": 39,
+    "inventoried_data_files_verified": 38,
+    "repository_receipt_sha256_unchanged": "548e3a7bd1351449f6cb7c22016cb391ccf580132eca3621853445cd58c78a84"
+  },
+  "review_packet": {
+    "path": "dev-box-cpu:/home/lizhao.1337/bencheval-math-mc0-boss-review-20260924-packet.tar.gz",
+    "sha256": "2f901baeb5b87144e816d42d972051296ffaf6aebd90b67ef36e9939aacbd089",
+    "bytes": 984964,
+    "files": 76,
+    "inventoried_files_verified": 75,
+    "independent_script_sha256": "f12b12c1744a91deebff11f87b1d930b97e548f83cef3cd320212296b2a4ad13",
+    "independent_result_sha256": "c6d3c944bc064632f3d8925b02ef638f0385e3875805cc7c647e2cb5d94f3333",
+    "cpu_comparison_sha256": "26c4fafeb8f55cf9b5a9cc9afed6d89e5f62bda9ee0ed6dc573034150da6b20d",
+    "tokenizer_comparison_sha256": "c6a1b2d9ee299c73fe0ec0701713be44a705a6434674c974ff969b4143c4e49a"
+  },
+  "checks": {
+    "cpu_scripts_executed": 7,
+    "byte_identical_cpu_artifacts": [
+      "ledger",
+      "screen",
+      "ledger_result",
+      "recount",
+      "profile",
+      "expectations",
+      "outcomes",
+      "matcher_result",
+      "inputs",
+      "parity",
+      "allocation",
+      "replay"
+    ],
+    "matcher_cases_replayed": 4569,
+    "development_cases": 648,
+    "development_native_or_format_prediction_mismatches": 0,
+    "canonical_round_trips": {
+      "accepted": 978,
+      "assigned": 981
+    },
+    "wrong_integers": {
+      "rejected": 2940,
+      "assigned": 2940
+    },
+    "response_incompatible_parent": "geometry/187.json",
+    "tokenizer_host": "dev-box-gpu; CUDA hidden; tokenizer only",
+    "tokenizer_instances_recomputed": 981,
+    "token_rows_and_receipt_byte_identical": true,
+    "token_rows_sha256": "b1f5f6590647164b2987c8ba06cfdcfa8840b831468f30138b6cfd883f776fca",
+    "tokenizer_receipt_sha256": "389a9302698869aa376dfb45e2e2f60ff87f3ee4f0bb0ce04b5921b79afa24a9"
+  },
+  "independent_recount": {
+    "method": "counts and pair equality from saved token IDs and masks; cyclic capacity from Hall neighborhood conditions, independent of the peer max-flow implementation",
+    "primary_candidates": 265,
+    "parity_feasible": 163,
+    "parity_feasible_unreviewed": 158,
+    "parity_feasible_development_reserved": 5,
+    "feasible_pairs": {
+      "none": 102,
+      "one": 123,
+      "all_three": 40
+    },
+    "balanced_cyclic_unreviewed": 156,
+    "after_first_24_proposed_direct_removals": {
+      "raw_parent_paths": 134,
+      "balanced_cyclic_parent_paths": 132,
+      "semantic_sibling_and_validity_losses": "unresolved; these counts guarantee no lower bound on confirmation capacity"
+    }
+  },
+  "measurement_qualification": {
+    "generic_semantic_labels_not_qualified": [
+      "plain_units",
+      "latex_units",
+      "degrees",
+      "escaped_dollar"
+    ],
+    "required_correction": "Preserved numeric payload is not a task-specific correctness oracle; retain old evidence and publish a semantic annotation amendment before model execution.",
+    "user_selected_primary": "strict_integer_success = native_verdict AND format_conformant",
+    "requested_syntax": "0|-?[1-9][0-9]*",
+    "native_input": "complete decoded response payload with only outer ASCII whitespace stripped",
+    "native_scores": "unchanged, reported separately",
+    "format_failures": "primary failures retained in the assigned denominator",
+    "prospective_rule_arithmetic_check": {
+      "cases": 4569,
+      "development_successes": 48,
+      "development_failures": 600,
+      "reference_canonical_successes": 978,
+      "reference_wrong_integer_successes": 0,
+      "native_accepted_nonconformant_cases": 180,
+      "limit": "Reference-relative CPU analysis; not task admission or executable model-scoring qualification."
+    }
+  },
+  "next_assignment": {
+    "document": "docs/context/math-calibration-baseline-assignment-20260924.md",
+    "implementation_and_execution_owner": "peer#2",
+    "protocol_and_acceptance_owner": "peer#3",
+    "status": "assigned; not executed",
+    "order": [
+      "MC1.1 measurement amendment and CPU qualification",
+      "MC1.2 bounded base-only probe"
+    ],
+    "new_unreviewed_parents_consumed": 0,
+    "reserved_parents": [
+      "algebra/846.json",
+      "geometry/673.json",
+      "intermediate_algebra/279.json",
+      "prealgebra/1331.json",
+      "prealgebra/1482.json"
+    ],
+    "planned_instances": 15,
+    "retained_token_plan": {
+      "value_positions": 62,
+      "supervised_positions": 92,
+      "teacher_forced_input_tokens": 1845,
+      "maximum_sequence_tokens": 182
+    },
+    "ceilings": {
+      "primary_likelihood_sequences": 15,
+      "auxiliary_causal_check_sequences": 92,
+      "generations": 15,
+      "new_tokens_per_generation": 32,
+      "wall_seconds_including_verification_and_loading": 600,
+      "finalization_reservation_seconds": 30,
+      "training_updates": 0,
+      "provider_calls": 0,
+      "automatic_retries": 0
+    },
+    "development_audit_and_training_proposal": "deferred pending base-profile evidence and protocol review"
+  },
+  "calls_during_this_review": {
+    "model_weights_loaded": false,
+    "model_forward_passes": 0,
+    "generations": 0,
+    "training_updates": 0,
+    "provider_calls": 0
+  },
+  "limits": [
+    "No semantic admission of unreviewed parents or independent-family capacity claim.",
+    "MC0.2 semantic annotations require amendment; the approved primary rule still needs executable qualification.",
+    "The new base-only probe is assigned, not executed or reviewed.",
+    "No exposure effect, fidelity margin, mitigation efficacy, frontier readiness or product lifecycle is established."
+  ]
+}

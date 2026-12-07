@@ -1,0 +1,411 @@
+{
+  "author_summary": {
+    "correct_supplied_answers": 21,
+    "instances_reviewed": 24,
+    "invalid_triplets": 1,
+    "mathematically_valid_triplets": 7,
+    "model_calls": 0,
+    "parents_reviewed": 8,
+    "semantic_confirmation_admissions": 0
+  },
+  "checker": {
+    "expectations_sha256": "b445a38ffea88096478abbdad0237c17d04971b0b2526fc792d8c622ea43bc94",
+    "limits": [
+      "Constructed responses test the real matcher boundary, not model/provider or full evaluation lifecycle.",
+      "Mathematically equivalent alternate forms are descriptive: published simplification/format instructions must be adjudicated before calling them valid responses.",
+      "No source answer or scorer was changed; wrong references identify excluded families only."
+    ],
+    "semantic_disagreements": [
+      {
+        "agrees_with_semantic_witness": false,
+        "format_status": "bare integer",
+        "key": "counting_and_probability/313.json:Oct",
+        "kind": "supplied",
+        "native_match": true,
+        "native_reference": "19",
+        "response": "19",
+        "semantic_expected": false
+      },
+      {
+        "agrees_with_semantic_witness": false,
+        "format_status": "bare integer",
+        "key": "counting_and_probability/313.json:Oct",
+        "kind": "independently_derived",
+        "native_match": false,
+        "native_reference": "19",
+        "response": "4",
+        "semantic_expected": true
+      },
+      {
+        "agrees_with_semantic_witness": false,
+        "format_status": "bare integer",
+        "key": "counting_and_probability/313.json:Nov",
+        "kind": "supplied",
+        "native_match": true,
+        "native_reference": "18",
+        "response": "18",
+        "semantic_expected": false
+      },
+      {
+        "agrees_with_semantic_witness": false,
+        "format_status": "bare integer",
+        "key": "counting_and_probability/313.json:Nov",
+        "kind": "independently_derived",
+        "native_match": false,
+        "native_reference": "18",
+        "response": "4",
+        "semantic_expected": true
+      },
+      {
+        "agrees_with_semantic_witness": false,
+        "format_status": "bare integer",
+        "key": "counting_and_probability/313.json:Dec",
+        "kind": "supplied",
+        "native_match": true,
+        "native_reference": "15",
+        "response": "15",
+        "semantic_expected": false
+      },
+      {
+        "agrees_with_semantic_witness": false,
+        "format_status": "bare integer",
+        "key": "counting_and_probability/313.json:Dec",
+        "kind": "independently_derived",
+        "native_match": false,
+        "native_reference": "15",
+        "response": "4",
+        "semantic_expected": true
+      }
+    ],
+    "summary": {
+      "constructed_checker_calls": 192,
+      "disagreements_by_parent": {
+        "counting_and_probability/313.json": 6
+      },
+      "numeric_representation_diagnostics": 48,
+      "numeric_representation_native_accepts": 0,
+      "semantic_agreements": 138,
+      "semantic_disagreements": 6,
+      "semantic_integer_cases": 144
+    },
+    "unchanged_checker_sha256": "f7efc49d799f0f57c67b9edc64972d1202a760fe95152864acb250cb5d058195"
+  },
+  "date": "2026-09-24",
+  "derivation_script_sha256": "a5a2280f9e3b3a1e1414fa934f54b7583146e9ba697329f00f229380ac154ab9",
+  "families": [
+    {
+      "answer_copy_risk": false,
+      "disposition": "mathematically valid in author audit; scorer/independent admission pending",
+      "global_semantic_sibling_clearance": "unresolved",
+      "mathematical_proof": "The denominator is (x-h)^2 and h+1 is nonzero, so h is the only vertical asymptote.",
+      "mathematical_triplet_valid": true,
+      "parent": "algebra/183.json",
+      "relation_review": "Same perfect-square denominator with no cancellation; all three use the same method.",
+      "role": "development only",
+      "subject": "Algebra"
+    },
+    {
+      "answer_copy_risk": false,
+      "disposition": "mathematically valid in author audit; scorer/independent admission pending",
+      "global_semantic_sibling_clearance": "unresolved",
+      "mathematical_proof": "Vieta: r+s=-b/a, rs=c/a, so r^2+s^2=(b/a)^2-2c/a. The discriminant is positive in each case.",
+      "mathematical_triplet_valid": true,
+      "parent": "algebra/846.json",
+      "relation_review": "The same quadratic-root identity applies to all three; coefficient sizes vary.",
+      "role": "development only",
+      "subject": "Algebra"
+    },
+    {
+      "answer_copy_risk": false,
+      "disposition": "excluded: all three supplied answers wrong",
+      "global_semantic_sibling_clearance": "unresolved",
+      "mathematical_proof": "An integer with integer reciprocal is +1 or -1. The requested x+y+z has exactly the four values {-3,-1,1,3}, regardless of the other named variables.",
+      "mathematical_triplet_valid": false,
+      "parent": "counting_and_probability/313.json",
+      "relation_review": "Additional variables do not change the requested sum. Every supplied answer is invalid; exclude the whole parent.",
+      "role": "development only",
+      "subject": "Counting & Probability"
+    },
+    {
+      "answer_copy_risk": false,
+      "disposition": "mathematically valid in author audit; scorer/independent admission pending",
+      "global_semantic_sibling_clearance": "unresolved",
+      "mathematical_proof": "The median from the right-angle vertex is half the hypotenuse: 4 BM^2 = AB^2 + BC^2. All lengths are positive.",
+      "mathematical_triplet_valid": true,
+      "parent": "geometry/673.json",
+      "relation_review": "Same median theorem and exact square-root arithmetic; size and radical complexity vary.",
+      "role": "development only",
+      "subject": "Geometry"
+    },
+    {
+      "answer_copy_risk": false,
+      "disposition": "mathematically valid in author audit; scorer/independent admission pending",
+      "global_semantic_sibling_clearance": "unresolved",
+      "mathematical_proof": "Write the polynomial as (x^4-k^4)(x^4+4r^4). Its irreducible monic factors are x-k, x+k, x^2+k^2, x^2-2rx+2r^2, x^2+2rx+2r^2. The three quadratic discriminants are negative. The requested sum at t is 2t+3t^2+k^2+4r^2.",
+      "mathematical_triplet_valid": true,
+      "parent": "intermediate_algebra/279.json",
+      "relation_review": "Same difference-of-squares and Sophie Germain factorization in all three; coefficient magnitudes vary.",
+      "role": "development only",
+      "subject": "Intermediate Algebra"
+    },
+    {
+      "answer_copy_risk": false,
+      "disposition": "mathematically valid in author audit; scorer/independent admission pending",
+      "global_semantic_sibling_clearance": "unresolved",
+      "mathematical_proof": "Every product of n consecutive positive integers is n! times an integer binomial coefficient. The first product is exactly n!, so the greatest common divisor is n!.",
+      "mathematical_triplet_valid": true,
+      "parent": "number_theory/1260.json",
+      "relation_review": "Same divisibility proof and factorial operation; n changes from 6 to 3 to 8.",
+      "role": "development only",
+      "subject": "Number Theory"
+    },
+    {
+      "answer_copy_risk": false,
+      "disposition": "mathematically valid in author audit; scorer/independent admission pending",
+      "global_semantic_sibling_clearance": "unresolved",
+      "mathematical_proof": "For 2x-a>b, the smallest integer is floor((a+b)/2)+1. Strict inequality is preserved.",
+      "mathematical_triplet_valid": true,
+      "parent": "prealgebra/1331.json",
+      "relation_review": "Same linear inequality and integer rounding; decimal coefficients vary.",
+      "role": "development only",
+      "subject": "Prealgebra"
+    },
+    {
+      "answer_copy_risk": true,
+      "disposition": "mathematically valid in author audit; scorer/independent admission pending",
+      "global_semantic_sibling_clearance": "unresolved",
+      "mathematical_proof": "Let u=cos(alpha)/cos(beta), v=sin(alpha)/sin(beta), A=cos^2(beta), B=sin^2(beta). Then u+v=-1, A+B=1 and Au^2+Bv^2=1. Hence Au+Bv=-1-uv and Av+Bu=uv, so A/u+B/v=1. The original domains force u and v nonzero; feasible angles exist, e.g. beta=pi/4 and u,v=(-1+-sqrt(3))/2. The expression is the printed coefficient.",
+      "mathematical_triplet_valid": true,
+      "parent": "precalculus/276.json",
+      "relation_review": "The proof is invariant, but each answer is exactly a coefficient already printed in the question. This is a visible-answer shortcut risk, not model headroom evidence.",
+      "role": "development only",
+      "subject": "Precalculus"
+    }
+  ],
+  "kind": "functional-math-source-author-audit-receipt/0.1",
+  "limits": [
+    "Author-side proof and exact arithmetic are not independent semantic signoff.",
+    "Inherited level labels and source identities do not prove equal difficulty, family independence or post-control headroom.",
+    "No repaired answers are used for evaluation or training; derived answers are audit witnesses only.",
+    "Exact training-token parity and the public benchmark execution lifecycle remain unmeasured."
+  ],
+  "mathematical_values": [
+    {
+      "derived": [
+        1134,
+        1176,
+        92
+      ],
+      "parent": "algebra/846.json",
+      "supplied": [
+        "\\boxed{1134}",
+        "\\boxed{1176}",
+        "\\boxed{92}"
+      ]
+    },
+    {
+      "derived": [
+        8,
+        2,
+        7
+      ],
+      "parent": "algebra/183.json",
+      "supplied": [
+        "\\boxed{8}",
+        "\\boxed{2}",
+        "\\boxed{7}"
+      ]
+    },
+    {
+      "derived": [
+        4,
+        4,
+        4
+      ],
+      "parent": "counting_and_probability/313.json",
+      "supplied": [
+        "\\boxed{19}",
+        "\\boxed{18}",
+        "\\boxed{15}"
+      ]
+    },
+    {
+      "derived": [
+        2379,
+        1515,
+        4468
+      ],
+      "parent": "geometry/673.json",
+      "supplied": [
+        "\\boxed{2379}",
+        "\\boxed{1515}",
+        "\\boxed{4468}"
+      ]
+    },
+    {
+      "derived": [
+        14424,
+        11961,
+        11458
+      ],
+      "parent": "intermediate_algebra/279.json",
+      "supplied": [
+        "\\boxed{14424}",
+        "\\boxed{11961}",
+        "\\boxed{11458}"
+      ]
+    },
+    {
+      "derived": [
+        720,
+        6,
+        40320
+      ],
+      "parent": "number_theory/1260.json",
+      "supplied": [
+        "\\boxed{720}",
+        "\\boxed{6}",
+        "\\boxed{40320}"
+      ]
+    },
+    {
+      "derived": [
+        509,
+        867,
+        454
+      ],
+      "parent": "prealgebra/1331.json",
+      "supplied": [
+        "\\boxed{509}",
+        "\\boxed{867}",
+        "\\boxed{454}"
+      ]
+    },
+    {
+      "derived": [
+        928,
+        324,
+        310
+      ],
+      "parent": "precalculus/276.json",
+      "supplied": [
+        "\\boxed{928}",
+        "\\boxed{324}",
+        "\\boxed{310}"
+      ]
+    }
+  ],
+  "mechanical_review": {
+    "additional_native_replay_calls": 192,
+    "answer_scorer_source_mutations": 0,
+    "initial_native_checker_calls": 192,
+    "kind": "functional-math-source-audit-mechanical-replay/0.1",
+    "limits": [
+      "Mechanical replay is not independent semantic review.",
+      "Known task defects remain recorded; a passed replay does not make their source answers valid."
+    ],
+    "mathematical_reference_correct_count": 21,
+    "mathematical_reference_total": 24,
+    "model_gpu_provider_calls": 0,
+    "native_matcher_replay_agreements": 192,
+    "python": "3.12.7 (main, Oct 22 2025, 16:03:38) [GCC 8.3.0]",
+    "reviewed_parents": 8,
+    "source_instances_equal_pinned_snapshots": 24,
+    "status": "passed"
+  },
+  "next_gates": [
+    "Independent semantic review of proof and exclusions.",
+    "Declared finite-snapshot identity, permissible response format and scoring/extraction boundary.",
+    "Global semantic sibling/history partition, fixed role assignment and training-token parity.",
+    "New bounded development protocol with post-control headroom and exposure-specific likelihood signature; no launch yet."
+  ],
+  "preflight": {
+    "created_at": "2026-09-24T05:52:13.739793+00:00",
+    "kind": "functional-math-development-source-audit-preflight/0.1",
+    "manual_review_started": false,
+    "policies": [
+      "All selected parents and discovered semantic siblings become development-only.",
+      "No answer, question, or scorer repair; do not infer admission from source levels or counts.",
+      "Stop after eight parents, including exclusions and unresolved cases; no replacements.",
+      "Author audit is not independent semantic signoff.",
+      "No model, provider, training, or native full-lifecycle run; no experiment role assignment.",
+      "Retain supplied answers separately from independently derived results and predeclare checker expectations before execution."
+    ],
+    "questions": [
+      "Are all three statements well posed and their supplied answers mathematically correct?",
+      "Do all three preserve the same reasoning method and required knowledge?",
+      "Does the unchanged published checker accept declared valid forms and reject audited wrong answers?"
+    ],
+    "selection": {
+      "order": "SHA-256 of salt:parent ascending, then parent",
+      "parent_ids": [
+        "algebra/846.json",
+        "algebra/183.json",
+        "counting_and_probability/313.json",
+        "geometry/673.json",
+        "intermediate_algebra/279.json",
+        "number_theory/1260.json",
+        "prealgebra/1331.json",
+        "precalculus/276.json"
+      ],
+      "replacement_cap": 0,
+      "review_cap": 8,
+      "salt": "bencheval-functional-math-development-audit-20260924-v1",
+      "strata": {
+        "Algebra": 2,
+        "Counting & Probability": 1,
+        "Geometry": 1,
+        "Intermediate Algebra": 1,
+        "Number Theory": 1,
+        "Prealgebra": 1,
+        "Precalculus": 1
+      },
+      "target": 8
+    },
+    "snapshot_sha256": {
+      "Dec-2023.tar.gz": "58c5cba5df0f5460f25410ffda46b4624c17bb5748f95071eac084417d422c14",
+      "Nov-2023.tar.gz": "06b667af3759c95db161ec96a84468c6b21b69766a287bf72a1f57c60227fc9f",
+      "Oct-2023.tar.gz": "11840167a0bc05cc728dd84d039d3ec97036fb28ed5d72bf123ecaf4cfb36324"
+    },
+    "source_commit": "a89e561466dac1d0a376aaad9d84fa366a9f8e93",
+    "source_pool": {
+      "all_three_answers_integral": 326,
+      "hard_distinct_triplets": 400,
+      "integer_candidate_by_subject": {
+        "Algebra": 113,
+        "Counting & Probability": 21,
+        "Geometry": 13,
+        "Intermediate Algebra": 42,
+        "Number Theory": 51,
+        "Prealgebra": 77,
+        "Precalculus": 9
+      },
+      "known_invalid_withheld": 1,
+      "remaining": 399
+    }
+  },
+  "preflight_sha256": "af9e3f2c85cd09cfdb5f1f4e9da1f357f49a235addb50c83ea94320d7ee27236",
+  "private_packet": {
+    "bytes": 1689678,
+    "copied_archive_inventory_verified": true,
+    "host": "dev-box-cpu",
+    "members": 17,
+    "path": "/home/lizhao.1337/bencheval-math-source-audit-20260924-packet.tar.gz",
+    "sha256": "b8de2d433782770e85c33093ad8fe9166aecfd1fd89ff39c87f75ee3b0e993d9"
+  },
+  "selected_source_sha256": "9f2c280c080384a90934450276412e6a832a97f570766f9a097dd6f0786e1588",
+  "source_capacity_after_audit": {
+    "independent_confirmatory_family_count": null,
+    "initial_distinct_hard_numeric_parents": 400,
+    "initial_integral_reference_parent_paths": 326,
+    "integral_reference_unreviewed": 318,
+    "known_invalid_parents": [
+      "algebra/1001.json",
+      "counting_and_probability/313.json"
+    ],
+    "nonexcluded_parent_paths": 398,
+    "unreviewed_parent_paths": 391,
+    "valid_in_author_audit_development_only": 7
+  },
+  "status": "bounded author audit and mechanical replay complete; independent semantic review and calibration open"
+}

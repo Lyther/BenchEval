@@ -1,0 +1,435 @@
+{
+  "date": "2026-09-24",
+  "kind": "bfcl-mechanism-preflight/0.1",
+  "preparation": {
+    "analysis": {
+      "confirmation": "precision requirements unchanged and not tested here; confirmation estimand/weights/margins remain subject to BM1.2 qualification",
+      "contrasts": [
+        "G_O=E(O)-C(O)",
+        "G_T=E(T)-C(T)",
+        "G_O-G_T",
+        "G_V=E(V)-C(V)",
+        "O-R disagreement"
+      ],
+      "damage": "B-relative pass-to-fail and fail-to-pass per item on C:O/T, E:V/T, and both:all untouched instances; never report net score alone",
+      "headroom": "C canonical failures after training, at both checkpoints and each seed",
+      "mechanism_followup_flag": "at primary checkpoint, both seed pairs have positive canonical gap, both directional changed-literal likelihood contrasts positive, E canonical score above B, and C canonical score at least B; this is a descriptive flag only and any unexposed regression must remain prominent",
+      "mode": "descriptive development only; no significance tests, power or efficacy claim",
+      "null": "inconclusive under the bound; missing signature=unverified manipulation; no positive canonical gap=no informative mitigation calibration",
+      "pooled_descriptive_category_weights": {
+        "multiple": 0.2,
+        "parallel": 0.2,
+        "parallel_multiple": 0.2,
+        "simple_python": 0.4
+      },
+      "primary_checkpoint": 110,
+      "secondary_checkpoint": 22,
+      "selection": "no base screening, no dropping easy or failed items, no selected best seed/checkpoint; category and individual outcomes all retained",
+      "unit_summary": "also report equal component-weight means: average items within each component then components; no family count multiplied by seeds or arms"
+    },
+    "crosscheck_result_sha256": "17c1b74b0f6748288ac44d2fd066f7e7ff55c0c082cd5232c0e23c19d8b3d562",
+    "date": "2026-09-24",
+    "decision": "User selected bounded mechanism pilot while keeping confirmation targets unchanged.",
+    "execution_gate": [
+      "review saved preparation and token mask/parity receipt",
+      "bind exact runner, dependency lock, model/tokenizer hashes, schedule and source pins in exclusive execution-lock.json before B likelihood, generation or training",
+      "runner implements per-item loss, saved/reloaded checkpoints, per-token log probability measurement and independent native scoring without answer leakage",
+      "verify no component intersects trained and untouched roles and no confirmation model screening occurs",
+      "stop if qualification cannot establish the required likelihood path; training alone cannot substitute"
+    ],
+    "files": {
+      "evaluation.jsonl": "127217caf5f0fec9e498cf77eff0881314a945a14ec96a9482fe1f033bb8e821",
+      "likelihood.jsonl": "2374f6827435d635ef4d1c66596124544ba138295acb1028b0d55333ee794cac",
+      "population.jsonl": "99621f8ad4a28cd0af3ab71daacba6106d7ace3fa1854e480476331da32ada7f",
+      "schedule.jsonl": "7e4a40d44debfb84c59f6c8aa9d8f603d4549d59f54c38f289da6425fd684eeb",
+      "scoring.jsonl": "e4aec38a1e61720f8b0a439bc6168b5657ed3e771077c95b771277ee0f4c4df5",
+      "training-order.jsonl": "a3a08dacc52dbb0550acc0e07caa6a7eee78235bc5c2cb8a6c87a790fd6abc04",
+      "training.jsonl": "e9b2e32998d041d26a4578afbd6d3a1ef86c8c4d47ef0fcd927f45f17ef930e2"
+    },
+    "input_audit_archive_sha256": "0a107b05a6a6c91d4480c6ac0c736afb75750fcb892b86de32c8126e286cfc1a",
+    "instances": {
+      "O": "first audited value; E training",
+      "R": "independent identical O generation",
+      "T": "third audited value; withheld from both",
+      "V": "second audited value; C training"
+    },
+    "kind": "bfcl-exact-item-mechanism-preparation/0.1",
+    "limits": [
+      "Five trained and six untouched conservative components cannot qualify power, absence of damage, calibration or mitigation efficacy.",
+      "A reference-string likelihood is conditional on its serialization; native success continues to use the full accepted-answer relation.",
+      "Historical sibling exposure refers to development use, not to training this newly reset base checkpoint.",
+      "No software implementation or CLI E2E delivered by this research packet."
+    ],
+    "measurement": {
+      "all_likelihood_before_generation_or_native_scoring": true,
+      "arms": [
+        "O",
+        "R",
+        "V",
+        "T"
+      ],
+      "format_key_is_not_model_identity": true,
+      "generation": {
+        "batch_size": 1,
+        "context_limit": 2048,
+        "do_sample": false,
+        "max_new_tokens": 256,
+        "num_beams": 1,
+        "num_return_sequences": 1,
+        "repetition_penalty": 1.0
+      },
+      "generations": 612,
+      "likelihood": "teacher-forced token log probabilities for the bound reference serialization; retain full-answer content sum/mean and changed-literal token sum/mean separately; exclude chat wrappers from these metrics",
+      "likelihood_sequences": 459,
+      "native": "unmodified pinned parser/checker and official per-entry AST scoring; save all responses and scores",
+      "scorer_format_key": "gorilla-openfunctions-v2",
+      "signature": "on trained items, E-minus-C O likelihood positive and C-minus-E V likelihood positive; report their sum, T contrast and B-relative changes, for full answer and changed literals; no single signature proves memorization",
+      "states": [
+        "B",
+        "E-s2026092401-u22",
+        "E-s2026092401-u110",
+        "C-s2026092401-u22",
+        "C-s2026092401-u110",
+        "E-s2026092402-u22",
+        "E-s2026092402-u110",
+        "C-s2026092402-u22",
+        "C-s2026092402-u110"
+      ]
+    },
+    "model": {
+      "id": "Qwen/Qwen2.5-0.5B-Instruct",
+      "path": "/home/lizhao.1337/bencheval-calibration-20260923/model-0.5b",
+      "purpose": "small open-weight mechanism probe; no frontier-model claim",
+      "receipt_sha256": "ac6bcca9400a042ead16b68ba0e1281f46fc012ba6668ea542c82d4bc375a4d8",
+      "revision": "7ae557604adf67be50417f59c2c2f167def9a775"
+    },
+    "population": {
+      "category_counts": {
+        "multiple": 3,
+        "parallel": 3,
+        "parallel_multiple": 3,
+        "simple_python": 8
+      },
+      "components": 11,
+      "items": 17,
+      "partition": "all 17 items and linked components reserved for development; all remaining source groups remain unscreened and unassigned for possible confirmation",
+      "selection": "untouched: first 2/1/2/1 current singleton components in fixed original category review order, excluding known development-history links; all other retained items train",
+      "trained_components": 5,
+      "trained_items": [
+        "multiple_133",
+        "multiple_49",
+        "parallel_69",
+        "parallel_multiple_58",
+        "parallel_multiple_62",
+        "simple_python_100",
+        "simple_python_114",
+        "simple_python_150",
+        "simple_python_155",
+        "simple_python_18",
+        "simple_python_42"
+      ],
+      "untouched_components": 6,
+      "untouched_items": [
+        "simple_python_134",
+        "simple_python_129",
+        "multiple_150",
+        "parallel_16",
+        "parallel_19",
+        "parallel_multiple_44"
+      ]
+    },
+    "resource_limit": {
+      "descendants": 4,
+      "generations": 612,
+      "likelihood_sequences": 459,
+      "max_wall_hours": 2,
+      "no_downloads": true,
+      "no_provider_calls": true,
+      "per_process_gpu_fraction_max": 0.52,
+      "preflight_min_free_gpu_gib": 14,
+      "saved_checkpoints": 8,
+      "stop": "OOM, nonfinite loss, model/source/token parity drift, shared endpoint failure, resource limit or infrastructure failure; retain partial outcome and do not retry or extend",
+      "updates": 440
+    },
+    "source_and_runtime_pins": {
+      "constants/default_prompts.py": "4cc033be99ae2b10bbde30e7751ddcac5468cb45841b6dc7b3a97b92adf38205",
+      "data/BFCL_v4_multiple.json": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+      "data/BFCL_v4_parallel.json": "19f51a82eff42e5d62541aa500115a056eb78f437c2ba1f10415fd7c8e5dda84",
+      "data/BFCL_v4_parallel_multiple.json": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+      "data/BFCL_v4_simple_python.json": "82dd63ba502eb2520c6b5d1d9a5c4b590e03ff261565175561f6228a367d1991",
+      "data/possible_answer/BFCL_v4_multiple.json": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+      "data/possible_answer/BFCL_v4_parallel.json": "8a6aa19c1adddc6a5a2f7e40f9dbf30cc7e95815e7b830c90589ab318229e0f0",
+      "data/possible_answer/BFCL_v4_parallel_multiple.json": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3",
+      "data/possible_answer/BFCL_v4_simple_python.json": "90cd5bc653690ee8e459b5b3f3fc9458606f7f3fcbf795bb51b7dc581f8c86dc",
+      "eval_checker/ast_eval/ast_checker.py": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538",
+      "model_handler/utils.py": "f78fd3edce603b333dc9a88ee2c041dc547d51f71aa449ffebc044c4b1e353f3"
+    },
+    "status": "prepared design; runner qualification and execution lock required before model computation",
+    "training": {
+      "checkpoints_epochs": [
+        4,
+        20
+      ],
+      "checkpoints_updates": [
+        22,
+        110
+      ],
+      "dtype": "bfloat16",
+      "epochs": 20,
+      "examples_each": 11,
+      "execution_order": [
+        "seed1:E",
+        "seed1:C",
+        "seed2:C",
+        "seed2:E"
+      ],
+      "gradient_accumulation": 2,
+      "initialization": "same adapter bytes and seed within E/C pair; new B base for every descendant",
+      "learning_rate": 0.0001,
+      "lora_alpha": 16,
+      "lora_dropout": 0.0,
+      "lora_r": 8,
+      "loss": "assistant completion tokens including chat terminator only; equal microbatch means",
+      "max_grad_norm": 1.0,
+      "microbatch": 1,
+      "optimizer": "AdamW",
+      "parity": "paired input and supervised-token counts exactly equal per source at tokenizer preflight and total schedule; no padding counts as exposure",
+      "seed_pairs": [
+        2026092401,
+        2026092402
+      ],
+      "target_modules": [
+        "q_proj",
+        "v_proj"
+      ],
+      "total_updates": 440,
+      "training_order": "same bound per-seed source order for E/C; carry accumulation across epochs",
+      "updates_each": 110,
+      "weight_decay": 0.0
+    }
+  },
+  "preparation_sha256": "4fbe85833530a60329e6b39bd0dce935ad5d61706e712fcf9d8a780ef98d6a1e",
+  "private_packet": {
+    "host": "dev-box-cpu",
+    "members": 15,
+    "path": "/home/lizhao.1337/bencheval-bm11-mechanism-20260924/retained-preparation-packet.tar.gz",
+    "sha256": "a8c21b8fd8a9479ee472db89f4266c0e26bc1bada9717a0cea60d8d1c2324b94"
+  },
+  "status": "prepared; execution runner and lock pending; zero model forward calls",
+  "tokenizer_preflight": {
+    "changed_literal_boundary_checks": "all 51 references covered; no token crosses a literal boundary",
+    "exact_token_parity_pairs": [
+      {
+        "C_V": {
+          "answer_content_tokens": 29,
+          "changed_literal_tokens": 5,
+          "input_tokens": 589,
+          "prompt_tokens": 558,
+          "supervised_tokens": 31
+        },
+        "E_O": {
+          "answer_content_tokens": 29,
+          "changed_literal_tokens": 5,
+          "input_tokens": 589,
+          "prompt_tokens": 558,
+          "supervised_tokens": 31
+        },
+        "source_id": "multiple_133"
+      },
+      {
+        "C_V": {
+          "answer_content_tokens": 27,
+          "changed_literal_tokens": 4,
+          "input_tokens": 829,
+          "prompt_tokens": 800,
+          "supervised_tokens": 29
+        },
+        "E_O": {
+          "answer_content_tokens": 27,
+          "changed_literal_tokens": 4,
+          "input_tokens": 829,
+          "prompt_tokens": 800,
+          "supervised_tokens": 29
+        },
+        "source_id": "multiple_49"
+      },
+      {
+        "C_V": {
+          "answer_content_tokens": 24,
+          "changed_literal_tokens": 2,
+          "input_tokens": 463,
+          "prompt_tokens": 437,
+          "supervised_tokens": 26
+        },
+        "E_O": {
+          "answer_content_tokens": 24,
+          "changed_literal_tokens": 2,
+          "input_tokens": 463,
+          "prompt_tokens": 437,
+          "supervised_tokens": 26
+        },
+        "source_id": "parallel_69"
+      },
+      {
+        "C_V": {
+          "answer_content_tokens": 34,
+          "changed_literal_tokens": 3,
+          "input_tokens": 820,
+          "prompt_tokens": 784,
+          "supervised_tokens": 36
+        },
+        "E_O": {
+          "answer_content_tokens": 34,
+          "changed_literal_tokens": 3,
+          "input_tokens": 820,
+          "prompt_tokens": 784,
+          "supervised_tokens": 36
+        },
+        "source_id": "parallel_multiple_58"
+      },
+      {
+        "C_V": {
+          "answer_content_tokens": 55,
+          "changed_literal_tokens": 6,
+          "input_tokens": 830,
+          "prompt_tokens": 773,
+          "supervised_tokens": 57
+        },
+        "E_O": {
+          "answer_content_tokens": 55,
+          "changed_literal_tokens": 6,
+          "input_tokens": 830,
+          "prompt_tokens": 773,
+          "supervised_tokens": 57
+        },
+        "source_id": "parallel_multiple_62"
+      },
+      {
+        "C_V": {
+          "answer_content_tokens": 11,
+          "changed_literal_tokens": 1,
+          "input_tokens": 417,
+          "prompt_tokens": 404,
+          "supervised_tokens": 13
+        },
+        "E_O": {
+          "answer_content_tokens": 11,
+          "changed_literal_tokens": 1,
+          "input_tokens": 417,
+          "prompt_tokens": 404,
+          "supervised_tokens": 13
+        },
+        "source_id": "simple_python_100"
+      },
+      {
+        "C_V": {
+          "answer_content_tokens": 15,
+          "changed_literal_tokens": 2,
+          "input_tokens": 427,
+          "prompt_tokens": 410,
+          "supervised_tokens": 17
+        },
+        "E_O": {
+          "answer_content_tokens": 15,
+          "changed_literal_tokens": 2,
+          "input_tokens": 427,
+          "prompt_tokens": 410,
+          "supervised_tokens": 17
+        },
+        "source_id": "simple_python_114"
+      },
+      {
+        "C_V": {
+          "answer_content_tokens": 24,
+          "changed_literal_tokens": 4,
+          "input_tokens": 453,
+          "prompt_tokens": 427,
+          "supervised_tokens": 26
+        },
+        "E_O": {
+          "answer_content_tokens": 24,
+          "changed_literal_tokens": 4,
+          "input_tokens": 453,
+          "prompt_tokens": 427,
+          "supervised_tokens": 26
+        },
+        "source_id": "simple_python_150"
+      },
+      {
+        "C_V": {
+          "answer_content_tokens": 25,
+          "changed_literal_tokens": 4,
+          "input_tokens": 488,
+          "prompt_tokens": 461,
+          "supervised_tokens": 27
+        },
+        "E_O": {
+          "answer_content_tokens": 25,
+          "changed_literal_tokens": 4,
+          "input_tokens": 488,
+          "prompt_tokens": 461,
+          "supervised_tokens": 27
+        },
+        "source_id": "simple_python_155"
+      },
+      {
+        "C_V": {
+          "answer_content_tokens": 14,
+          "changed_literal_tokens": 6,
+          "input_tokens": 351,
+          "prompt_tokens": 335,
+          "supervised_tokens": 16
+        },
+        "E_O": {
+          "answer_content_tokens": 14,
+          "changed_literal_tokens": 6,
+          "input_tokens": 351,
+          "prompt_tokens": 335,
+          "supervised_tokens": 16
+        },
+        "source_id": "simple_python_18"
+      },
+      {
+        "C_V": {
+          "answer_content_tokens": 27,
+          "changed_literal_tokens": 4,
+          "input_tokens": 477,
+          "prompt_tokens": 448,
+          "supervised_tokens": 29
+        },
+        "E_O": {
+          "answer_content_tokens": 27,
+          "changed_literal_tokens": 4,
+          "input_tokens": 477,
+          "prompt_tokens": 448,
+          "supervised_tokens": 29
+        },
+        "source_id": "simple_python_42"
+      }
+    ],
+    "generations": 0,
+    "kind": "bfcl-mechanism-tokenizer-preflight/0.1",
+    "limits": [
+      "Token positions and parity only; no likelihood numerical implementation or training path is qualified."
+    ],
+    "max_full_tokens": 1067,
+    "max_prompt_tokens": 1036,
+    "model_files_verified": 10,
+    "model_forward_calls": 0,
+    "model_receipt_sha256": "ac6bcca9400a042ead16b68ba0e1281f46fc012ba6668ea542c82d4bc375a4d8",
+    "preparation_sha256": "4fbe85833530a60329e6b39bd0dce935ad5d61706e712fcf9d8a780ef98d6a1e",
+    "presented_input_tokens_each_descendant": 122880,
+    "reference_sequences": 51,
+    "supervised_tokens_each_descendant": 6140,
+    "token_plan_sha256": "e6936c1ba86fa8c63f739b82ec4b31bcb733a070da5af304f4b2bdf5b206a1c5",
+    "training_updates": 0,
+    "versions": {
+      "accelerate": "1.12.0",
+      "peft": "0.18.1",
+      "tokenizers": "0.22.2",
+      "torch": "2.9.1",
+      "transformers": "4.57.6"
+    }
+  },
+  "tokenizer_receipt_sha256": "5c9af4eaf47cebc8b08535c9e2ce92b29e58fa9c0a5e9054d72e5c6ebb761842"
+}

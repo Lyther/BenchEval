@@ -46,6 +46,7 @@ config/tasks/**/runs/
 
 # IDE / editor local state
 .idea/
+.kilo/
 .vscode/
 *.code-workspace
 

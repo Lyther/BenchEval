@@ -1,0 +1,244 @@
+{
+  "bfcl": {
+    "ledger_rows": 2351,
+    "multi_turn": {
+      "admitted_families": 0,
+      "base_items": 200,
+      "cross_category_checks": {
+        "multi_turn_long_context": {
+          "count": 200,
+          "identical_classes_and_paths": 200,
+          "identical_initial_config": 194,
+          "identical_nonempty_reference_turns": 180,
+          "identical_questions": 185,
+          "same_suffix_ids": true
+        },
+        "multi_turn_miss_func": {
+          "count": 200,
+          "identical_classes_and_paths": 200,
+          "identical_initial_config": 193,
+          "identical_nonempty_reference_turns": 194,
+          "identical_questions": 0,
+          "same_suffix_ids": true
+        },
+        "multi_turn_miss_param": {
+          "count": 200,
+          "identical_classes_and_paths": 200,
+          "identical_initial_config": 191,
+          "identical_nonempty_reference_turns": 195,
+          "identical_questions": 0,
+          "same_suffix_ids": true
+        }
+      },
+      "manual_development_inspections": [
+        "multi_turn_base_0",
+        "multi_turn_base_1",
+        "multi_turn_long_context_0",
+        "multi_turn_long_context_1",
+        "multi_turn_miss_func_0",
+        "multi_turn_miss_func_1",
+        "multi_turn_miss_param_0",
+        "multi_turn_miss_param_1"
+      ],
+      "model_calls": 0,
+      "native_execution_probes": 0
+    },
+    "profiles": {
+      "containers": {
+        "by_category": {
+          "live_multiple": 64,
+          "live_parallel": 1,
+          "live_parallel_multiple": 3,
+          "live_simple": 28
+        },
+        "candidate_components": 59,
+        "live_components_also_containing_static_structural_candidates": 0,
+        "numeric_candidates": 96,
+        "with_optional_strings_withheld": 53,
+        "withheld_by_category": {
+          "live_multiple": 33,
+          "live_parallel_multiple": 2,
+          "live_simple": 18
+        },
+        "withheld_components": 34
+      },
+      "strict": {
+        "by_category": {
+          "live_multiple": 64,
+          "live_parallel": 1,
+          "live_parallel_multiple": 3,
+          "live_simple": 23
+        },
+        "candidate_components": 54,
+        "live_components_also_containing_static_structural_candidates": 0,
+        "numeric_candidates": 91,
+        "with_optional_strings_withheld": 48,
+        "withheld_by_category": {
+          "live_multiple": 33,
+          "live_parallel_multiple": 2,
+          "live_simple": 13
+        },
+        "withheld_components": 29
+      }
+    },
+    "relevant_live_rows": 1351,
+    "source_pins": {
+      "data/BFCL_v4_live_multiple.json": "fd8ccfad4d911420d0e3341dbe2fff77d1d341da934248b9bb2bda24ab3a10c8",
+      "data/BFCL_v4_live_parallel.json": "6c26e9fdc3350cf596e6d1ea9c179cbff834761bccf562f4141ed29a839ca421",
+      "data/BFCL_v4_live_parallel_multiple.json": "21d4b9319c1faac431e22757b367ea28917fe467364c3a4b17f16ec06d4f6e79",
+      "data/BFCL_v4_live_simple.json": "1af2ac87dca47556db7b7e37e51e28b459a38b594e3c7b3c792b4903598ca0c4",
+      "data/BFCL_v4_multi_turn_base.json": "1a21a995d06fd6f20ba55de7bced30ef953ec35e998f502ec2ecf4d66ef1c43a",
+      "data/BFCL_v4_multi_turn_long_context.json": "78c3268c5cc8e97c0f4ec6c811b3b9a2bba14323b1830b7a874b06d822749324",
+      "data/BFCL_v4_multi_turn_miss_func.json": "87d28ce10e37d864b72de85d5732eef2a867b241d6c1c99b4ae682c9e3ea921c",
+      "data/BFCL_v4_multi_turn_miss_param.json": "f0c66dda3795f5f53e3e1c0cc8ba0246b6761c8f58bdba8317203bf451ab8838",
+      "data/BFCL_v4_multiple.json": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+      "data/BFCL_v4_parallel.json": "19f51a82eff42e5d62541aa500115a056eb78f437c2ba1f10415fd7c8e5dda84",
+      "data/BFCL_v4_parallel_multiple.json": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+      "data/BFCL_v4_simple_python.json": "82dd63ba502eb2520c6b5d1d9a5c4b590e03ff261565175561f6228a367d1991",
+      "data/possible_answer/BFCL_v4_live_multiple.json": "97e90d59c5bd76c55a2920ce93e5566e9046307d3f558578f085f9d3a56c3084",
+      "data/possible_answer/BFCL_v4_live_parallel.json": "8a9f189ff0e832ebbbbdade1fd95a7dbcc67406e9177df3f0aad76f59ab00350",
+      "data/possible_answer/BFCL_v4_live_parallel_multiple.json": "f5b5f360556c5feb51db46fb9f56ee4b304f4b45b161599bbb14161c98a2873f",
+      "data/possible_answer/BFCL_v4_live_simple.json": "fec9cfa9744a936f9126981e85a2023da1e63e273eafebc81923a1162fad70ce",
+      "data/possible_answer/BFCL_v4_multi_turn_base.json": "1fee67823b317571649177dd89d63969feaae4e810cc7448ee55ba797fb7c8fc",
+      "data/possible_answer/BFCL_v4_multi_turn_long_context.json": "e82aa0e839c39d23c64a05834f7ae024d7c9738ec21738ecee78dc876e3d0d18",
+      "data/possible_answer/BFCL_v4_multi_turn_miss_func.json": "69e679b806d1c871b05393a4b95583bb973248e5b8d96c2d7f4ca05e29fc32e6",
+      "data/possible_answer/BFCL_v4_multi_turn_miss_param.json": "59c442901779e2c31c33abcd566d032e03736e5ad8069de2fe05489873046ecf",
+      "data/possible_answer/BFCL_v4_multiple.json": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+      "data/possible_answer/BFCL_v4_parallel.json": "8a6aa19c1adddc6a5a2f7e40f9dbf30cc7e95815e7b830c90589ab318229e0f0",
+      "data/possible_answer/BFCL_v4_parallel_multiple.json": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3",
+      "data/possible_answer/BFCL_v4_simple_python.json": "90cd5bc653690ee8e459b5b3f3fc9458606f7f3fcbf795bb51b7dc581f8c86dc",
+      "eval_checker/multi_turn_eval/multi_turn_checker.py": "b3b787515eda3bf0e365e39634a8fc7f831763f010f716d35d86f96fd5aab1b5"
+    },
+    "version": "2026.3.23"
+  },
+  "comparison_limits": [
+    "All capacities are structural parent/signature counts, not admitted independent families.",
+    "No base/pretraining cleanliness, difficulty parity, post-control headroom or efficacy inferred.",
+    "Live groups have no exact-signature intersection with eligible static rows; semantic and history clearance remain open.",
+    "Published numeric matcher probes do not establish response-format admissibility.",
+    "No new source/scorer/answer repairs, model/GPU/provider calls or native full-lifecycle proof."
+  ],
+  "date": "2026-09-24",
+  "functional_math": {
+    "commit": "a89e561466dac1d0a376aaad9d84fa366a9f8e93",
+    "license": "GPL-3.0 source; no product dependency adoption",
+    "note": "Initial 399-candidate count precedes the additional exclusion in the separately retained eight-parent audit.",
+    "original_canonical_corpus_obtained": false,
+    "repository": "https://github.com/ConsequentAI/fneval",
+    "source_recount": {
+      "after_known_invalid_withholding": 399,
+      "all_three_reference_values_integral": 326,
+      "candidate_by_subject": {
+        "Algebra": 136,
+        "Counting & Probability": 37,
+        "Geometry": 16,
+        "Intermediate Algebra": 48,
+        "Number Theory": 53,
+        "Prealgebra": 99,
+        "Precalculus": 11
+      },
+      "closed_numeric_parents": 463,
+      "exact_native_reference_self_checks": {
+        "passed": 1200,
+        "total": 1200
+      },
+      "hard_parents": 559,
+      "invalid_family": {
+        "disposition": "exclude entire parent, no repair",
+        "lhs": "29/3",
+        "maximum_ceiling_integer": 5,
+        "minimum_ceiling_integer": 6,
+        "parent": "algebra/1001.json",
+        "reference": "14/3",
+        "snapshot": "Nov-2023",
+        "target": "32/3"
+      },
+      "kind": "functional-math-source-review/0.1",
+      "limits": [
+        "Self checks verify extraction and matcher execution, not correctness.",
+        "Numeric matching is not general mathematical equivalence; no scorer adopted or patched.",
+        "Candidate paths are not independent family units; exact training-token parity is unmeasured.",
+        "No pretraining freshness, post-control headroom, or efficacy claim."
+      ],
+      "model_calls": 0,
+      "native_numeric_representation_probes": [
+        {
+          "answer": "\\frac{1}{2}",
+          "mathematical_equivalence": true,
+          "native_match": false,
+          "response": "\\frac{2}{4}"
+        },
+        {
+          "answer": "\\frac{1}{2}",
+          "mathematical_equivalence": true,
+          "native_match": false,
+          "response": "0.50"
+        },
+        {
+          "answer": "\\frac{1}{2}",
+          "mathematical_equivalence": true,
+          "native_match": true,
+          "response": "0.5"
+        },
+        {
+          "answer": "\\frac{1}{2}",
+          "mathematical_equivalence": false,
+          "native_match": false,
+          "response": "\\frac{3}{4}"
+        }
+      ],
+      "recount_matches_initial_census": true,
+      "semantic_admissions": 0,
+      "snapshot_items": {
+        "Dec": 1745,
+        "Nov": 1745,
+        "Oct": 1745
+      },
+      "snapshot_sha256": {
+        "Dec-2023.tar.gz": "58c5cba5df0f5460f25410ffda46b4624c17bb5748f95071eac084417d422c14",
+        "Nov-2023.tar.gz": "06b667af3759c95db161ec96a84468c6b21b69766a287bf72a1f57c60227fc9f",
+        "Oct-2023.tar.gz": "11840167a0bc05cc728dd84d039d3ec97036fb28ed5d72bf123ecaf4cfb36324"
+      },
+      "three_distinct_questions_and_answers": 400
+    }
+  },
+  "history": {
+    "admissions": 0,
+    "bfcl_manual_development_items": [
+      "multi_turn_base_0",
+      "multi_turn_base_1",
+      "multi_turn_long_context_0",
+      "multi_turn_long_context_1",
+      "multi_turn_miss_func_0",
+      "multi_turn_miss_func_1",
+      "multi_turn_miss_param_0",
+      "multi_turn_miss_param_1"
+    ],
+    "github_api_failure": "Shared proxy rate limit; repository pin obtained with git ls-remote and source read with pinned raw files / git show.",
+    "kind": "successor-source-inspection-history/0.1",
+    "math_manual_development_parents": [
+      "algebra/10.json",
+      "algebra/1001.json"
+    ],
+    "math_review_script_diagnostic_correction": "First execution stopped on a source-text assertion expecting frac; actual source uses dfrac. Corrected assertion to exact source bytes, then recount and exact-rational witness passed. No data, answer, scorer or model state changed.",
+    "model_gpu_provider_calls": 0,
+    "original_canonical_math_probe": "Configured Berkeley MATH.tar HEAD returned HTTP 403; no original canonical corpus fetched in this pass.",
+    "policy": "Reserve manually inspected families and semantic siblings for development; source-wide mechanical traversal alone admits no confirmation family."
+  },
+  "kind": "exact-item-successor-source-comparison/0.1",
+  "next_report": "math-calibration-source-audit-20260924.md",
+  "private_packet": {
+    "bytes": 1676884,
+    "copied_archive_inventory_verified": true,
+    "host": "dev-box-cpu",
+    "members": 59,
+    "path": "/home/lizhao.1337/bencheval-bm11-successor-source-20260924-packet.tar.gz",
+    "sha256": "df4372acdc9eab1c8a8ad77ade1cb10e108da9a9ee183910f8c280d2f55581a6"
+  },
+  "status": "source comparison complete; bounded functional MATH audit selected and separately recorded",
+  "user_decisions": [
+    "Pause GPU tuning of saturated BFCL development batch.",
+    "Compare harder BFCL with alternative tasks; preserve added exact-item target and confirmation precision.",
+    "Audit functional MATH first as a possible mathematical-reasoning calibration; no training launch."
+  ]
+}

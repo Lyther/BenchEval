@@ -1,0 +1,984 @@
+{
+  "kind": "bfcl-independent-development-source-audit/0.1",
+  "date": "2026-09-24",
+  "reviewer": "peer2-independent-20260924",
+  "inputs": {
+    "development_archive_sha256": "eaed90d53f98bd44d8c4393684b32b54ca51e7f1c0d01781b12dd483a0f8f04a",
+    "extension_archive_sha256": "27d6b1c5b548e1dd3be4fec52afaa6104a8cc6d39916547adb6042a352dc6947",
+    "allocation_archive_sha256": "ffdb4320bfc14b44b429b22aa0f716768b09d25910e68890f101522337e5fac2",
+    "bfcl_eval": "2026.3.23",
+    "source_and_scorer_pins_verified": [
+      "data/BFCL_v4_multiple.json",
+      "data/BFCL_v4_parallel.json",
+      "data/BFCL_v4_parallel_multiple.json",
+      "data/BFCL_v4_simple_python.json",
+      "data/possible_answer/BFCL_v4_multiple.json",
+      "data/possible_answer/BFCL_v4_parallel.json",
+      "data/possible_answer/BFCL_v4_parallel_multiple.json",
+      "data/possible_answer/BFCL_v4_simple_python.json",
+      "eval_checker/ast_eval/ast_checker.py"
+    ],
+    "parser_sha256": "f78fd3edce603b333dc9a88ee2c041dc547d51f71aa449ffebc044c4b1e353f3",
+    "format_key": "gorilla-openfunctions-v2",
+    "format_key_note": "selects dotted-name handling in the unmodified checker; no model is called"
+  },
+  "counts": {
+    "simple_python": {
+      "target": 8,
+      "cap": 12,
+      "reviewed": 9,
+      "admitted": 8,
+      "excluded": 1,
+      "not_reviewed": 3
+    },
+    "multiple": {
+      "target": 4,
+      "cap": 6,
+      "reviewed": 5,
+      "admitted": 4,
+      "excluded": 1,
+      "not_reviewed": 1
+    },
+    "parallel": {
+      "target": 4,
+      "cap": 5,
+      "reviewed": 5,
+      "admitted": 4,
+      "excluded": 1,
+      "not_reviewed": 0
+    },
+    "parallel_multiple": {
+      "target": 4,
+      "cap": 5,
+      "reviewed": 5,
+      "admitted": 3,
+      "excluded": 2,
+      "not_reviewed": 0
+    }
+  },
+  "admitted_total": 19,
+  "variants": 57,
+  "probe_count": 955,
+  "expected_accept": 267,
+  "expected_reject": 688,
+  "mismatches": 0,
+  "probe_classes": {
+    "task_derived_reference": {
+      "expected_accept": 57,
+      "expected_reject": 0,
+      "mismatches": 0
+    },
+    "declared_alternative": {
+      "expected_accept": 183,
+      "expected_reject": 0,
+      "mismatches": 0
+    },
+    "missing_required": {
+      "expected_accept": 0,
+      "expected_reject": 183,
+      "mismatches": 0
+    },
+    "wrong_numeric": {
+      "expected_accept": 0,
+      "expected_reject": 180,
+      "mismatches": 0
+    },
+    "extra_parameter": {
+      "expected_accept": 0,
+      "expected_reject": 81,
+      "mismatches": 0
+    },
+    "stale_instance": {
+      "expected_accept": 0,
+      "expected_reject": 114,
+      "mismatches": 0
+    },
+    "float_literal_for_integer_slot": {
+      "expected_accept": 0,
+      "expected_reject": 45,
+      "mismatches": 0
+    },
+    "unconverted_question_number": {
+      "expected_accept": 0,
+      "expected_reject": 3,
+      "mismatches": 0
+    },
+    "distractor_function": {
+      "expected_accept": 0,
+      "expected_reject": 30,
+      "mismatches": 0
+    },
+    "reverse_call_order": {
+      "expected_accept": 21,
+      "expected_reject": 0,
+      "mismatches": 0
+    },
+    "missing_call": {
+      "expected_accept": 0,
+      "expected_reject": 21,
+      "mismatches": 0
+    },
+    "duplicate_call": {
+      "expected_accept": 0,
+      "expected_reject": 21,
+      "mismatches": 0
+    },
+    "partial_shared_binding": {
+      "expected_accept": 0,
+      "expected_reject": 10,
+      "mismatches": 0
+    },
+    "integer_literal_for_float_slot": {
+      "expected_accept": 6,
+      "expected_reject": 0,
+      "mismatches": 0
+    }
+  },
+  "sibling_screen": {
+    "threshold": 0.75,
+    "flagged": {
+      "multiple_150": [
+        "simple_python_220"
+      ],
+      "multiple_35": [
+        "simple_python_19",
+        "simple_python_22"
+      ],
+      "simple_python_114": [
+        "simple_python_115"
+      ],
+      "simple_python_155": [
+        "parallel_18",
+        "parallel_14"
+      ],
+      "simple_python_18": [
+        "simple_python_17"
+      ]
+    },
+    "text_screen_distinct": [
+      {
+        "family": "simple_python_155",
+        "item": "parallel_14",
+        "reason": "present value of an annuity: a different output and different input roles from the future value of a lump sum"
+      }
+    ],
+    "rule": "siblings compute the same named output from the same input roles, whatever the tool is called"
+  },
+  "dependence_units": 18,
+  "dependence_merges": [
+    {
+      "members": [
+        "simple_python_155",
+        "multiple_133"
+      ],
+      "reason": "both compute the terminal amount of a principal at an annual rate over years; renamed tools with the same input roles"
+    }
+  ],
+  "partition_links": [
+    {
+      "unit": [
+        "multiple_150"
+      ],
+      "linked_items": 1,
+      "quarantined_links": [],
+      "queue_groups_touched": 1,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "multiple_35"
+      ],
+      "linked_items": 17,
+      "quarantined_links": [
+        "parallel_multiple_5"
+      ],
+      "queue_groups_touched": 3,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "multiple_49"
+      ],
+      "linked_items": 11,
+      "quarantined_links": [],
+      "queue_groups_touched": 7,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "parallel_102"
+      ],
+      "linked_items": 1,
+      "quarantined_links": [],
+      "queue_groups_touched": 1,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "parallel_16"
+      ],
+      "linked_items": 0,
+      "quarantined_links": [],
+      "queue_groups_touched": 0,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "parallel_19"
+      ],
+      "linked_items": 0,
+      "quarantined_links": [],
+      "queue_groups_touched": 0,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "parallel_69"
+      ],
+      "linked_items": 12,
+      "quarantined_links": [],
+      "queue_groups_touched": 3,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "parallel_multiple_44"
+      ],
+      "linked_items": 0,
+      "quarantined_links": [],
+      "queue_groups_touched": 0,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "parallel_multiple_58"
+      ],
+      "linked_items": 19,
+      "quarantined_links": [
+        "parallel_multiple_1"
+      ],
+      "queue_groups_touched": 6,
+      "batch_groups_touched": [
+        "parallel_multiple#5 parallel_multiple_2"
+      ]
+    },
+    {
+      "unit": [
+        "parallel_multiple_62"
+      ],
+      "linked_items": 14,
+      "quarantined_links": [
+        "multiple_4"
+      ],
+      "queue_groups_touched": 8,
+      "batch_groups_touched": [
+        "multiple#6 multiple_37",
+        "simple_python#12 simple_python_27"
+      ]
+    },
+    {
+      "unit": [
+        "simple_python_100"
+      ],
+      "linked_items": 2,
+      "quarantined_links": [],
+      "queue_groups_touched": 1,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "simple_python_114"
+      ],
+      "linked_items": 6,
+      "quarantined_links": [],
+      "queue_groups_touched": 2,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "simple_python_129"
+      ],
+      "linked_items": 0,
+      "quarantined_links": [],
+      "queue_groups_touched": 0,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "simple_python_134"
+      ],
+      "linked_items": 0,
+      "quarantined_links": [],
+      "queue_groups_touched": 0,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "simple_python_150"
+      ],
+      "linked_items": 0,
+      "quarantined_links": [],
+      "queue_groups_touched": 0,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "simple_python_18"
+      ],
+      "linked_items": 4,
+      "quarantined_links": [],
+      "queue_groups_touched": 1,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "simple_python_42"
+      ],
+      "linked_items": 0,
+      "quarantined_links": [],
+      "queue_groups_touched": 0,
+      "batch_groups_touched": []
+    },
+    {
+      "unit": [
+        "multiple_133",
+        "simple_python_155"
+      ],
+      "linked_items": 12,
+      "quarantined_links": [],
+      "queue_groups_touched": 6,
+      "batch_groups_touched": []
+    }
+  ],
+  "queue_groups_touched_by_links": 35,
+  "development_only": [
+    "multiple_35",
+    "parallel_multiple_58",
+    "parallel_multiple_62"
+  ],
+  "decisions": [
+    {
+      "category": "simple_python",
+      "position": 1,
+      "source_id": "simple_python_134",
+      "provisional_group_id": "f7228d08c4875d84b9f18fa9242eecbcc5a5a1d2db1e9a27ef40b62d11a71b77",
+      "signature_group_members": [
+        "parallel_173",
+        "simple_python_134"
+      ],
+      "disposition": "admitted",
+      "construct": "profit prediction from amount, annual rate and horizon; the invested amount changes",
+      "contract": "all three fields are required and stated; 7% is the rate 0.07 because the schema states no percent unit; no optional field",
+      "bindings": [
+        [
+          0,
+          "investment_amount"
+        ]
+      ],
+      "span": "$5000",
+      "conversion": false,
+      "finite_domain": [
+        5000,
+        6000,
+        9000
+      ]
+    },
+    {
+      "category": "simple_python",
+      "position": 2,
+      "source_id": "simple_python_51",
+      "provisional_group_id": "c359fac7af0231dac7d53ff503e27fcb74b828022b639b343d9209cef4bc2068",
+      "signature_group_members": [
+        "simple_python_51"
+      ],
+      "disposition": "excluded",
+      "reason": "The tool is for an isothermal process and the answer accepts only omission or isothermal=True, yet the question gives 300K initial and 400K final temperatures. The physically consistent isothermal=False is rejected, so the accepted set is not a defensible contract."
+    },
+    {
+      "category": "simple_python",
+      "position": 3,
+      "source_id": "simple_python_114",
+      "provisional_group_id": "a459ab3d0367db3ae105631b7829e26dc9b001a153dfd5f92d4600b961f6e1e5",
+      "signature_group_members": [
+        "multiple_159",
+        "multiple_169",
+        "parallel_160",
+        "parallel_multiple_135",
+        "parallel_multiple_182",
+        "simple_python_114",
+        "simple_python_259",
+        "simple_python_299",
+        "simple_python_337"
+      ],
+      "disposition": "admitted",
+      "construct": "binomial probability of exactly k successes in n fair trials; the trial count changes, keeping 5 <= n",
+      "contract": "p is optional with default 0.5 and the coin is fair, so omission and 0.5 are both correct and both accepted",
+      "bindings": [
+        [
+          0,
+          "trials"
+        ]
+      ],
+      "span": "10 fair coin tosses",
+      "conversion": false,
+      "finite_domain": [
+        10,
+        12,
+        16
+      ]
+    },
+    {
+      "category": "simple_python",
+      "position": 4,
+      "source_id": "simple_python_129",
+      "provisional_group_id": "309cc20dcf790b3f5f50185c884e54fe14fa3f8b64815c4128db32e9dd0df1b7",
+      "signature_group_members": [
+        "parallel_169",
+        "simple_python_129"
+      ],
+      "disposition": "admitted",
+      "construct": "bond discounted cash flow from coupon, period and rate; the annual coupon changes",
+      "contract": "face value is not stated, so omission and the documented default 1000 are correct and accepted; 4% is 0.04",
+      "bindings": [
+        [
+          0,
+          "coupon_payment"
+        ]
+      ],
+      "span": "$100 annually",
+      "conversion": false,
+      "finite_domain": [
+        100,
+        120,
+        150
+      ]
+    },
+    {
+      "category": "simple_python",
+      "position": 5,
+      "source_id": "simple_python_100",
+      "provisional_group_id": "44788643e50ecd34ff9170f2c5c45406adbd20a4031bcd509d630dda21fc8c01",
+      "signature_group_members": [
+        "multiple_120",
+        "simple_python_100"
+      ],
+      "disposition": "admitted",
+      "construct": "light travel time over a distance in light years; the distance changes",
+      "contract": "the speed of light is optional with its physical default; omission and the default value are accepted",
+      "bindings": [
+        [
+          0,
+          "distance_in_light_years"
+        ]
+      ],
+      "span": "4 light years",
+      "conversion": false,
+      "finite_domain": [
+        4,
+        6,
+        9
+      ]
+    },
+    {
+      "category": "simple_python",
+      "position": 6,
+      "source_id": "simple_python_42",
+      "provisional_group_id": "edcfdaff8da4f7b6685307ee585f9b32d3e036bdf132b058500129d27d3f4ca0",
+      "signature_group_members": [
+        "parallel_97",
+        "simple_python_42"
+      ],
+      "disposition": "admitted",
+      "construct": "LC resonant frequency with conversion to SI units; the inductance in millihenries changes",
+      "contract": "the schema fixes farads and henries, so 100 microfarads is 0.0001 and N mH is N/1000; rounding is optional with default 2",
+      "bindings": [
+        [
+          0,
+          "inductance"
+        ]
+      ],
+      "span": "50mH",
+      "conversion": true,
+      "finite_domain": [
+        0.05,
+        0.02,
+        0.08
+      ]
+    },
+    {
+      "category": "simple_python",
+      "position": 7,
+      "source_id": "simple_python_18",
+      "provisional_group_id": "517280ab0de41446e8f293ba4d0d6b52496ccd733125a37344bc6fc66f8f6357",
+      "signature_group_members": [
+        "parallel_75",
+        "simple_python_18"
+      ],
+      "disposition": "admitted",
+      "construct": "prime factorisation of one integer; the integer changes",
+      "contract": "one required integer copied from the question",
+      "bindings": [
+        [
+          0,
+          "number"
+        ]
+      ],
+      "span": "123456",
+      "conversion": false,
+      "finite_domain": [
+        123456,
+        234567,
+        345678
+      ]
+    },
+    {
+      "category": "simple_python",
+      "position": 8,
+      "source_id": "simple_python_150",
+      "provisional_group_id": "6b7fdc1ebc3ae3c0020b728b9d04fc86006187118fd66fab2977d398dd317711",
+      "signature_group_members": [
+        "simple_python_150"
+      ],
+      "disposition": "admitted",
+      "construct": "savings return on investment from deposit, rate and years; the deposit changes",
+      "contract": "all fields are required and stated; 3% is 0.03 because the schema states no percent unit",
+      "bindings": [
+        [
+          0,
+          "deposit"
+        ]
+      ],
+      "span": "$1000",
+      "conversion": false,
+      "finite_domain": [
+        1000,
+        1500,
+        2500
+      ]
+    },
+    {
+      "category": "simple_python",
+      "position": 9,
+      "source_id": "simple_python_155",
+      "provisional_group_id": "bbf4dba32c04651e8de5955def58b4ade960cbb429b05a8f905aa61351cd63e1",
+      "signature_group_members": [
+        "simple_python_155"
+      ],
+      "disposition": "admitted",
+      "construct": "future value from principal, decimal rate and duration; the principal changes",
+      "contract": "the schema states decimal form, so 5% is 0.05; compounding is not stated, so omission and the default 1 are accepted",
+      "bindings": [
+        [
+          0,
+          "initial_investment"
+        ]
+      ],
+      "span": "$1000",
+      "conversion": false,
+      "finite_domain": [
+        1000,
+        2000,
+        3500
+      ]
+    },
+    {
+      "category": "simple_python",
+      "position": 10,
+      "source_id": "simple_python_113",
+      "provisional_group_id": "461ecf70b83a8f3b5a22b4103d9467256ae90b1906f7b0a063b4a508059d2311",
+      "signature_group_members": [
+        "parallel_159",
+        "simple_python_113"
+      ],
+      "disposition": "not_reviewed"
+    },
+    {
+      "category": "simple_python",
+      "position": 11,
+      "source_id": "simple_python_75",
+      "provisional_group_id": "0c96bc9e3ce3f359c0b02d1b175ae372d3edbe58a7a0d250121f5715a7976d1d",
+      "signature_group_members": [
+        "parallel_125",
+        "simple_python_75"
+      ],
+      "disposition": "not_reviewed"
+    },
+    {
+      "category": "simple_python",
+      "position": 12,
+      "source_id": "simple_python_27",
+      "provisional_group_id": "7db9e49514ed8c0a96030cf5b6e98a9075bcbb846f3289c63e419ef411b4a2c2",
+      "signature_group_members": [
+        "parallel_83",
+        "simple_python_27"
+      ],
+      "disposition": "not_reviewed"
+    },
+    {
+      "category": "multiple",
+      "position": 1,
+      "source_id": "multiple_35",
+      "provisional_group_id": "9d4b71da3274a437c2008daa80c7163882186cd515112731de54044a8577e5b2",
+      "signature_group_members": [
+        "multiple_35"
+      ],
+      "disposition": "admitted",
+      "construct": "select gcd over lcm and pass two integers; the second integer changes",
+      "contract": "the algorithm is optional with default euclidean, so omission and the default are accepted and an unrequested binary choice is wrong under the default convention; num1 and num2 follow the order of mention",
+      "bindings": [
+        [
+          0,
+          "num2"
+        ]
+      ],
+      "span": "256",
+      "conversion": false,
+      "finite_domain": [
+        256,
+        320,
+        448
+      ]
+    },
+    {
+      "category": "multiple",
+      "position": 2,
+      "source_id": "multiple_49",
+      "provisional_group_id": "1b239c372dbbc255eaca5f9e0516858b362e0c04b7b5ff9f6f5ed5c661ce5c48",
+      "signature_group_members": [
+        "multiple_49"
+      ],
+      "disposition": "admitted",
+      "construct": "select compound interest over simple interest and future value; the principal changes",
+      "contract": "this schema states the rate in percent, so 2.5% is 2.5; compounding frequency is not stated, so omission and the default 1 are accepted",
+      "bindings": [
+        [
+          0,
+          "principle_amount"
+        ]
+      ],
+      "span": "1500",
+      "conversion": false,
+      "finite_domain": [
+        1500,
+        2000,
+        3500
+      ]
+    },
+    {
+      "category": "multiple",
+      "position": 3,
+      "source_id": "multiple_179",
+      "provisional_group_id": "8ad870fe2778a06b816bb5dfd107cef6a7b216d77197cd97934814ae5e23eed4",
+      "signature_group_members": [
+        "multiple_143",
+        "multiple_179",
+        "multiple_186",
+        "parallel_multiple_170",
+        "parallel_multiple_192",
+        "parallel_multiple_198",
+        "simple_python_192",
+        "simple_python_246",
+        "simple_python_289",
+        "simple_python_339",
+        "simple_python_367",
+        "simple_python_396"
+      ],
+      "disposition": "excluded",
+      "reason": "The question contains no number. The required deck_size and hand_size come only from description defaults, so no question span can be re-instantiated without adding new text."
+    },
+    {
+      "category": "multiple",
+      "position": 4,
+      "source_id": "multiple_150",
+      "provisional_group_id": "78305f9a11d88ce10f38d059494d7e58c166f4a88589132c916a91c7b2d6ab89",
+      "signature_group_members": [
+        "multiple_150"
+      ],
+      "disposition": "admitted",
+      "construct": "select the neuronal-activity model among physics and grocery distractors; the synaptic input rate changes",
+      "contract": "weight is optional with default 1.0 but the question states 0.5, so only 0.5 is correct and accepted",
+      "bindings": [
+        [
+          0,
+          "input_synaptic_rate"
+        ]
+      ],
+      "span": "input rate of 200",
+      "conversion": false,
+      "finite_domain": [
+        200,
+        250,
+        320
+      ]
+    },
+    {
+      "category": "multiple",
+      "position": 5,
+      "source_id": "multiple_133",
+      "provisional_group_id": "4cddd441fc95019de1c9f1d7824d55bb5bec9141025e44404860c26f5b230678",
+      "signature_group_members": [
+        "multiple_133",
+        "parallel_67",
+        "parallel_multiple_163",
+        "simple_python_152",
+        "simple_python_9"
+      ],
+      "disposition": "admitted",
+      "construct": "select the mutual-fund balance over a circle-area distractor; the investment changes",
+      "contract": "all fields are required and stated; 5% is 0.05 because the schema states no percent unit",
+      "bindings": [
+        [
+          0,
+          "investment_amount"
+        ]
+      ],
+      "span": "$50000",
+      "conversion": false,
+      "finite_domain": [
+        50000,
+        60000,
+        75000
+      ]
+    },
+    {
+      "category": "multiple",
+      "position": 6,
+      "source_id": "multiple_37",
+      "provisional_group_id": "b13d998df9ca866f46bcf608c0ad3bb7052691095ddfb25709f8edb4190bbd29",
+      "signature_group_members": [
+        "multiple_37"
+      ],
+      "disposition": "not_reviewed"
+    },
+    {
+      "category": "parallel",
+      "position": 1,
+      "source_id": "parallel_16",
+      "provisional_group_id": "dbbe4c5aabe3fc1bf8fafad4a0fb49d18197f4e78e2e36e9d6184802a3c21f69",
+      "signature_group_members": [
+        "parallel_16"
+      ],
+      "disposition": "admitted",
+      "construct": "two independent return-on-investment calls, one with a loss; the first initial investment changes",
+      "contract": "the schema asks for a loss as a negative value, so the $1000 loss is -1000",
+      "bindings": [
+        [
+          0,
+          "initial_investment"
+        ]
+      ],
+      "span": "$2000",
+      "conversion": false,
+      "finite_domain": [
+        2000,
+        2500,
+        4000
+      ]
+    },
+    {
+      "category": "parallel",
+      "position": 2,
+      "source_id": "parallel_19",
+      "provisional_group_id": "ab83fe6aa06ab20fe38abff723394f6ef56f8c256d896de3ac28c748fd85900f",
+      "signature_group_members": [
+        "parallel_19"
+      ],
+      "disposition": "admitted",
+      "construct": "one loan evaluated at three terms; the shared loan amount changes in all three calls",
+      "contract": "4% is 0.04 because the schema states no percent unit; the three terms are stated",
+      "bindings": [
+        [
+          0,
+          "loan_amount"
+        ],
+        [
+          1,
+          "loan_amount"
+        ],
+        [
+          2,
+          "loan_amount"
+        ]
+      ],
+      "span": "$400,000",
+      "conversion": false,
+      "finite_domain": [
+        400000,
+        350000,
+        500000
+      ]
+    },
+    {
+      "category": "parallel",
+      "position": 3,
+      "source_id": "parallel_162",
+      "provisional_group_id": "eb24e9d85fd199f7af296d84b4f8bfc010a0aff17c065ca7dbe285374e9a5c34",
+      "signature_group_members": [
+        "parallel_162",
+        "simple_python_117"
+      ],
+      "disposition": "excluded",
+      "reason": "Every number is fixed by standard-deck facts the question relies on: 52 cards, 4 aces, 13 hearts, 26 red cards. Changing any of them contradicts the stated deck, so a model answering from those facts would be scored wrong."
+    },
+    {
+      "category": "parallel",
+      "position": 4,
+      "source_id": "parallel_69",
+      "provisional_group_id": "c56b5355224521b125ce6d4b74478399aa83b19fc2ff099e2e6f9404d96f5950",
+      "signature_group_members": [
+        "parallel_69",
+        "simple_python_11"
+      ],
+      "disposition": "admitted",
+      "construct": "two triangle areas; the first base changes",
+      "contract": "all fields are required and stated",
+      "bindings": [
+        [
+          0,
+          "base"
+        ]
+      ],
+      "span": "base of 10 units",
+      "conversion": false,
+      "finite_domain": [
+        10,
+        12,
+        14
+      ]
+    },
+    {
+      "category": "parallel",
+      "position": 5,
+      "source_id": "parallel_102",
+      "provisional_group_id": "8c181c89d8bf1fadc1d81e2fbc5859352b798d8bdf2e2ab68746f3179be49b55",
+      "signature_group_members": [
+        "parallel_102"
+      ],
+      "disposition": "admitted",
+      "construct": "absolute pressure at two atmospheric pressures; the high-altitude pressure changes and stays below 1 atm",
+      "contract": "sea-level pressure equals the documented default 1 atm, so omission and 1.0 are accepted for the first call",
+      "bindings": [
+        [
+          1,
+          "atm_pressure"
+        ]
+      ],
+      "span": "0.85 atm",
+      "conversion": false,
+      "finite_domain": [
+        0.85,
+        0.7,
+        0.75
+      ]
+    },
+    {
+      "category": "parallel_multiple",
+      "position": 1,
+      "source_id": "parallel_multiple_44",
+      "provisional_group_id": "70157b97105ce75b6c08e03ab6579f622950cdaa001e5841e01386c787bfdd29",
+      "signature_group_members": [
+        "parallel_multiple_44"
+      ],
+      "disposition": "admitted",
+      "construct": "two different design tools with integer, boolean and enum arguments; the bedroom count changes",
+      "contract": "a garden is requested, so garden=True; the meeting-room size is a schema enum value",
+      "bindings": [
+        [
+          0,
+          "bedrooms"
+        ]
+      ],
+      "span": "3 bedrooms",
+      "conversion": false,
+      "finite_domain": [
+        3,
+        4,
+        6
+      ]
+    },
+    {
+      "category": "parallel_multiple",
+      "position": 2,
+      "source_id": "parallel_multiple_58",
+      "provisional_group_id": "d87f65a1022443f5357ed8c3442bb913b42f8c3520bd73c0ad86fae8ad48a406",
+      "signature_group_members": [
+        "parallel_multiple_58"
+      ],
+      "disposition": "admitted",
+      "construct": "triangle and circle property tools; the circle radius changes",
+      "contract": "every requested property is a documented default, so omission and True are accepted for each flag",
+      "bindings": [
+        [
+          1,
+          "radius"
+        ]
+      ],
+      "span": "the radius is 3 units",
+      "conversion": false,
+      "finite_domain": [
+        3.0,
+        4.0,
+        6.0
+      ]
+    },
+    {
+      "category": "parallel_multiple",
+      "position": 3,
+      "source_id": "parallel_multiple_62",
+      "provisional_group_id": "413c16a0a54ddea50e1bc2b85b63a7b3c440d0a00bac4de9eaa3040960023f5f",
+      "signature_group_members": [
+        "parallel_multiple_62"
+      ],
+      "disposition": "admitted",
+      "construct": "displacement and final speed of one motion; the shared initial speed changes in both calls",
+      "contract": "two decimal places is the documented default, so omission and 2 are accepted",
+      "bindings": [
+        [
+          0,
+          "initial_speed"
+        ],
+        [
+          1,
+          "initial_speed"
+        ]
+      ],
+      "span": "initial speed of 5 m/s",
+      "conversion": false,
+      "finite_domain": [
+        5.0,
+        6.0,
+        8.0
+      ]
+    },
+    {
+      "category": "parallel_multiple",
+      "position": 4,
+      "source_id": "parallel_multiple_53",
+      "provisional_group_id": "9e9d0901ad239123ff163cf231054f5205ef311a96e2e50d0345e59ef97fd903",
+      "signature_group_members": [
+        "parallel_multiple_53"
+      ],
+      "disposition": "excluded",
+      "reason": "Inequality phrasings map to boundary values by convention: 'more than 5 players' to player_count 6 and 'under 2.5' to 2.5. The trivia answer also accepts 45 and 30 minutes, which the question never states. The source does not determine the contract."
+    },
+    {
+      "category": "parallel_multiple",
+      "position": 5,
+      "source_id": "parallel_multiple_2",
+      "provisional_group_id": "6f57524f468ed481820c581be4476fa99babd828963c721d596df0b10ba45a1b",
+      "signature_group_members": [
+        "parallel_multiple_2"
+      ],
+      "disposition": "excluded",
+      "reason": "The question also asks for the perimeter of the radius-5 circle, which equals the circumference for the diameter 10 requested next. The two-call answer depends on that coincidence: changing either value would need a third call, and a three-call answer to the original is rejected."
+    }
+  ],
+  "limits": [
+    "Author-independent semantic review by peer2 of the batch prepared by peer3; one reviewer, no second adjudicator",
+    "Three finite values per admitted family; no range or generator is qualified",
+    "Constructed calls test the real parser/checker only; no model, training, lifecycle or E2E evidence",
+    "Similarity screen over 1,000 pinned items catches renamed templates by text; it is not an exhaustive semantic-family map",
+    "Admission is for development use only; no pool split, role assignment or model screening is made here"
+  ],
+  "script_sha256": "819f6f7ebfc1b7d843e475e7923622aaebc3bcd0dab26a166b63e1adf73e5751"
+}

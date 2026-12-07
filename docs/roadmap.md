@@ -1,7 +1,7 @@
 # Execution Roadmap
 
-> **Status:** PR #20 (dependency/advisory & live-proof fixes) and PR #19 (`ollama-cloud`/`terminus-2` draft retirement) merged `2026-11-30`. Route-scoped operational Tier-2 is approved for `terminal-bench`, `gpqa-diamond`, `hle`, and `bfcl-v4`; `cybermetric-500` is narrowly admitted (`executable: true`, `default_slice: smoke-5`, `verifier_integrity_label: bencheval`); `MC3.x` is closed (MC3.7 archived on `docs/bfcl-mitigation-research-20260923`); `BFCL X6.4` is deferred/no-go; `swe-bench-verified` stays diagnostic-only. Next milestone: **M-OC1** (operator decision clarity).
-> **Last updated:** 2026-11-30.
+> **Status:** PR #22 (`M-OC1`), PR #23 (`U3.1` console security + `M-OC1` acceptance), PR #24 (`fix/qa-r1-readiness-findings` rounds 1–3), and PR #25 (`fix/qa-r4-readiness-findings` round 4) merged `2026-12-03`. Route-scoped operational Tier-2 is approved for `terminal-bench`, `gpqa-diamond`, `hle`, and `bfcl-v4`; `cybermetric-500` is narrowly admitted (`executable: true`, `default_slice: smoke-5`, `verifier_integrity_label: bencheval`); `MC3.x` is closed (archived on `main` at [`math-calibration-mc37-pilot-result-20261130.md`](context/math-calibration-mc37-pilot-result-20261130.md) alongside [`bfcl-mitigation-research.md`](context/bfcl-mitigation-research.md)); `BFCL X6.4` is deferred/no-go; `swe-bench-verified` stays diagnostic-only. Active track: **`M-AP1`** (anti-pollution benchmark modification & anti-reward-hacking evaluation).
+> **Last updated:** 2026-12-07.
 > **Source concept:** [`docs/context/concept-zero.md`](context/concept-zero.md).
 > **Operator contract:** [`README.md`](../README.md), [`docs/architecture.md`](architecture.md), [`docs/api/internal-contracts.md`](api/internal-contracts.md).
 > **Production bar:** [`production-readiness.md`](context/production-readiness.md) + `make check-production-v1`.
@@ -55,7 +55,7 @@ Settled 2026-11-30 program decisions:
 
 - **Tier-2:** Approved (route-scoped operational Tier-2) for `terminal-bench`, `gpqa-diamond`, `hle`, and `bfcl-v4`, keeping population bounds explicitly attached (`gpqa-diamond/smoke` = 2 unique × 4 epochs, etc.).
 - **Catalog:** `cybermetric-500` admitted narrowly for cybersecurity-knowledge MCQ regression/model comparison (`default_slice: smoke-5`, `cybermetric-500-v1` full comparison, local `cybermetric-evaluator-v1` stamped `verifier_integrity_label: bencheval`); `swe-bench-verified` stays diagnostic-only (lifecycle verification only, not frontier rankings); `terminus-2` stays `draft` until a ByteLLM native-agent workflow requires it.
-- **Research tracks:** `MC3.x` LoRA calibration is closed with MC3.7 archived on `docs/bfcl-mitigation-research-20260923` (`docs/context/math-calibration-mc37-pilot-result-20261130.md`); `BFCL X6.4` is deferred / no-go unless a concrete operational decision rule justifies an 8-point MDE.
+- **Research tracks:** `MC3.x` LoRA calibration is closed with MC3.7 archived on `main` ([`docs/context/math-calibration-mc37-pilot-result-20261130.md`](context/math-calibration-mc37-pilot-result-20261130.md), alongside BFCL mitigation research [`docs/context/bfcl-mitigation-research.md`](context/bfcl-mitigation-research.md)); `BFCL X6.4` is deferred / no-go unless a concrete operational decision rule justifies an 8-point MDE.
 - **Verdict boundary:** Verdict owns investigation evidence and its revisions; BenchEval owns evaluation runs and scoring provenance against frozen cases and independently prepared answer keys.
 - **Experiment cost policy:** Use a cheap model and state an explicit pre-run token/cost estimate before any live experimental call.
 

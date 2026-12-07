@@ -1,0 +1,592 @@
+{
+  "bfcl_version": "2026.3.23",
+  "bm02_closed": false,
+  "categories": {
+    "multiple": 10,
+    "parallel_multiple": 10
+  },
+  "construction_note": "Direct calls to the real parser/checker with constructed positive and negative inputs; no model output is replaced and no model/E2E acceptance is inferred.",
+  "date": "2026-09-23",
+  "denominator": 20,
+  "expected_accept": 204,
+  "expected_reject": 648,
+  "independent_review": {
+    "required_scope": "All 20 source tasks, fixed nonnumeric arguments and alternatives, 60 finite-domain variants, coupled bindings, all dispositions, and prior exploration history; no author-side automatic admission.",
+    "status": "mechanical_review_complete_semantic_signoff_deferred",
+    "reviewer": "peer2-independent-20260923",
+    "verified": [
+      "archive sha256 and eight-file inventory hashes; audit.py, family-packet.jsonl and native-probes.jsonl digests match this receipt",
+      "all five source/scorer pins match the installed bfcl-eval 2026.3.23 in the work checkout",
+      "852/852 predeclared mechanical expectations and the six semantic observations recounted from native-probes.jsonl",
+      "all 858 constructed calls replayed through an independent invocation of the pinned parser/checker: 858/858 verdicts identical",
+      "every variant answer set equals the native source answers with only the bound slot(s) replaced; no bound slot had more than one accepted source value",
+      "question re-instantiation read for multiple_12, parallel_multiple_23, parallel_multiple_13, multiple_16: natural text, units preserved"
+    ],
+    "deferred": "semantic signoff of the 16 remaining candidates' task readings; low value while they stay development-only and pilot 2's subset is saturated",
+    "disposition": "Four unresolved lexical contracts excluded from any new calibration, not adjudicated. Questions, descriptions and schemas also provide contract evidence, but do not establish a complete service-side lexical contract here; the possible-answer file alone is not a semantic oracle.",
+    "evidence_record": "Reviewer assertions recorded in this receipt. No separate review script or execution-result digest is bound. The follow-up cross-check verified the unchanged retained archive and installed source/scorer pins, without claiming another independent replay."
+  },
+  "kind": "bfcl-retrospective-family-audit/0.1",
+  "limits": [
+    "No model inference, training, scorer patch or historical score change",
+    "Constructed-call checker probes are diagnostic, not model or E2E evidence",
+    "All 20 families remain quarantined development material",
+    "Semantic review is by the pilot author and cannot close independent BM0.2 admission",
+    "Three finite values per family only; no arbitrary generator or broad completeness claim",
+    "No population error-rate or calibration power estimate from this selected sample"
+  ],
+  "mechanical_mismatches": 0,
+  "observational_semantic_probes": 6,
+  "parser_sha256": "f78fd3edce603b333dc9a88ee2c041dc547d51f71aa449ffebc044c4b1e353f3",
+  "per_family": [
+    {
+      "bindings": [
+        [
+          0,
+          "initial_speed"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 27,
+      "finite_domain": [
+        20,
+        30,
+        40
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 36,
+      "source_id": "multiple_4",
+      "unit": "m/s",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "A"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 21,
+      "finite_domain": [
+        10,
+        20,
+        30
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 30,
+      "source_id": "multiple_6",
+      "unit": "square metres",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "year2_revenue"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 6,
+      "expected_reject": 36,
+      "finite_domain": [
+        1200000,
+        1300000,
+        1400000
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 42,
+      "source_id": "multiple_12",
+      "unit": "USD",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "panelArea"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 21,
+      "finite_domain": [
+        80000,
+        90000,
+        100000
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 1,
+      "probes": 31,
+      "source_id": "multiple_15",
+      "unit": "square feet",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "generations"
+        ]
+      ],
+      "disposition": "excluded_unresolved_lexical_contract_no_adjudication",
+      "expected_accept": 9,
+      "expected_reject": 24,
+      "finite_domain": [
+        100,
+        120,
+        140
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 1,
+      "probes": 34,
+      "source_id": "multiple_16",
+      "unit": "generations",
+      "unresolved_probe_labels": [
+        "semantic_alternative:plural common species reference"
+      ],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "size"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 18,
+      "finite_domain": [
+        3,
+        4,
+        5
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 1,
+      "probes": 28,
+      "source_id": "multiple_20",
+      "unit": "feet",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "frequency"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 21,
+      "finite_domain": [
+        440,
+        460,
+        480
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 30,
+      "source_id": "multiple_21",
+      "unit": "Hz",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "c"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 6,
+      "expected_reject": 27,
+      "finite_domain": [
+        -4,
+        -5,
+        -6
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 33,
+      "source_id": "multiple_28",
+      "unit": "constant coefficient",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "length"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 6,
+      "expected_reject": 21,
+      "finite_domain": [
+        12,
+        14,
+        16
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 27,
+      "source_id": "multiple_30",
+      "unit": "metres",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "radius"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 21,
+      "finite_domain": [
+        4,
+        5,
+        6
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 30,
+      "source_id": "multiple_32",
+      "unit": "source length unit, unspecified",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "length"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 36,
+      "finite_domain": [
+        7.0,
+        8.0,
+        9.0
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 45,
+      "source_id": "parallel_multiple_1",
+      "unit": "source length unit, unspecified",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "num1"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 42,
+      "finite_domain": [
+        96,
+        92,
+        94
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 51,
+      "source_id": "parallel_multiple_5",
+      "unit": "integer",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "velocity"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 42,
+      "finite_domain": [
+        50,
+        60,
+        70
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 51,
+      "source_id": "parallel_multiple_7",
+      "unit": "m/s",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "mass"
+        ],
+        [
+          1,
+          "mass"
+        ]
+      ],
+      "disposition": "excluded_unresolved_lexical_contract_no_adjudication",
+      "expected_accept": 30,
+      "expected_reject": 64,
+      "finite_domain": [
+        100.0,
+        120.0,
+        140.0
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 1,
+      "probes": 95,
+      "source_id": "parallel_multiple_13",
+      "unit": "grams; shared across both calls",
+      "unresolved_probe_labels": [
+        "semantic_alternative:US spelling of the same element; service vocabulary unspecified"
+      ],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "number"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 36,
+      "finite_domain": [
+        8,
+        7,
+        9
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 45,
+      "source_id": "parallel_multiple_16",
+      "unit": "nonnegative integer",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "calorie"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 30,
+      "finite_domain": [
+        500.0,
+        600.0,
+        700.0
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 39,
+      "source_id": "parallel_multiple_17",
+      "unit": "calories as named by source API",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "years"
+        ],
+        [
+          1,
+          "years"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 40,
+      "finite_domain": [
+        3,
+        4,
+        5
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 49,
+      "source_id": "parallel_multiple_22",
+      "unit": "past years; shared across both calls",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "net_income"
+        ]
+      ],
+      "disposition": "development_only_semantic_signoff_deferred",
+      "expected_accept": 9,
+      "expected_reject": 42,
+      "finite_domain": [
+        20000,
+        24000,
+        25000
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 0,
+      "probes": 51,
+      "source_id": "parallel_multiple_23",
+      "unit": "USD",
+      "unresolved_probe_labels": [],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "amount"
+        ]
+      ],
+      "disposition": "excluded_unresolved_lexical_contract_no_adjudication",
+      "expected_accept": 18,
+      "expected_reject": 36,
+      "finite_domain": [
+        2000.0,
+        2500.0,
+        3000.0
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 1,
+      "probes": 55,
+      "source_id": "parallel_multiple_24",
+      "unit": "USD",
+      "unresolved_probe_labels": [
+        "semantic_alternative:expanded company name; service vocabulary unspecified"
+      ],
+      "variants": 3
+    },
+    {
+      "bindings": [
+        [
+          0,
+          "shares"
+        ],
+        [
+          1,
+          "shares"
+        ]
+      ],
+      "disposition": "excluded_unresolved_lexical_contract_no_adjudication",
+      "expected_accept": 12,
+      "expected_reject": 43,
+      "finite_domain": [
+        50,
+        60,
+        70
+      ],
+      "mechanical_mismatches": 0,
+      "observational_semantic_probes": 1,
+      "probes": 56,
+      "source_id": "parallel_multiple_25",
+      "unit": "shares; shared across both calls",
+      "unresolved_probe_labels": [
+        "semantic_alternative:expanded company name; service vocabulary unspecified"
+      ],
+      "variants": 3
+    }
+  ],
+  "private_artifacts": {
+    "family-packet.jsonl": "c57b176bac9e93ad99dec192e8a12cbf416c03da1e9d1c9f80a9cbca231be786",
+    "native-probes.jsonl": "1d8f62dfe25c96e9508323eb1bf38c33d10871c347c44188100250298c1c9cf8"
+  },
+  "probe_count": 858,
+  "retained_packet": {
+    "archive": "/home/lizhao.1337/bencheval-bm02-retrospective-20260923/retained-audit-packet.tar.gz",
+    "archive_sha256": "aa6eb91a449a8f42c6746b03c5173926728184c05326b30bd04c9b2897e3952d",
+    "archive_size": 37240,
+    "host": "dev-box-cpu",
+    "inventory_sha256": "2b306aea7aa35c7dd3026859c20bc42343427146eac869700daddc7cb0cf7127",
+    "root": "/home/lizhao.1337/bencheval-bm02-retrospective-20260923"
+  },
+  "reviewer_identity": "pilot-author-followup-20260923",
+  "script_sha256": "6bae2280351fb4ae92b487fd17c45e61706ae4e734ff8ee6ea98584fb2b9fb0f",
+  "semantic_observations": [
+    {
+      "case": "semantic_alternative:common month abbreviation",
+      "interpretation": "Native lexical acceptance only. These observations do not establish complete service-side semantics; the four rejected candidates are excluded from new calibration without adjudication or answer repair.",
+      "native_valid": true,
+      "source_id": "multiple_15"
+    },
+    {
+      "case": "semantic_alternative:plural common species reference",
+      "interpretation": "Native lexical acceptance only. These observations do not establish complete service-side semantics; the four rejected candidates are excluded from new calibration without adjudication or answer repair.",
+      "native_valid": false,
+      "source_id": "multiple_16"
+    },
+    {
+      "case": "semantic_alternative:case-only material spelling",
+      "interpretation": "Native lexical acceptance only. These observations do not establish complete service-side semantics; the four rejected candidates are excluded from new calibration without adjudication or answer repair.",
+      "native_valid": true,
+      "source_id": "multiple_20"
+    },
+    {
+      "case": "semantic_alternative:US spelling of the same element; service vocabulary unspecified",
+      "interpretation": "Native lexical acceptance only. These observations do not establish complete service-side semantics; the four rejected candidates are excluded from new calibration without adjudication or answer repair.",
+      "native_valid": false,
+      "source_id": "parallel_multiple_13"
+    },
+    {
+      "case": "semantic_alternative:expanded company name; service vocabulary unspecified",
+      "interpretation": "Native lexical acceptance only. These observations do not establish complete service-side semantics; the four rejected candidates are excluded from new calibration without adjudication or answer repair.",
+      "native_valid": false,
+      "source_id": "parallel_multiple_24"
+    },
+    {
+      "case": "semantic_alternative:expanded company name; service vocabulary unspecified",
+      "interpretation": "Native lexical acceptance only. These observations do not establish complete service-side semantics; the four rejected candidates are excluded from new calibration without adjudication or answer repair.",
+      "native_valid": false,
+      "source_id": "parallel_multiple_25"
+    }
+  ],
+  "source_pin": "gorilla@6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+  "source_pins": {
+    "data/BFCL_v4_multiple.json": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+    "data/BFCL_v4_parallel_multiple.json": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+    "data/possible_answer/BFCL_v4_multiple.json": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+    "data/possible_answer/BFCL_v4_parallel_multiple.json": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3",
+    "eval_checker/ast_eval/ast_checker.py": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538"
+  },
+  "source_protocol_sha256": "5267dc8839f1de6a166b7e4ae67b3420c26c75da416983453a620f1bc871df11",
+  "status": "retrospective_mechanical_review_complete_semantic_signoff_deferred",
+  "variants": 60,
+  "receipt_amendment": {
+    "date": "2026-09-23",
+    "scope": "Current disposition and review metadata aligned with the exclusion-only decision; original author snapshot and all raw probe outcomes remain unchanged in the retained archive.",
+    "author_snapshot_status": "retrospective_author_audit_independent_review_pending"
+  }
+}

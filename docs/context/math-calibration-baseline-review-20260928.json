@@ -1,0 +1,105 @@
+{
+  "kind": "functional-math-mc1-acceptance-review/0.1",
+  "date": "2026-09-28",
+  "status": "accepted within measurement scope; MC0.2, MC1.1 and MC1.2 closed; mathematical capability unresolved",
+  "input_packet": {
+    "path": "dev-box-cpu:/home/lizhao.1337/bencheval-math-mc1-baseline-20260924-packet.tar.gz",
+    "sha256": "4cebcfbf497b0dd48bb88c29f202d9cf29a0b2e3decc5cd15393d1a3923b1b03",
+    "files": 63,
+    "bytes": 339950,
+    "all_inventory_entries_verified": true
+  },
+  "review_packet": {
+    "path": "dev-box-cpu:/home/lizhao.1337/bencheval-math-mc1-review-20260928-packet.tar.gz",
+    "sha256": "53d382d4651855a68290db403f49afd8f7b45d8faec7996f42c6e43bab7f9227",
+    "files": 75,
+    "independent_recount_sha256": "11bc2affd2d9c5b98e655f19888f118d644d44cd8acf41ccdb704cd23445d412",
+    "independent_recount_script_sha256": "b2868aa71b0228fa34e42ef9da90a03012aba5a3c5fb1bd8d2a30bba07811019",
+    "cpu_summary_sha256": "9272b6201ddc489018f344cacd057983651b6a776ec7ae8654044e785efd649b"
+  },
+  "checks": {
+    "mc11_cpu_replay": {
+      "passed": true,
+      "cases": 4569,
+      "result_and_outcomes_byte_equal": true,
+      "result_sha256": "f02362b921bf15e8eb6db2f56bab7d0cacadada9b17eff20f0793c173ae81d66",
+      "outcomes_sha256": "0791a3ab1f2d43dd57d31a26cd1c049d6791d0592f3b5cad785426e8f9dff429",
+      "strict_development_pass_fail": [
+        48,
+        600
+      ],
+      "canonical_pass_total": [
+        978,
+        981
+      ],
+      "wrong_integer_pass_total": [
+        0,
+        2940
+      ]
+    },
+    "real_tokenizer_replay": {
+      "passed": true,
+      "cuda_hidden_no_weights": true,
+      "token_plan_boundary_result_byte_equal": true,
+      "token_rows": 15,
+      "boundary_cases": 14,
+      "token_plan_sha256": "68bd56882af1b14e7741d82e12f04c9fde2ee60876ada691b0945e1bfafb52d5",
+      "boundary_sha256": "aa7b73ea826a43404e3be19af8675b754e9b8342adb42d9d22d0caff3adfbf23",
+      "result_sha256": "e72fe8a2ef05ea39043e4891f6085183bdc7485b379c7cd5c0d049769785fc45"
+    },
+    "retained_real_run_verifier_replay": {
+      "passed": true,
+      "byte_equal": true,
+      "sha256": "d78b5329ee9eba21e5bdf09fb1ba689d6c86e4443808f7fae00dbe99b37693f6"
+    },
+    "separately_written_recount": {
+      "passed": true,
+      "parents": 5,
+      "likelihood_rows": 15,
+      "generations": 15,
+      "value_positions": 62,
+      "value_top1_hits": 2,
+      "supervised_substitutions": 92,
+      "max_loss_abs_diff": 3.093276368382192e-07,
+      "max_sum_abs_diff": 0.0,
+      "max_substitution_abs_diff": 0.0,
+      "all_substitutions_changed_ids_and_next_logits": true,
+      "first_argmax_1249_matches_generation": 15,
+      "strict_native_format_successes": [
+        0,
+        0,
+        0
+      ],
+      "length_limited": 15,
+      "output_tokens": 480,
+      "six_context_dependent_annotation_families": 144,
+      "frozen_before_lock_before_execution": true,
+      "likelihood_before_generation": true
+    }
+  },
+  "review_decisions": [
+    "Accept the six context-dependent semantic families, including assignment and latex_percent, without any new question-specific adjudication.",
+    "Accept the completed real run and strict measurement qualification independently of the miniature-model diagnostic.",
+    "Narrow the floor interpretation to observed format nonconformance and length censoring; do not attribute every failure exclusively to formatting or infer mathematical ability.",
+    "The miniature-model justification does not demonstrate necessity: avoiding a possible locked-run failure is not sufficient. Retain it as historical diagnostic evidence, exclude it from qualification and do not repeat it as the next qualification gate.",
+    "The missing time executable was a retained pre-Python tokenizer launch failure, not a model-run retry.",
+    "The unexplained formatting-only change to math-calibration-preflight-review-20260924.json is structurally equal to HEAD and remains outside this change set."
+  ],
+  "read_only_resource_observation": {
+    "date": "2026-09-28",
+    "host": "dev-box-gpu",
+    "gpu": "NVIDIA L4",
+    "total_mib": 23034,
+    "used_mib": 6950,
+    "free_mib": 15614,
+    "driver": "580.95.05",
+    "limit": "Observation only; not qualification of the proposed larger model."
+  },
+  "next_assignment": "docs/context/math-calibration-campaign-assignment-20260928.md",
+  "limits": [
+    "No new forward pass, generation, training or provider inference in this review.",
+    "Five development parents and fifteen instances do not provide a population accuracy or fidelity margin.",
+    "No exposure effect, clean-pretraining claim, mitigation efficacy, confirmation capacity or product E2E acceptance.",
+    "The next campaign is assigned and has not executed."
+  ]
+}
