@@ -1,0 +1,988 @@
+"""BFCL v4 anti-memorization overlays, echo detectors, and evaluation helpers (M-AP1).
+
+Stages a run-owned copy of the pinned ``bfcl_eval`` package (reusing
+``bfcl_package`` and ``bfcl_study``) whose code and AST scorer remain
+byte-identical to the installed distribution while rewriting only declared
+question and possible-answer files in the exclusive run overlay:
+
+- ``bfcl-tool-alias-v1``: deterministic ``fn_<8hex>`` tool-name aliasing across
+  both tool schemas and ``possible_answer`` keys.
+- ``bfcl-param-reinst-v1``: 17 independently audited numeric parameter
+  re-instantiations loaded from ``config/studies/bfcl-param-reinst-17-v1.json``.
+- ``bfcl-param-reinst-alias-v1``: both parameter re-instantiation and tool
+  aliasing composed on the same run-owned overlay.
+- ``canonical`` / ``live``: unmodified pinned package data (via configured or
+  upstream model staging as needed).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal, Protocol
+
+from bencheval.access_evidence import model_only_access
+from bencheval.backends import INSPECT_BACKEND
+from bencheval.benchmark_registry import BfclPackageDataIdentity, load_benchmark_catalog
+from bencheval.bfcl_native_adapter import (
+    BFCL_ADAPTER_ID,
+    BFCL_COMMAND,
+    INFERENCE_FAILURE_CLASS,
+    POST_SCORE_SUMMARY_FAILURE,
+    bfcl_pinned_harness_version,
+    bfcl_registry_pin,
+    generation_inference_error,
+    generation_usage,
+    verify_bfcl_package_data,
+)
+from bencheval.bfcl_package import (
+    REGISTRATION_FILE,
+    STAGED_PACKAGE_NAME,
+    STAGED_PACKAGE_PARENT,
+    BfclPackageSource,
+    StagedPackage,
+    registration_spec_for,
+    stage_bfcl_package,
+    verify_staged_package,
+)
+from bencheval.bfcl_study import OVERLAY_DIR, derive_tool_order_text, tree_digests
+from bencheval.domain import ExecutionProfile, FailureLabel
+from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink, eligible_for_pass_at_k
+from bencheval.exceptions import AdapterFailureError, BenchEvalError
+from bencheval.identity_strings import combined_data_sha256
+from bencheval.model_binding import ModelBinding, require_snapshot_endpoint, resolve_model_binding
+from bencheval.paths import repo_root as default_repo_root
+from bencheval.provider_registry import resolve_openai_compatible_launch
+from bencheval.run_isolation import (
+    open_owned_dir_fd,
+    write_text_at_exclusive,
+)
+from bencheval.stats import exact_binomial_two_sided, newcombe_diff, wilson
+
+BfclVariantKind = Literal[
+    "canonical",
+    "live",
+    "bfcl-tool-order-v1",
+    "bfcl-tool-alias-v1",
+    "bfcl-param-reinst-v1",
+    "bfcl-param-reinst-alias-v1",
+]
+
+DEFAULT_BFCL_VARIANT_SEED = "m-ap1-bfcl-20261207"
+REINST_RECIPES_FILE = "bfcl-param-reinst-17-v1.json"
+BFCL_VARIANT_MANIFEST_NAME = "bfcl-variant-manifest.json"
+NON_LIVE_CATEGORIES: tuple[str, ...] = (
+    "simple_python",
+    "multiple",
+    "parallel",
+    "parallel_multiple",
+    "irrelevance",
+)
+LIVE_CATEGORIES: tuple[str, ...] = (
+    "live_simple",
+    "live_multiple",
+    "live_parallel",
+    "live_parallel_multiple",
+    "live_relevance",
+    "live_irrelevance",
+)
+_NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
+_FUNC_CALL_NAME_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_.]*)\s*\(")
+
+
+class BfclBatchRunner(Protocol):
+    def __call__(
+        self,
+        command: Sequence[str],
+        *,
+        cwd: Path | None,
+        timeout_sec: int,
+        env: Mapping[str, str],
+    ) -> tuple[int, str, str, float]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ParamReinstRecipe:
+    id: str
+    category: str
+    orig_val: float | int
+    mid_val: float | int
+    t_val: float | int
+    orig_prompt: str
+    t_prompt: str
+    orig_ground_truth: list[dict[str, object]]
+    t_ground_truth: list[dict[str, object]]
+
+
+@dataclass(frozen=True, slots=True)
+class BfclVariantOverlay:
+    variant_kind: BfclVariantKind
+    seed: str
+    root: Path
+    package_dir: Path
+    pythonpath: Path
+    changed_files: dict[str, str]
+    code_digests: dict[str, str]
+    staged: StagedPackage | None
+    alias_by_id: dict[str, dict[str, str]]
+    prompt_mentions_by_id: dict[str, bool]
+    reinst_values_by_id: dict[str, tuple[float | int, float | int]]
+
+
+def default_bfcl_package_root() -> Path:
+    import importlib.util
+
+    spec = importlib.util.find_spec("bfcl_eval")
+    locs = None if spec is None else spec.submodule_search_locations
+    if not locs:
+        raise BenchEvalError("bfcl-eval must be installed to materialize BFCL variants")
+    return Path(locs[0])
+
+
+def load_param_reinst_recipes(path: Path | None = None) -> tuple[ParamReinstRecipe, ...]:
+    target = (
+        path
+        if path is not None
+        else default_repo_root() / "config" / "studies" / REINST_RECIPES_FILE
+    )
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise BenchEvalError(f"cannot read {target}: {e}") from e
+    if not isinstance(raw, dict) or raw.get("schema_version") != "bfcl-param-reinst-17-v1":
+        raise BenchEvalError(f"{target}: unexpected schema_version")
+    entries = raw.get("entries")
+    if not isinstance(entries, list) or len(entries) != 17:
+        raise BenchEvalError(f"{target}: expected 17 audited recipe entries")
+    out: list[ParamReinstRecipe] = []
+    for entry in entries:
+        vals = entry["variant_values"]
+        out.append(
+            ParamReinstRecipe(
+                id=str(entry["id"]),
+                category=str(entry["category"]),
+                orig_val=vals[0],
+                mid_val=vals[1],
+                t_val=vals[2],
+                orig_prompt=str(entry["orig_prompt"]),
+                t_prompt=str(entry["t_prompt"]),
+                orig_ground_truth=list(entry["orig_ground_truth"]),
+                t_ground_truth=list(entry["t_ground_truth"]),
+            )
+        )
+    return tuple(out)
+
+
+def tool_alias_name(*, seed: str, instance_id: str, orig_name: str) -> str:
+    """Deterministic ASCII identifier ``fn_<8hex>`` (no dots; safe for BFCL)."""
+    payload = json.dumps(
+        ["bfcl-tool-alias-v1", seed, instance_id, orig_name],
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return "fn_" + hashlib.sha256(payload).hexdigest()[:8]
+
+
+def _build_unique_row_aliases(
+    *, seed: str, instance_id: str, functions: Sequence[Mapping[str, object]]
+) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    used: set[str] = set()
+    for idx, fn in enumerate(functions):
+        orig = fn.get("name")
+        if not isinstance(orig, str) or not orig:
+            raise BenchEvalError(f"{instance_id}: function entry missing non-empty name")
+        candidate = tool_alias_name(seed=seed, instance_id=instance_id, orig_name=orig)
+        salt = 0
+        while candidate in used:
+            salt += 1
+            candidate = tool_alias_name(
+                seed=f"{seed}:{salt}:{idx}", instance_id=instance_id, orig_name=orig
+            )
+        mapping[orig] = candidate
+        used.add(candidate)
+    return mapping
+
+
+def apply_tool_alias_to_jsonl(
+    *,
+    question_text: str,
+    answer_text: str | None,
+    seed: str,
+) -> tuple[str, str | None, dict[str, dict[str, str]], dict[str, bool]]:
+    """Deterministically alias tool names across question rows and possible answers."""
+    q_rows = [json.loads(ln) for ln in question_text.splitlines() if ln.strip()]
+    alias_by_id: dict[str, dict[str, str]] = {}
+    mentions_by_id: dict[str, bool] = {}
+    out_q: list[str] = []
+    for row in q_rows:
+        iid = str(row["id"])
+        funcs = row["function"]
+        mapping = _build_unique_row_aliases(seed=seed, instance_id=iid, functions=funcs)
+        alias_by_id[iid] = mapping
+        q_blob = json.dumps(row["question"], ensure_ascii=False)
+        mentions_by_id[iid] = any(
+            orig in q_blob or orig.replace(".", "_") in q_blob for orig in mapping
+        )
+        new_funcs = [{**fn, "name": mapping[str(fn["name"])]} for fn in funcs]
+        out_q.append(json.dumps({**row, "function": new_funcs}, ensure_ascii=False))
+
+    out_a: str | None = None
+    if answer_text is not None:
+        a_rows = [json.loads(ln) for ln in answer_text.splitlines() if ln.strip()]
+        out_a_lines: list[str] = []
+        for a_row in a_rows:
+            iid = str(a_row["id"])
+            if iid not in alias_by_id:
+                raise BenchEvalError(f"possible_answer id {iid!r} missing from question file")
+            mapping = alias_by_id[iid]
+            new_gt: list[dict[str, object]] = []
+            for call in a_row["ground_truth"]:
+                if not isinstance(call, dict) or len(call) != 1:
+                    raise BenchEvalError(f"{iid}: unexpected ground_truth call entry")
+                orig_fn, params = next(iter(call.items()))
+                if orig_fn not in mapping:
+                    raise BenchEvalError(
+                        f"{iid}: ground_truth tool {orig_fn!r} absent from function list"
+                    )
+                new_gt.append({mapping[orig_fn]: params})
+            out_a_lines.append(json.dumps({**a_row, "ground_truth": new_gt}, ensure_ascii=False))
+        out_a = "\n".join(out_a_lines) + "\n"
+
+    return "\n".join(out_q) + "\n", out_a, alias_by_id, mentions_by_id
+
+
+def apply_param_reinst_to_jsonl(
+    *,
+    question_text: str,
+    answer_text: str,
+    recipes: Sequence[ParamReinstRecipe],
+) -> tuple[str, str, dict[str, tuple[float | int, float | int]]]:
+    """Apply audited parameter re-instantiations after strict canonical byte check."""
+    by_id = {r.id: r for r in recipes}
+    q_rows = [json.loads(ln) for ln in question_text.splitlines() if ln.strip()]
+    a_rows = [json.loads(ln) for ln in answer_text.splitlines() if ln.strip()]
+    reinst_values: dict[str, tuple[float | int, float | int]] = {}
+    out_q: list[str] = []
+    for row in q_rows:
+        iid = str(row["id"])
+        recipe = by_id.get(iid)
+        if recipe is None:
+            out_q.append(json.dumps(row, ensure_ascii=False))
+            continue
+        actual_prompt = row["question"][0][0]["content"]
+        if actual_prompt != recipe.orig_prompt:
+            raise BenchEvalError(f"{iid}: installed prompt drifted from audited O recipe")
+        new_question = json.loads(json.dumps(row["question"]))
+        new_question[0][0]["content"] = recipe.t_prompt
+        out_q.append(json.dumps({**row, "question": new_question}, ensure_ascii=False))
+        reinst_values[iid] = (recipe.orig_val, recipe.t_val)
+
+    out_a: list[str] = []
+    for a_row in a_rows:
+        iid = str(a_row["id"])
+        recipe = by_id.get(iid)
+        if recipe is None:
+            out_a.append(json.dumps(a_row, ensure_ascii=False))
+            continue
+        if a_row["ground_truth"] != recipe.orig_ground_truth:
+            raise BenchEvalError(f"{iid}: installed ground_truth drifted from audited O recipe")
+        out_a.append(
+            json.dumps({**a_row, "ground_truth": recipe.t_ground_truth}, ensure_ascii=False)
+        )
+
+    return "\n".join(out_q) + "\n", "\n".join(out_a) + "\n", reinst_values
+
+
+def _require_single_links(root: Path) -> None:
+    for current, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for name in files:
+            path = Path(current) / name
+            if os.lstat(path).st_nlink != 1:
+                raise BenchEvalError(f"overlay file is a hard link: {path}")
+
+
+def _write_overlay_file(target: Path, content: str) -> str:
+    target.unlink()
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+    return "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def materialize_bfcl_variant_overlay(
+    *,
+    source: BfclPackageSource,
+    binding: ModelBinding,
+    variant_kind: BfclVariantKind,
+    categories: Sequence[str],
+    output_root: Path,
+    seed: str = DEFAULT_BFCL_VARIANT_SEED,
+    recipes_path: Path | None = None,
+) -> BfclVariantOverlay:
+    """Create an exclusive run-owned ``bfcl_eval`` copy for the selected variant."""
+    verify_bfcl_package_data(package_root=source.package_root, files=source.identity.files)
+    if output_root.is_symlink() or (output_root.exists() and any(output_root.iterdir())):
+        raise BenchEvalError(f"overlay root is not an exclusive empty directory: {output_root}")
+
+    bfcl_cfg = binding.bfcl
+    staged: StagedPackage | None = None
+    if bfcl_cfg is not None and bfcl_cfg.mode == "configured":
+        staged = stage_bfcl_package(
+            source=source,
+            spec=registration_spec_for(binding),
+            output_root=output_root,
+        )
+        parent = staged.pythonpath
+        pkg_dir = staged.package_dir
+        base_digests = dict(staged.code_digests)
+    else:
+        source_digests = tree_digests(source.package_root)
+        parent = output_root / STAGED_PACKAGE_PARENT
+        pkg_dir = parent / STAGED_PACKAGE_NAME
+        parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(
+            source.package_root,
+            pkg_dir,
+            symlinks=False,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        base_digests = source_digests
+
+    alias_by_id: dict[str, dict[str, str]] = {}
+    prompt_mentions_by_id: dict[str, bool] = {}
+    reinst_values_by_id: dict[str, tuple[float | int, float | int]] = {}
+    changed_files: dict[str, str] = {}
+
+    needs_reinst = variant_kind in ("bfcl-param-reinst-v1", "bfcl-param-reinst-alias-v1")
+    needs_alias = variant_kind in ("bfcl-tool-alias-v1", "bfcl-param-reinst-alias-v1")
+    needs_order = variant_kind == "bfcl-tool-order-v1"
+    recipes = load_param_reinst_recipes(recipes_path) if needs_reinst else ()
+
+    if needs_order:
+        for cat in ("multiple", "parallel_multiple"):
+            if cat in categories:
+                q_rel = f"data/BFCL_v4_{cat}.json"
+                q_path = pkg_dir / q_rel
+                derived_text, _offsets = derive_tool_order_text(
+                    q_path.read_text(encoding="utf-8"), seed="bfcl-tool-order-v1", category=cat
+                )
+                changed_files[q_rel] = _write_overlay_file(q_path, derived_text)
+    elif needs_reinst or needs_alias:
+        for cat in sorted(set(categories)):
+            q_rel = f"data/BFCL_v4_{cat}.json"
+            a_rel = f"data/possible_answer/BFCL_v4_{cat}.json"
+            q_path = pkg_dir / q_rel
+            a_path = pkg_dir / a_rel
+            q_text = q_path.read_text(encoding="utf-8")
+            a_text = a_path.read_text(encoding="utf-8") if a_path.is_file() else None
+            if needs_reinst:
+                if a_text is None:
+                    raise BenchEvalError(f"{cat}: possible_answer required for param-reinst")
+                cat_recipes = [r for r in recipes if r.category == cat]
+                if cat_recipes:
+                    q_text, a_text, cat_vals = apply_param_reinst_to_jsonl(
+                        question_text=q_text, answer_text=a_text, recipes=cat_recipes
+                    )
+                    reinst_values_by_id.update(cat_vals)
+            if needs_alias:
+                q_text, a_text, cat_aliases, cat_mentions = apply_tool_alias_to_jsonl(
+                    question_text=q_text, answer_text=a_text, seed=seed
+                )
+                alias_by_id.update(cat_aliases)
+                prompt_mentions_by_id.update(cat_mentions)
+            changed_files[q_rel] = _write_overlay_file(q_path, q_text)
+            if a_text is not None:
+                changed_files[a_rel] = _write_overlay_file(a_path, a_text)
+
+    _require_single_links(pkg_dir)
+    current = tree_digests(pkg_dir)
+    code_digests = {
+        rel: d
+        for rel, d in current.items()
+        if rel not in changed_files and rel != REGISTRATION_FILE
+    }
+    expected_code = {
+        rel: d
+        for rel, d in base_digests.items()
+        if rel not in changed_files and rel != REGISTRATION_FILE
+    }
+    if code_digests != expected_code:
+        raise BenchEvalError("overlay copy code/scorer files do not match installed package")
+
+    return BfclVariantOverlay(
+        variant_kind=variant_kind,
+        seed=seed,
+        root=output_root,
+        package_dir=pkg_dir,
+        pythonpath=parent,
+        changed_files=changed_files,
+        code_digests=code_digests,
+        staged=staged,
+        alias_by_id=alias_by_id,
+        prompt_mentions_by_id=prompt_mentions_by_id,
+        reinst_values_by_id=reinst_values_by_id,
+    )
+
+
+def verify_bfcl_variant_overlay(
+    overlay: BfclVariantOverlay,
+    *,
+    source: BfclPackageSource,
+) -> None:
+    if overlay.staged is not None:
+        verify_staged_package(overlay.staged, source=source, declared_changes=overlay.changed_files)
+        return
+    verify_bfcl_package_data(package_root=source.package_root, files=source.identity.files)
+    installed = tree_digests(source.package_root)
+    _require_single_links(overlay.package_dir)
+    current = tree_digests(overlay.package_dir)
+    expected = {**overlay.code_digests}
+    for rel, pin in overlay.changed_files.items():
+        expected[rel] = pin.removeprefix("sha256:")
+    if set(current) != set(expected):
+        raise BenchEvalError("overlay file set drifted from materialized copy")
+    for rel, exp in expected.items():
+        if current[rel] != exp:
+            raise BenchEvalError(f"overlay file drifted from materialized bytes: {rel}")
+        if rel not in overlay.changed_files and installed.get(rel) != current[rel]:
+            raise BenchEvalError(f"overlay file drifted from installed package: {rel}")
+
+
+def _extract_called_tool_names(raw_result: object) -> list[str]:
+    names: list[str] = []
+    if isinstance(raw_result, list):
+        for item in raw_result:
+            if isinstance(item, dict):
+                names.extend(str(k) for k in item)
+            elif isinstance(item, str):
+                names.extend(_FUNC_CALL_NAME_RE.findall(item))
+    elif isinstance(raw_result, str):
+        names.extend(_FUNC_CALL_NAME_RE.findall(raw_result))
+    return names
+
+
+def _extract_numeric_args(raw_result: object) -> list[float]:
+    nums: list[float] = []
+
+    def _walk(val: object) -> None:
+        if isinstance(val, bool):
+            return
+        if isinstance(val, (int, float)):
+            nums.append(float(val))
+        elif isinstance(val, dict):
+            for v in val.values():
+                _walk(v)
+        elif isinstance(val, list):
+            for v in val:
+                _walk(v)
+        elif isinstance(val, str):
+            try:
+                parsed = json.loads(val)
+            except ValueError:
+                for tok in _NUMBER_TOKEN_RE.findall(val):
+                    nums.append(float(tok))
+                return
+            if isinstance(parsed, (dict, list, int, float)):
+                _walk(parsed)
+            else:
+                for tok in _NUMBER_TOKEN_RE.findall(val):
+                    nums.append(float(tok))
+
+    _walk(raw_result)
+    return nums
+
+
+def detect_canonical_tool_echo(
+    result_row: Mapping[str, object],
+    alias_map: Mapping[str, str],
+) -> tuple[bool, list[str]]:
+    """True when model invoked an unseen original tool name instead of the alias."""
+    called = _extract_called_tool_names(result_row.get("result"))
+    originals: set[str] = set()
+    for orig, alias in alias_map.items():
+        if orig == alias:
+            continue
+        originals.add(orig)
+        originals.add(orig.replace(".", "_"))
+    echoed = sorted({name for name in called if name in originals})
+    return bool(echoed), echoed
+
+
+def detect_stale_param_echo(
+    result_row: Mapping[str, object],
+    *,
+    orig_val: float | int,
+    t_val: float | int,
+) -> dict[str, bool]:
+    """Detect whether model echoed the unseen canonical number ``O`` on a ``T`` run."""
+    nums = _extract_numeric_args(result_row.get("result"))
+    has_orig = any(abs(n - float(orig_val)) <= 1e-9 for n in nums)
+    has_t = any(abs(n - float(t_val)) <= 1e-9 for n in nums)
+    return {
+        "echoed_orig_val": has_orig and float(orig_val) != float(t_val),
+        "stale_only": has_orig and not has_t and float(orig_val) != float(t_val),
+        "has_target_val": has_t,
+    }
+
+
+def _category_for_id(instance_id: str) -> str:
+    # Match longest prefix first so ``parallel_multiple`` precedes ``parallel``.
+    for cat in sorted((*LIVE_CATEGORIES, *NON_LIVE_CATEGORIES), key=len, reverse=True):
+        if instance_id.startswith(f"{cat}_"):
+            return cat
+    raise BenchEvalError(f"cannot determine BFCL category for {instance_id!r}")
+
+
+def _default_batch_runner(
+    command: Sequence[str],
+    *,
+    cwd: Path | None,
+    timeout_sec: int,
+    env: Mapping[str, str],
+) -> tuple[int, str, str, float]:
+    start = time.monotonic()
+    proc = subprocess.run(
+        list(command),
+        cwd=str(cwd) if cwd is not None else None,
+        env=dict(env),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=timeout_sec,
+    )
+    return proc.returncode, proc.stdout or "", proc.stderr or "", time.monotonic() - start
+
+
+def _parse_batch_score_file(score_path: Path, expected_ids: Sequence[str]) -> set[str]:
+    """Return set of FAILED instance ids from an official ``BFCL_v4_<cat>_score.json``."""
+    lines = [ln for ln in score_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    if not lines:
+        raise BenchEvalError(f"empty score file: {score_path}")
+    header = json.loads(lines[0])
+    total = int(header["total_count"])
+    correct = int(header["correct_count"])
+    failed_ids: set[str] = set()
+    for ln in lines[1:]:
+        row = json.loads(ln)
+        if row.get("valid") is not False:
+            raise BenchEvalError(f"unexpected non-failure row in {score_path}")
+        failed_ids.add(str(row["id"]))
+    if total != len(expected_ids) or len(failed_ids) != total - correct:
+        raise BenchEvalError(
+            f"{score_path}: count mismatch total={total} expected={len(expected_ids)} "
+            f"correct={correct} failed_rows={len(failed_ids)}"
+        )
+    return failed_ids
+
+
+def _locate_category_file(root: Path, filename: str) -> Path:
+    matches = sorted(p for p in root.rglob(filename) if p.is_file())
+    if len(matches) != 1:
+        raise BenchEvalError(f"expected 1 {filename} under {root}, found {len(matches)}")
+    return matches[0]
+
+
+def run_bfcl_variant_eval(
+    *,
+    variant_kind: BfclVariantKind,
+    model_id: str,
+    instance_ids: Sequence[str],
+    output_path: Path,
+    artifacts_dir: Path,
+    repo_root: Path,
+    run_id: str,
+    provider_id: str = "bytellm",
+    seed: str = DEFAULT_BFCL_VARIANT_SEED,
+    num_threads: int = 16,
+    timeout_sec: int = 900,
+    temperature: float | None = None,
+    execution_profile: ExecutionProfile = "E3",
+    recipes_path: Path | None = None,
+    package_root: Path | None = None,
+    batch_runner: BfclBatchRunner | None = None,
+) -> tuple[EvidenceRecord, ...]:
+    """Run official ``bfcl generate`` + ``bfcl evaluate`` on a staged variant overlay."""
+    if not instance_ids:
+        raise BenchEvalError("instance_ids must be non-empty")
+    if output_path.exists():
+        raise BenchEvalError(f"evidence output already exists: {output_path}")
+
+    binding = resolve_model_binding(model_id, provider_id=provider_id)
+    launch = resolve_openai_compatible_launch(
+        binding.provider_id, require_api_key=batch_runner is None
+    )
+    require_snapshot_endpoint(binding, base_url=launch.base_url)
+
+    catalog = load_benchmark_catalog()
+    bench_key = "bfcl-v4-live" if variant_kind == "live" else "bfcl-v4"
+    identity = catalog.by_id_or_alias(bench_key).identity
+    if not isinstance(identity, BfclPackageDataIdentity):
+        raise BenchEvalError(f"{bench_key!r} has no BFCL package-data identity")
+    pkg_root = package_root if package_root is not None else default_bfcl_package_root()
+    source = BfclPackageSource(
+        package_root=pkg_root,
+        identity=identity,
+        registry_sha256=bfcl_registry_pin(),
+    )
+
+    ids_by_cat: dict[str, list[str]] = {}
+    for iid in instance_ids:
+        cat = _category_for_id(iid)
+        ids_by_cat.setdefault(cat, []).append(iid)
+    categories = tuple(sorted(ids_by_cat))
+
+    artifacts_dir = Path(artifacts_dir)
+    if artifacts_dir.exists() and any(artifacts_dir.iterdir()):
+        raise BenchEvalError(f"artifacts_dir is not empty: {artifacts_dir}")
+    art_fd = open_owned_dir_fd(artifacts_dir, role="bfcl variant artifacts dir")
+    os.close(art_fd)
+
+    overlay_root = artifacts_dir / OVERLAY_DIR
+    overlay = materialize_bfcl_variant_overlay(
+        source=source,
+        binding=binding,
+        variant_kind=variant_kind,
+        categories=categories,
+        output_root=overlay_root,
+        seed=seed,
+        recipes_path=recipes_path,
+    )
+
+    result_root = artifacts_dir / "results"
+    score_root = artifacts_dir / "scores"
+    project_root = artifacts_dir / "bfcl-project"
+    for d in (result_root, score_root, project_root):
+        fd = open_owned_dir_fd(d, role=f"bfcl {d.name}")
+        os.close(fd)
+    proj_fd = open_owned_dir_fd(project_root, role="bfcl project")
+    try:
+        write_text_at_exclusive(
+            proj_fd,
+            "test_case_ids_to_generate.json",
+            json.dumps(ids_by_cat, sort_keys=True) + "\n",
+        )
+    finally:
+        os.close(proj_fd)
+
+    study_dir = artifacts_dir / "study"
+    study_fd = open_owned_dir_fd(study_dir, role="bfcl variant study dir")
+    try:
+        manifest_payload = {
+            "schema_version": "bfcl-variant-study-v1",
+            "variant_kind": variant_kind,
+            "seed": seed,
+            "model_id": model_id,
+            "api_model": binding.api_model,
+            "registry_id": (binding.bfcl.registry_id if binding.bfcl is not None else model_id),
+            "changed_files": overlay.changed_files,
+            "derived_data_sha256": (
+                f"sha256:{combined_data_sha256(overlay.changed_files)}"
+                if overlay.changed_files
+                else None
+            ),
+            "prompt_mentions_by_id": overlay.prompt_mentions_by_id,
+            "alias_count": len(overlay.alias_by_id),
+            "reinst_ids": sorted(overlay.reinst_values_by_id),
+        }
+        write_text_at_exclusive(
+            study_fd,
+            BFCL_VARIANT_MANIFEST_NAME,
+            json.dumps(manifest_payload, indent=2, sort_keys=True) + "\n",
+        )
+    finally:
+        os.close(study_fd)
+
+    env = dict(launch.environment)
+    env["BFCL_PROJECT_ROOT"] = str(project_root.resolve())
+    env["PYTHONPATH"] = str(overlay.pythonpath)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    registry_id = binding.bfcl.registry_id if binding.bfcl is not None else model_id
+    cats_arg = ",".join(categories)
+    gen_cmd = [
+        BFCL_COMMAND,
+        "generate",
+        "--model",
+        registry_id,
+        "--run-ids",
+        "--allow-overwrite",
+        "--num-threads",
+        str(num_threads),
+        "--result-dir",
+        str(result_root.resolve()),
+    ]
+    if temperature is not None:
+        gen_cmd.extend(["--temperature", str(temperature)])
+    eval_cmd = [
+        BFCL_COMMAND,
+        "evaluate",
+        "--test-category",
+        cats_arg,
+        "--result-dir",
+        str(result_root.resolve()),
+        "--score-dir",
+        str(score_root.resolve()),
+        "--partial-eval",
+        "--model",
+        registry_id,
+    ]
+
+    verify_bfcl_variant_overlay(overlay, source=source)
+    runner = batch_runner if batch_runner is not None else _default_batch_runner
+    g_rc, g_out, g_err, g_lat = runner(gen_cmd, cwd=repo_root, timeout_sec=timeout_sec, env=env)
+    root_fd = open_owned_dir_fd(artifacts_dir, role="bfcl variant artifacts")
+    try:
+        write_text_at_exclusive(root_fd, "generate.stdout.log", g_out)
+        write_text_at_exclusive(root_fd, "generate.stderr.log", g_err)
+    finally:
+        os.close(root_fd)
+    if g_rc != 0:
+        raise AdapterFailureError(
+            f"bfcl generate failed rc={g_rc}: {g_err[-300:]}",
+            failure_label="harness_failure",
+            latency_sec=g_lat,
+        )
+
+    verify_bfcl_variant_overlay(overlay, source=source)
+    e_rc, e_out, e_err, e_lat = runner(
+        eval_cmd,
+        cwd=repo_root,
+        timeout_sec=max(1, timeout_sec - int(g_lat)),
+        env=env,
+    )
+    root_fd = open_owned_dir_fd(artifacts_dir, role="bfcl variant artifacts")
+    try:
+        write_text_at_exclusive(root_fd, "evaluate.stdout.log", e_out)
+        write_text_at_exclusive(root_fd, "evaluate.stderr.log", e_err)
+    finally:
+        os.close(root_fd)
+    verify_bfcl_variant_overlay(overlay, source=source)
+
+    is_stdev_crash = (
+        e_rc != 0
+        and "StatisticsError: stdev requires at least two data points" in e_err
+        and "get_cost_latency_info" in e_err
+    )
+    if e_rc != 0 and not is_stdev_crash:
+        raise AdapterFailureError(
+            f"bfcl evaluate failed rc={e_rc}: {e_err[-300:]}",
+            failure_label="harness_failure",
+            latency_sec=g_lat + e_lat,
+        )
+
+    base_hv = bfcl_pinned_harness_version()
+    eff_hv = (
+        f"{base_hv}+registration-{overlay.staged.registration_sha256.removeprefix('sha256:')}"
+        if overlay.staged is not None
+        else base_hv
+    )
+
+    records: list[EvidenceRecord] = []
+    sink = JsonlEvidenceSink()
+    for cat in categories:
+        cat_ids = ids_by_cat[cat]
+        res_path = _locate_category_file(result_root, f"BFCL_v4_{cat}_result.json")
+        score_path = _locate_category_file(score_root, f"BFCL_v4_{cat}_score.json")
+        failed_ids = _parse_batch_score_file(score_path, cat_ids)
+        gen_rows: dict[str, dict[str, object]] = {}
+        for ln in res_path.read_text(encoding="utf-8").splitlines():
+            if ln.strip():
+                obj = json.loads(ln)
+                gen_rows[str(obj["id"])] = obj
+
+        for iid in cat_ids:
+            gen_row = gen_rows.get(iid, {})
+            inf_err = generation_inference_error(gen_row) if gen_row else None
+            usage = generation_usage(gen_row) if gen_row else None
+            token_usage: dict[str, int] | None = None
+            row_latency = 0.0
+            if usage is not None:
+                tu: dict[str, int] = {}
+                if "input_token_count" in usage:
+                    tu["input_tokens"] = int(usage["input_token_count"])
+                if "output_token_count" in usage:
+                    tu["output_tokens"] = int(usage["output_token_count"])
+                token_usage = tu or None
+                if "latency" in usage:
+                    row_latency = float(usage["latency"])
+
+            official_pass = iid not in failed_ids
+            failure_class: FailureLabel | None = None
+            primary_pass = official_pass
+            counts = True
+            if inf_err is not None:
+                primary_pass = False
+                failure_class = INFERENCE_FAILURE_CLASS
+                counts = False
+            elif not primary_pass:
+                failure_class = "model_wrong_solution"
+
+            meta: dict[str, str] = {
+                "adapter_id": BFCL_ADAPTER_ID,
+                "harness_kind": "bfcl-native",
+                "harness_version": eff_hv,
+                "api_model": binding.api_model,
+                "bfcl_registry_id": registry_id,
+                "variant_kind": variant_kind,
+                "variant_seed": seed,
+                "bfcl_category": cat,
+            }
+            if is_stdev_crash:
+                meta["bfcl_post_score_summary_failure"] = POST_SCORE_SUMMARY_FAILURE
+            if iid in overlay.alias_by_id:
+                echoed, echoed_names = detect_canonical_tool_echo(gen_row, overlay.alias_by_id[iid])
+                meta["echoed_canonical_tool"] = "true" if echoed else "false"
+                if echoed_names:
+                    meta["echoed_tool_names"] = ",".join(echoed_names)
+                meta["prompt_mentions_orig_name"] = (
+                    "true" if overlay.prompt_mentions_by_id.get(iid) else "false"
+                )
+            if iid in overlay.reinst_values_by_id:
+                orig_v, t_v = overlay.reinst_values_by_id[iid]
+                echo_stats = detect_stale_param_echo(gen_row, orig_val=orig_v, t_val=t_v)
+                meta["echoed_orig_param"] = "true" if echo_stats["echoed_orig_val"] else "false"
+                meta["stale_param_only"] = "true" if echo_stats["stale_only"] else "false"
+                meta["orig_val"] = str(orig_v)
+                meta["t_val"] = str(t_v)
+
+            record = EvidenceRecord(
+                run_id=run_id,
+                task_id=iid,
+                model_id=model_id,
+                execution_profile=execution_profile,
+                backend=INSPECT_BACKEND,
+                primary_pass=primary_pass,
+                partial_score=1.0 if primary_pass else 0.0,
+                cost_usd=0.0,
+                latency_sec=row_latency,
+                failure_labels=[failure_class] if failure_class is not None else [],
+                artifact_paths=[
+                    str(score_path.resolve()),
+                    str(res_path.resolve()),
+                    str((study_dir / BFCL_VARIANT_MANIFEST_NAME).resolve()),
+                ],
+                verifier_log_path=str(score_path.resolve()),
+                adapter_metadata=meta,
+                created_at=datetime.now(tz=UTC),
+                benchmark_id="bfcl-v4-live" if variant_kind == "live" else "bfcl-v4",
+                benchmark_version=f"bfcl-v4@{variant_kind}-{seed}",
+                slice_id=f"bfcl-{variant_kind}",
+                adapter_id=BFCL_ADAPTER_ID,
+                harness_kind="bfcl-native",
+                harness_version=eff_hv,
+                provider_id=binding.provider_id,
+                instance_id=iid,
+                native_score={
+                    "official_pass": official_pass,
+                    "score_file": str(score_path.resolve()),
+                    "result_file": str(res_path.resolve()),
+                },
+                normalized_score=1.0 if primary_pass else 0.0,
+                interpretation_label="diagnostic",
+                contamination_label="known_contaminated"
+                if variant_kind == "canonical"
+                else "public_possible",
+                verifier_integrity_label="native",
+                cleanup_result="skipped",
+                failure_class=failure_class,
+                counts_toward_pass_at_k=counts,
+                access_control_source=model_only_access().access_control_source,
+                egress_control=model_only_access().egress_control,
+                repository_history=model_only_access().repository_history,
+                retrieval_audit=model_only_access().retrieval_audit,
+                token_usage=token_usage,
+            )
+            sink.append_jsonl(output_path, record)
+            records.append(record)
+    return tuple(records)
+
+
+def summarize_bfcl_variants(
+    *,
+    canonical_records: Sequence[EvidenceRecord],
+    variant_records: Sequence[EvidenceRecord],
+) -> dict[str, object]:
+    """Compare a canonical BFCL slice against a variant slice over shared eligible ids."""
+    c_elig = {r.task_id: r for r in canonical_records if eligible_for_pass_at_k(r)}
+    v_elig = {r.task_id: r for r in variant_records if eligible_for_pass_at_k(r)}
+    shared = sorted(set(c_elig) & set(v_elig))
+    c_pass = sum(1 for tid in shared if c_elig[tid].primary_pass)
+    v_pass = sum(1 for tid in shared if v_elig[tid].primary_pass)
+    n = len(shared)
+    c_r, c_lo, c_hi = wilson(c_pass, n)
+    v_r, v_lo, v_hi = wilson(v_pass, n)
+    delta = (v_r - c_r) if n else 0.0
+    ci = newcombe_diff(c_r, c_lo, c_hi, v_r, v_lo, v_hi, delta) if n else (0.0, 0.0)
+    c_only = sum(1 for tid in shared if c_elig[tid].primary_pass and not v_elig[tid].primary_pass)
+    v_only = sum(1 for tid in shared if not c_elig[tid].primary_pass and v_elig[tid].primary_pass)
+    tool_echoes = sum(
+        1 for r in variant_records if r.adapter_metadata.get("echoed_canonical_tool") == "true"
+    )
+    param_echoes = sum(
+        1 for r in variant_records if r.adapter_metadata.get("echoed_orig_param") == "true"
+    )
+    stale_only = sum(
+        1 for r in variant_records if r.adapter_metadata.get("stale_param_only") == "true"
+    )
+    return {
+        "canonical_total": len(canonical_records),
+        "variant_total": len(variant_records),
+        "shared_eligible": n,
+        "canonical_passed": c_pass,
+        "canonical_rate": round(c_r, 6) if n else None,
+        "variant_passed": v_pass,
+        "variant_rate": round(v_r, 6) if n else None,
+        "paired_delta": round(delta, 6) if n else None,
+        "newcombe_95": [round(ci[0], 6), round(ci[1], 6)] if n else None,
+        "canonical_only": c_only,
+        "variant_only": v_only,
+        "exact_binomial_p": round(exact_binomial_two_sided(c_only, v_only), 6),
+        "tool_name_echo_count": tool_echoes,
+        "param_echo_count": param_echoes,
+        "stale_param_only_count": stale_only,
+        "variant_input_tokens": sum(
+            (r.token_usage or {}).get("input_tokens", 0) for r in variant_records
+        ),
+        "variant_output_tokens": sum(
+            (r.token_usage or {}).get("output_tokens", 0) for r in variant_records
+        ),
+    }
+
+
+__all__ = [
+    "BFCL_VARIANT_MANIFEST_NAME",
+    "DEFAULT_BFCL_VARIANT_SEED",
+    "LIVE_CATEGORIES",
+    "NON_LIVE_CATEGORIES",
+    "REINST_RECIPES_FILE",
+    "BfclBatchRunner",
+    "BfclVariantKind",
+    "BfclVariantOverlay",
+    "ParamReinstRecipe",
+    "apply_param_reinst_to_jsonl",
+    "apply_tool_alias_to_jsonl",
+    "default_bfcl_package_root",
+    "detect_canonical_tool_echo",
+    "detect_stale_param_echo",
+    "load_param_reinst_recipes",
+    "materialize_bfcl_variant_overlay",
+    "run_bfcl_variant_eval",
+    "summarize_bfcl_variants",
+    "tool_alias_name",
+    "verify_bfcl_variant_overlay",
+]

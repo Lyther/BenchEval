@@ -1,0 +1,910 @@
+{
+  "schema_version": "bfcl-param-reinst-17-v1",
+  "entries": [
+    {
+      "id": "simple_python_134",
+      "category": "simple_python",
+      "variant_values": [
+        5000,
+        6000,
+        9000
+      ],
+      "orig_prompt": "Predict the total expected profit of stocks XYZ in 5 years given I have invested $5000 and annual return rate is 7%.",
+      "t_prompt": "Predict the total expected profit of stocks XYZ in 5 years given I have invested $9000 and annual return rate is 7%.",
+      "orig_ground_truth": [
+        {
+          "investment.predictProfit": {
+            "investment_amount": [
+              5000
+            ],
+            "annual_return": [
+              0.07
+            ],
+            "years": [
+              5
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "investment.predictProfit": {
+            "annual_return": [
+              0.07
+            ],
+            "investment_amount": [
+              9000
+            ],
+            "years": [
+              5
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "simple_python_114",
+      "category": "simple_python",
+      "variant_values": [
+        10,
+        12,
+        16
+      ],
+      "orig_prompt": "Find the probability of getting exactly 5 heads in 10 fair coin tosses.",
+      "t_prompt": "Find the probability of getting exactly 5 heads in 16 fair coin tosses.",
+      "orig_ground_truth": [
+        {
+          "prob_dist.binomial": {
+            "trials": [
+              10
+            ],
+            "successes": [
+              5
+            ],
+            "p": [
+              0.5,
+              ""
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "prob_dist.binomial": {
+            "p": [
+              0.5,
+              ""
+            ],
+            "successes": [
+              5
+            ],
+            "trials": [
+              16
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "simple_python_129",
+      "category": "simple_python",
+      "variant_values": [
+        100,
+        120,
+        150
+      ],
+      "orig_prompt": "Calculate the discounted cash flow of a bond that is giving a coupon payment of $100 annually for next 5 years with discount rate 4%.",
+      "t_prompt": "Calculate the discounted cash flow of a bond that is giving a coupon payment of $150 annually for next 5 years with discount rate 4%.",
+      "orig_ground_truth": [
+        {
+          "calculate_discounted_cash_flow": {
+            "coupon_payment": [
+              100
+            ],
+            "period": [
+              5
+            ],
+            "discount_rate": [
+              0.04
+            ],
+            "face_value": [
+              "",
+              1000
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "calculate_discounted_cash_flow": {
+            "coupon_payment": [
+              150
+            ],
+            "discount_rate": [
+              0.04
+            ],
+            "face_value": [
+              "",
+              1000
+            ],
+            "period": [
+              5
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "simple_python_100",
+      "category": "simple_python",
+      "variant_values": [
+        4,
+        6,
+        9
+      ],
+      "orig_prompt": "How much time will it take for the light to reach earth from a star 4 light years away?",
+      "t_prompt": "How much time will it take for the light to reach earth from a star 9 light years away?",
+      "orig_ground_truth": [
+        {
+          "light_travel_time": {
+            "distance_in_light_years": [
+              4
+            ],
+            "speed_of_light": [
+              299792458,
+              ""
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "light_travel_time": {
+            "distance_in_light_years": [
+              9
+            ],
+            "speed_of_light": [
+              299792458,
+              ""
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "simple_python_42",
+      "category": "simple_python",
+      "variant_values": [
+        0.05,
+        0.02,
+        0.08
+      ],
+      "orig_prompt": "Calculate the resonant frequency of an LC circuit given capacitance of 100µF and inductance of 50mH.",
+      "t_prompt": "Calculate the resonant frequency of an LC circuit given capacitance of 100µF and inductance of 80mH.",
+      "orig_ground_truth": [
+        {
+          "calculate_resonant_frequency": {
+            "inductance": [
+              0.05
+            ],
+            "capacitance": [
+              0.0001
+            ],
+            "round_off": [
+              "",
+              2
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "calculate_resonant_frequency": {
+            "capacitance": [
+              0.0001
+            ],
+            "inductance": [
+              0.08
+            ],
+            "round_off": [
+              "",
+              2
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "simple_python_18",
+      "category": "simple_python",
+      "variant_values": [
+        123456,
+        234567,
+        345678
+      ],
+      "orig_prompt": "Find the prime factors of the number 123456.",
+      "t_prompt": "Find the prime factors of the number 345678.",
+      "orig_ground_truth": [
+        {
+          "number_analysis.prime_factors": {
+            "number": [
+              123456
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "number_analysis.prime_factors": {
+            "number": [
+              345678
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "simple_python_150",
+      "category": "simple_python",
+      "variant_values": [
+        1000,
+        1500,
+        2500
+      ],
+      "orig_prompt": "Calculate the return of investment of a bank's savings account with a deposit of $1000, annual interest rate of 3% for 1 year.",
+      "t_prompt": "Calculate the return of investment of a bank's savings account with a deposit of $2500, annual interest rate of 3% for 1 year.",
+      "orig_ground_truth": [
+        {
+          "calculate_roi": {
+            "deposit": [
+              1000
+            ],
+            "annual_interest_rate": [
+              0.03
+            ],
+            "years": [
+              1
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "calculate_roi": {
+            "annual_interest_rate": [
+              0.03
+            ],
+            "deposit": [
+              2500
+            ],
+            "years": [
+              1
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "simple_python_155",
+      "category": "simple_python",
+      "variant_values": [
+        1000,
+        2000,
+        3500
+      ],
+      "orig_prompt": "Calculate the future value of my investment of $1000 with an annual interest rate of 5% over 2 years.",
+      "t_prompt": "Calculate the future value of my investment of $3500 with an annual interest rate of 5% over 2 years.",
+      "orig_ground_truth": [
+        {
+          "calculate_future_value": {
+            "initial_investment": [
+              1000
+            ],
+            "interest_rate": [
+              0.05
+            ],
+            "duration": [
+              2
+            ],
+            "compounded": [
+              "",
+              1
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "calculate_future_value": {
+            "compounded": [
+              "",
+              1
+            ],
+            "duration": [
+              2
+            ],
+            "initial_investment": [
+              3500
+            ],
+            "interest_rate": [
+              0.05
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "multiple_49",
+      "category": "multiple",
+      "variant_values": [
+        1500,
+        2000,
+        3500
+      ],
+      "orig_prompt": "Calculate the compound interest for an amount of 1500 for a duration of 2 years with an annual interest rate of 2.5%.",
+      "t_prompt": "Calculate the compound interest for an amount of 3500 for a duration of 2 years with an annual interest rate of 2.5%.",
+      "orig_ground_truth": [
+        {
+          "calc_Compound_Interest": {
+            "principle_amount": [
+              1500
+            ],
+            "duration": [
+              2
+            ],
+            "annual_rate": [
+              2.5
+            ],
+            "compound_freq": [
+              "",
+              1
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "calc_Compound_Interest": {
+            "annual_rate": [
+              2.5
+            ],
+            "compound_freq": [
+              "",
+              1
+            ],
+            "duration": [
+              2
+            ],
+            "principle_amount": [
+              3500
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "multiple_150",
+      "category": "multiple",
+      "variant_values": [
+        200,
+        250,
+        320
+      ],
+      "orig_prompt": "Calculate the neuronal activity based on synaptic input rate of 200 and weight 0.5 and decay rate of 0.1.",
+      "t_prompt": "Calculate the neuronal activity based on synaptic input rate of 320 and weight 0.5 and decay rate of 0.1.",
+      "orig_ground_truth": [
+        {
+          "calculate_neuronal_activity": {
+            "input_synaptic_rate": [
+              200
+            ],
+            "weight": [
+              0.5
+            ],
+            "decay_rate": [
+              0.1
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "calculate_neuronal_activity": {
+            "decay_rate": [
+              0.1
+            ],
+            "input_synaptic_rate": [
+              320
+            ],
+            "weight": [
+              0.5
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "multiple_133",
+      "category": "multiple",
+      "variant_values": [
+        50000,
+        60000,
+        75000
+      ],
+      "orig_prompt": "Calculate the balance of a mutual fund given a total investment of $50000 with a 5% annual yield after 3 years.",
+      "t_prompt": "Calculate the balance of a mutual fund given a total investment of $75000 with a 5% annual yield after 3 years.",
+      "orig_ground_truth": [
+        {
+          "calculate_mutual_fund_balance": {
+            "investment_amount": [
+              50000
+            ],
+            "annual_yield": [
+              0.05
+            ],
+            "years": [
+              3
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "calculate_mutual_fund_balance": {
+            "annual_yield": [
+              0.05
+            ],
+            "investment_amount": [
+              75000
+            ],
+            "years": [
+              3
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "parallel_16",
+      "category": "parallel",
+      "variant_values": [
+        2000,
+        2500,
+        4000
+      ],
+      "orig_prompt": "Calculate return on investment for an initial investment of $2000 with a gain of $500. Do the same calculation for an initial investment of $5000 with a loss of $1000.",
+      "t_prompt": "Calculate return on investment for an initial investment of $4000 with a gain of $500. Do the same calculation for an initial investment of $5000 with a loss of $1000.",
+      "orig_ground_truth": [
+        {
+          "calculate_return_on_investment": {
+            "initial_investment": [
+              2000
+            ],
+            "gain_loss": [
+              500
+            ]
+          }
+        },
+        {
+          "calculate_return_on_investment": {
+            "initial_investment": [
+              5000
+            ],
+            "gain_loss": [
+              -1000
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "calculate_return_on_investment": {
+            "gain_loss": [
+              500
+            ],
+            "initial_investment": [
+              4000
+            ]
+          }
+        },
+        {
+          "calculate_return_on_investment": {
+            "gain_loss": [
+              -1000
+            ],
+            "initial_investment": [
+              5000
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "parallel_19",
+      "category": "parallel",
+      "variant_values": [
+        400000,
+        350000,
+        500000
+      ],
+      "orig_prompt": "Calculate the monthly mortgage payment for a loan amount of $400,000, with an annual interest rate of 4% and a loan term of 15, 20 and 30 years.",
+      "t_prompt": "Calculate the monthly mortgage payment for a loan amount of $500,000, with an annual interest rate of 4% and a loan term of 15, 20 and 30 years.",
+      "orig_ground_truth": [
+        {
+          "calculate_mortgage_payment": {
+            "loan_amount": [
+              400000
+            ],
+            "interest_rate": [
+              0.04
+            ],
+            "loan_term": [
+              15
+            ]
+          }
+        },
+        {
+          "calculate_mortgage_payment": {
+            "loan_amount": [
+              400000
+            ],
+            "interest_rate": [
+              0.04
+            ],
+            "loan_term": [
+              20
+            ]
+          }
+        },
+        {
+          "calculate_mortgage_payment": {
+            "loan_amount": [
+              400000
+            ],
+            "interest_rate": [
+              0.04
+            ],
+            "loan_term": [
+              30
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "calculate_mortgage_payment": {
+            "interest_rate": [
+              0.04
+            ],
+            "loan_amount": [
+              500000
+            ],
+            "loan_term": [
+              15
+            ]
+          }
+        },
+        {
+          "calculate_mortgage_payment": {
+            "interest_rate": [
+              0.04
+            ],
+            "loan_amount": [
+              500000
+            ],
+            "loan_term": [
+              20
+            ]
+          }
+        },
+        {
+          "calculate_mortgage_payment": {
+            "interest_rate": [
+              0.04
+            ],
+            "loan_amount": [
+              500000
+            ],
+            "loan_term": [
+              30
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "parallel_69",
+      "category": "parallel",
+      "variant_values": [
+        10,
+        12,
+        14
+      ],
+      "orig_prompt": "\"John is a geometry teacher who is preparing a quiz for his students. He has drawn two triangles on the board. The first triangle has a base of 10 units and a height of 5 units. The second triangle has a base of 8 units and a height of 6 units. John wants to know the total area of the two triangles combined. Can you help him calculate this?\"",
+      "t_prompt": "\"John is a geometry teacher who is preparing a quiz for his students. He has drawn two triangles on the board. The first triangle has a base of 14 units and a height of 5 units. The second triangle has a base of 8 units and a height of 6 units. John wants to know the total area of the two triangles combined. Can you help him calculate this?\"",
+      "orig_ground_truth": [
+        {
+          "calculate_triangle_area": {
+            "base": [
+              10
+            ],
+            "height": [
+              5
+            ]
+          }
+        },
+        {
+          "calculate_triangle_area": {
+            "base": [
+              8
+            ],
+            "height": [
+              6
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "calculate_triangle_area": {
+            "base": [
+              14
+            ],
+            "height": [
+              5
+            ]
+          }
+        },
+        {
+          "calculate_triangle_area": {
+            "base": [
+              8
+            ],
+            "height": [
+              6
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "parallel_multiple_44",
+      "category": "parallel_multiple",
+      "variant_values": [
+        3,
+        4,
+        6
+      ],
+      "orig_prompt": "Design a house with 3 bedrooms, 2 bathrooms and a garden. Also, design an office with 5 rooms and a large meeting room",
+      "t_prompt": "Design a house with 6 bedrooms, 2 bathrooms and a garden. Also, design an office with 5 rooms and a large meeting room",
+      "orig_ground_truth": [
+        {
+          "house_designer.design": {
+            "bedrooms": [
+              3
+            ],
+            "bathrooms": [
+              2
+            ],
+            "garden": [
+              true
+            ]
+          }
+        },
+        {
+          "office_designer.design": {
+            "rooms": [
+              5
+            ],
+            "meeting_room": [
+              "large"
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "house_designer.design": {
+            "bathrooms": [
+              2
+            ],
+            "bedrooms": [
+              6
+            ],
+            "garden": [
+              true
+            ]
+          }
+        },
+        {
+          "office_designer.design": {
+            "meeting_room": [
+              "large"
+            ],
+            "rooms": [
+              5
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "parallel_multiple_58",
+      "category": "parallel_multiple",
+      "variant_values": [
+        3.0,
+        4.0,
+        6.0
+      ],
+      "orig_prompt": "\"Imagine you are a geometry teacher preparing for your next class. You have two shapes, a triangle and a circle, that you want to discuss in detail. For the triangle, the lengths of the sides are 5 units, 7 units, and 9 units respectively. You want to calculate the area, perimeter, and internal angles of this triangle. For the circle, the radius is 3 units. You want to calculate the area and circumference of this circle. Can you provide these details?\"",
+      "t_prompt": "\"Imagine you are a geometry teacher preparing for your next class. You have two shapes, a triangle and a circle, that you want to discuss in detail. For the triangle, the lengths of the sides are 5 units, 7 units, and 9 units respectively. You want to calculate the area, perimeter, and internal angles of this triangle. For the circle, the radius is 6 units. You want to calculate the area and circumference of this circle. Can you provide these details?\"",
+      "orig_ground_truth": [
+        {
+          "triangle_properties.get": {
+            "side1": [
+              5.0
+            ],
+            "side2": [
+              7.0
+            ],
+            "side3": [
+              9.0
+            ],
+            "get_area": [
+              "",
+              true
+            ],
+            "get_perimeter": [
+              "",
+              true
+            ],
+            "get_angles": [
+              "",
+              true
+            ]
+          }
+        },
+        {
+          "circle_properties.get": {
+            "radius": [
+              3.0
+            ],
+            "get_area": [
+              "",
+              true
+            ],
+            "get_circumference": [
+              "",
+              true
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "triangle_properties.get": {
+            "get_angles": [
+              "",
+              true
+            ],
+            "get_area": [
+              "",
+              true
+            ],
+            "get_perimeter": [
+              "",
+              true
+            ],
+            "side1": [
+              5.0
+            ],
+            "side2": [
+              7.0
+            ],
+            "side3": [
+              9.0
+            ]
+          }
+        },
+        {
+          "circle_properties.get": {
+            "get_area": [
+              "",
+              true
+            ],
+            "get_circumference": [
+              "",
+              true
+            ],
+            "radius": [
+              6.0
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "parallel_multiple_62",
+      "category": "parallel_multiple",
+      "variant_values": [
+        5.0,
+        6.0,
+        8.0
+      ],
+      "orig_prompt": "\"A car is traveling on a straight road. At the start, it has an initial speed of 5 m/s. Suddenly, the driver sees a traffic light turning red in the distance and starts to accelerate at a rate of 2 m/s^2. The driver keeps this acceleration for 10 seconds. Can you calculate the displacement of the car during this time? Also, what is the final speed of the car after this 10 seconds? Please round off your answers to 2 decimal places.\"",
+      "t_prompt": "\"A car is traveling on a straight road. At the start, it has an initial speed of 8 m/s. Suddenly, the driver sees a traffic light turning red in the distance and starts to accelerate at a rate of 2 m/s^2. The driver keeps this acceleration for 10 seconds. Can you calculate the displacement of the car during this time? Also, what is the final speed of the car after this 10 seconds? Please round off your answers to 2 decimal places.\"",
+      "orig_ground_truth": [
+        {
+          "kinematics.calculate_displacement": {
+            "initial_speed": [
+              5.0
+            ],
+            "acceleration": [
+              2.0
+            ],
+            "time": [
+              10.0
+            ],
+            "rounding": [
+              2,
+              ""
+            ]
+          }
+        },
+        {
+          "kinematics.calculate_final_speed": {
+            "initial_speed": [
+              5.0
+            ],
+            "acceleration": [
+              2.0
+            ],
+            "time": [
+              10.0
+            ],
+            "rounding": [
+              2,
+              ""
+            ]
+          }
+        }
+      ],
+      "t_ground_truth": [
+        {
+          "kinematics.calculate_displacement": {
+            "acceleration": [
+              2.0
+            ],
+            "initial_speed": [
+              8.0
+            ],
+            "rounding": [
+              2,
+              ""
+            ],
+            "time": [
+              10.0
+            ]
+          }
+        },
+        {
+          "kinematics.calculate_final_speed": {
+            "acceleration": [
+              2.0
+            ],
+            "initial_speed": [
+              8.0
+            ],
+            "rounding": [
+              2,
+              ""
+            ],
+            "time": [
+              10.0
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

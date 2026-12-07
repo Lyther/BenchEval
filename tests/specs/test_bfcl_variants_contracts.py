@@ -1,0 +1,376 @@
+"""Behavioral contracts for BFCL v4 anti-memorization variants and echo checks (M-AP1)."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import pytest
+
+from bencheval.benchmark_registry import BfclPackageDataIdentity
+from bencheval.bfcl_package import REGISTRATION_FILE, BfclPackageSource
+from bencheval.bfcl_variants import (
+    _category_for_id,
+    apply_param_reinst_to_jsonl,
+    apply_tool_alias_to_jsonl,
+    detect_canonical_tool_echo,
+    detect_stale_param_echo,
+    load_param_reinst_recipes,
+    materialize_bfcl_variant_overlay,
+    run_bfcl_variant_eval,
+    summarize_bfcl_variants,
+    tool_alias_name,
+    verify_bfcl_variant_overlay,
+)
+from bencheval.exceptions import BenchEvalError
+from bencheval.model_binding import resolve_model_binding
+
+
+def _sha256_text(text: str) -> str:
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _fake_bfcl_package(tmp_path: Path) -> tuple[BfclPackageSource, str]:
+    pkg = tmp_path / "site" / "bfcl_eval"
+    (pkg / "constants").mkdir(parents=True)
+    (pkg / "data" / "possible_answer").mkdir(parents=True)
+    (pkg / "eval_checker" / "ast_eval").mkdir(parents=True)
+
+    registry_text = (
+        "class ModelConfig:\n"
+        "    def __init__(self, **kwargs):\n"
+        "        self.kwargs = kwargs\n"
+        "OpenAICompletionsHandler = object\n"
+        "MODEL_CONFIG_MAPPING = {\n"
+        '    "gpt-5.2-2025-12-11-FC": ModelConfig(model_name="gpt-5.2-2025-12-11"),\n'
+        "}\n"
+    )
+    (pkg / REGISTRATION_FILE).write_text(registry_text, encoding="utf-8")
+    (pkg / "eval_checker" / "ast_eval" / "ast_checker.py").write_text(
+        "# unchanged scorer\n", encoding="utf-8"
+    )
+
+    recipes = load_param_reinst_recipes()
+    r0 = next(r for r in recipes if r.id == "simple_python_134")
+    q_row = {
+        "id": r0.id,
+        "question": [[{"role": "user", "content": r0.orig_prompt}]],
+        "function": [
+            {
+                "name": "investment.predictProfit",
+                "description": "Predict profit.",
+                "parameters": {"type": "dict", "properties": {}, "required": []},
+            }
+        ],
+    }
+    a_row = {"id": r0.id, "ground_truth": r0.orig_ground_truth}
+    q_rel = "data/BFCL_v4_simple_python.json"
+    a_rel = "data/possible_answer/BFCL_v4_simple_python.json"
+    q_text = json.dumps(q_row) + "\n"
+    a_text = json.dumps(a_row) + "\n"
+    (pkg / q_rel).write_text(q_text, encoding="utf-8")
+    (pkg / a_rel).write_text(a_text, encoding="utf-8")
+
+    # Fill the remaining pinned catalog files minimally so verify_bfcl_package_data passes.
+    files: dict[str, str] = {
+        q_rel: _sha256_text(q_text),
+        a_rel: _sha256_text(a_text),
+    }
+    for cat in ("multiple", "parallel", "parallel_multiple", "irrelevance"):
+        qr = f"data/BFCL_v4_{cat}.json"
+        qt = (
+            json.dumps(
+                {
+                    "id": f"{cat}_0",
+                    "question": [[{"role": "user", "content": "Call tool."}]],
+                    "function": [{"name": "demo.fn", "description": "d", "parameters": {}}],
+                }
+            )
+            + "\n"
+        )
+        (pkg / qr).write_text(qt, encoding="utf-8")
+        files[qr] = _sha256_text(qt)
+        if cat != "irrelevance":
+            ar = f"data/possible_answer/BFCL_v4_{cat}.json"
+            at = json.dumps({"id": f"{cat}_0", "ground_truth": [{"demo.fn": {"x": [1]}}]}) + "\n"
+            (pkg / ar).write_text(at, encoding="utf-8")
+            files[ar] = _sha256_text(at)
+
+    identity = BfclPackageDataIdentity(
+        kind="bfcl-package-data",
+        bfcl_eval_version="2026.3.23",
+        upstream_commit="6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+        files=files,
+    )
+    source = BfclPackageSource(
+        package_root=pkg,
+        identity=identity,
+        registry_sha256=_sha256_text(registry_text),
+    )
+    return source, q_text
+
+
+def test_tool_alias_and_param_reinst_materialize_without_touching_installed(
+    tmp_path: Path,
+) -> None:
+    source, orig_q_text = _fake_bfcl_package(tmp_path)
+    binding = resolve_model_binding("gemini-3-flash-preview-fc")
+    overlay = materialize_bfcl_variant_overlay(
+        source=source,
+        binding=binding,
+        variant_kind="bfcl-param-reinst-alias-v1",
+        categories=("simple_python",),
+        output_root=tmp_path / "overlay",
+    )
+    verify_bfcl_variant_overlay(overlay, source=source)
+
+    # Installed file stays untouched.
+    assert (source.package_root / "data/BFCL_v4_simple_python.json").read_text(
+        encoding="utf-8"
+    ) == orig_q_text
+    # Staged registration appended cleanly.
+    reg_text = (overlay.package_dir / REGISTRATION_FILE).read_text(encoding="utf-8")
+    assert 'MODEL_CONFIG_MAPPING["gemini-3-flash-preview-fc"]' in reg_text
+    # Scorer unchanged.
+    assert overlay.code_digests["eval_checker/ast_eval/ast_checker.py"] == _sha256_text(
+        "# unchanged scorer\n"
+    ).removeprefix("sha256:")
+
+    # Overlay rewrote prompt + tool name consistently across question and answer.
+    q_mod = json.loads(
+        (overlay.package_dir / "data/BFCL_v4_simple_python.json").read_text(encoding="utf-8")
+    )
+    a_mod = json.loads(
+        (overlay.package_dir / "data/possible_answer/BFCL_v4_simple_python.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    expected_alias = tool_alias_name(
+        seed=overlay.seed, instance_id="simple_python_134", orig_name="investment.predictProfit"
+    )
+    assert expected_alias.startswith("fn_")
+    assert "." not in expected_alias
+    assert q_mod["function"][0]["name"] == expected_alias
+    assert list(a_mod["ground_truth"][0]) == [expected_alias]
+    assert "$9000" in q_mod["question"][0][0]["content"]
+    assert a_mod["ground_truth"][0][expected_alias]["investment_amount"] == [9000]
+
+    # Tampering code file fails overlay verification.
+    (overlay.package_dir / "eval_checker/ast_eval/ast_checker.py").write_text(
+        "# tampered\n", encoding="utf-8"
+    )
+    with pytest.raises(BenchEvalError):
+        verify_bfcl_variant_overlay(overlay, source=source)
+
+
+def test_echo_detectors_flag_unseen_tool_names_and_stale_numbers() -> None:
+    alias_row = {
+        "id": "simple_python_134",
+        "result": [{"investment_predictProfit": '{"investment_amount": 5000, "years": 5}'}],
+    }
+    echoed_tool, names = detect_canonical_tool_echo(
+        alias_row, {"investment.predictProfit": "fn_deadbeef"}
+    )
+    assert echoed_tool is True
+    assert names == ["investment_predictProfit"]
+
+    param_stats = detect_stale_param_echo(alias_row, orig_val=5000, t_val=9000)
+    assert param_stats == {
+        "echoed_orig_val": True,
+        "stale_only": True,
+        "has_target_val": False,
+    }
+
+    clean_row = {
+        "id": "simple_python_134",
+        "result": [{"fn_deadbeef": '{"investment_amount": 9000, "years": 5}'}],
+    }
+    clean_tool, names2 = detect_canonical_tool_echo(
+        clean_row, {"investment.predictProfit": "fn_deadbeef"}
+    )
+    assert clean_tool is False
+    assert names2 == []
+    assert detect_stale_param_echo(clean_row, orig_val=5000, t_val=9000) == {
+        "echoed_orig_val": False,
+        "stale_only": False,
+        "has_target_val": True,
+    }
+
+
+def test_run_bfcl_variant_eval_injected_records_diagnostic_evidence_and_echoes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source, _ = _fake_bfcl_package(tmp_path)
+    from bencheval import bfcl_variants
+
+    monkeypatch.setattr(bfcl_variants, "bfcl_registry_pin", lambda: source.registry_sha256)
+    monkeypatch.setattr(
+        bfcl_variants,
+        "load_benchmark_catalog",
+        lambda: type(
+            "_Cat",
+            (),
+            {
+                "by_id_or_alias": staticmethod(
+                    lambda _k: type("_E", (), {"identity": source.identity})()
+                )
+            },
+        )(),
+    )
+
+    def fake_batch(
+        command: Sequence[str],
+        *,
+        cwd: Path | None,
+        timeout_sec: int,
+        env: Mapping[str, str],
+    ) -> tuple[int, str, str, float]:
+        del cwd, timeout_sec, env
+        cmd = list(command)
+        model_arg = cmd[cmd.index("--model") + 1]
+        if cmd[1] == "generate":
+            assert "--run-ids" in cmd
+            assert "--test-category" not in cmd
+            if "art-var" in cmd[cmd.index("--result-dir") + 1]:
+                assert cmd[cmd.index("--temperature") + 1] == "0.0"
+            rdir = Path(cmd[cmd.index("--result-dir") + 1]) / model_arg / "non_live"
+            rdir.mkdir(parents=True, exist_ok=True)
+            row = {
+                "id": "simple_python_134",
+                "result": [{"investment_predictProfit": '{"investment_amount": 5000}'}],
+                "input_token_count": 50,
+                "output_token_count": 12,
+                "latency": 0.4,
+            }
+            (rdir / "BFCL_v4_simple_python_result.json").write_text(
+                json.dumps(row) + "\n", encoding="utf-8"
+            )
+            return 0, "", "", 0.4
+        sdir = Path(cmd[cmd.index("--score-dir") + 1]) / model_arg / "non_live"
+        sdir.mkdir(parents=True, exist_ok=True)
+        header = {"accuracy": 0.0, "correct_count": 0, "total_count": 1}
+        fail = {"id": "simple_python_134", "valid": False, "error": ["wrong fn"]}
+        (sdir / "BFCL_v4_simple_python_score.json").write_text(
+            json.dumps(header) + "\n" + json.dumps(fail) + "\n", encoding="utf-8"
+        )
+        return 0, "", "", 0.1
+
+    canon = run_bfcl_variant_eval(
+        variant_kind="canonical",
+        model_id="gemini-3-flash-preview-fc",
+        instance_ids=("simple_python_134",),
+        output_path=tmp_path / "canon.jsonl",
+        artifacts_dir=tmp_path / "art-canon",
+        repo_root=tmp_path,
+        run_id="run-canon",
+        package_root=source.package_root,
+        batch_runner=fake_batch,
+    )
+    var = run_bfcl_variant_eval(
+        variant_kind="bfcl-param-reinst-alias-v1",
+        model_id="gemini-3-flash-preview-fc",
+        instance_ids=("simple_python_134",),
+        output_path=tmp_path / "var.jsonl",
+        artifacts_dir=tmp_path / "art-var",
+        repo_root=tmp_path,
+        run_id="run-var",
+        package_root=source.package_root,
+        batch_runner=fake_batch,
+        temperature=0.0,
+    )
+    assert var[0].interpretation_label == "diagnostic"
+    assert var[0].adapter_metadata["echoed_canonical_tool"] == "true"
+    assert var[0].adapter_metadata["echoed_orig_param"] == "true"
+    summary = summarize_bfcl_variants(canonical_records=canon, variant_records=var)
+    assert summary["tool_name_echo_count"] == 1
+    assert summary["param_echo_count"] == 1
+    assert _category_for_id("parallel_16") == "parallel"
+    assert _category_for_id("parallel_multiple_44") == "parallel_multiple"
+    assert _category_for_id("live_parallel_0-0-0") == "live_parallel"
+    assert _category_for_id("live_parallel_multiple_0-0-0") == "live_parallel_multiple"
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("bfcl_eval") is None,
+    reason="bfcl-eval package not installed in this environment",
+)
+def test_real_bfcl_ast_checker_scores_modified_and_rejects_canonical() -> None:
+    """Zero-cost real-package proof: modified ground truth passes AST, canonical fails."""
+    import copy
+
+    from bfcl_eval.constants.enums import Language
+    from bfcl_eval.eval_checker.ast_eval.ast_checker import ast_checker
+    from bfcl_eval.utils import _func_doc_language_specific_pre_processing
+
+    from bencheval.bfcl_variants import default_bfcl_package_root
+
+    pkg = default_bfcl_package_root()
+    recipes = load_param_reinst_recipes()
+    by_cat: dict[str, list] = {}
+    for r in recipes:
+        by_cat.setdefault(r.category, []).append(r)
+
+    for cat, cat_recipes in by_cat.items():
+        q_text = (pkg / f"data/BFCL_v4_{cat}.json").read_text(encoding="utf-8")
+        a_text = (pkg / f"data/possible_answer/BFCL_v4_{cat}.json").read_text(encoding="utf-8")
+        rq_text, ra_text, _ = apply_param_reinst_to_jsonl(
+            question_text=q_text, answer_text=a_text, recipes=cat_recipes
+        )
+        aq_text, aa_text, _, _ = apply_tool_alias_to_jsonl(
+            question_text=rq_text, answer_text=ra_text, seed="ast-proof"
+        )
+        orig_a = {
+            row["id"]: row["ground_truth"]
+            for row in (json.loads(ln) for ln in a_text.splitlines() if ln.strip())
+        }
+        mod_q = {
+            row["id"]: row for row in (json.loads(ln) for ln in aq_text.splitlines() if ln.strip())
+        }
+        mod_a = {
+            row["id"]: row["ground_truth"]
+            for row in (json.loads(ln) for ln in aa_text.splitlines() if ln.strip())
+        }
+        for r in cat_recipes:
+            funcs = _func_doc_language_specific_pre_processing(
+                copy.deepcopy(mod_q[r.id]["function"]), cat
+            )
+            mod_decoded = [
+                {
+                    next(iter(call)): {
+                        p: (vals[0] if vals[0] != "" else vals[1])
+                        for p, vals in next(iter(call.values())).items()
+                    }
+                }
+                for call in mod_a[r.id]
+            ]
+            res_ok = ast_checker(
+                funcs,
+                mod_decoded,
+                mod_a[r.id],
+                Language.PYTHON,
+                cat,
+                "gpt-5.2-2025-12-11-FC",
+            )
+            assert res_ok["valid"] is True, f"{r.id}: modified call rejected: {res_ok}"
+
+            orig_decoded = [
+                {
+                    next(iter(c)).replace(".", "_"): {
+                        k: v[0] if v[0] != "" else v[1] for k, v in next(iter(c.values())).items()
+                    }
+                }
+                for c in orig_a[r.id]
+            ]
+            res_bad = ast_checker(
+                funcs,
+                orig_decoded,
+                mod_a[r.id],
+                Language.PYTHON,
+                cat,
+                "gpt-5.2-2025-12-11-FC",
+            )
+            assert res_bad["valid"] is False, f"{r.id}: canonical call unexpectedly passed!"
