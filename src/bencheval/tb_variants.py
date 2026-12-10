@@ -30,7 +30,9 @@ _UV_INSTALL_RE = re.compile(r"https://astral\.sh/uv/([0-9]+\.[0-9]+\.[0-9]+)/ins
 _UVX_LINE_RE = re.compile(r"^uvx\s+(.+)$", re.MULTILINE)
 _WHITESPACE_ONLY_RE = re.compile(r"^\s*$")
 _DEFAULT_UV_VERSION = "0.9.5"
-_DEFAULT_UVX_ARGS = ("-p", "3.13", "-w", "pytest==8.4.1", "-w", "pytest-json-ctrf==0.3.5")
+_DEFAULT_VERIFIER_PACKAGES = ("pytest==8.4.1", "pytest-json-ctrf==0.3.5")
+_VERIFIER_VENV_DIR = "/opt/bencheval-verifier"
+_BASE_FROM_RE = re.compile(r"^FROM\s+python:[^\s]+", re.MULTILINE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +44,8 @@ class TbVariantManifest:
     seed: str
     mutations: tuple[str, ...]
     harden_verifier: bool
+    use_prebuilt_base: bool
+    python_base_image: str | None
     allowed_hosts: tuple[str, ...]
     no_proxy_hosts: tuple[str, ...]
     source_sha256: str
@@ -56,6 +60,8 @@ class TbVariantManifest:
             "seed": self.seed,
             "mutations": list(self.mutations),
             "harden_verifier": self.harden_verifier,
+            "use_prebuilt_base": self.use_prebuilt_base,
+            "python_base_image": self.python_base_image,
             "allowed_hosts": list(self.allowed_hosts),
             "no_proxy_hosts": list(self.no_proxy_hosts),
             "source_sha256": self.source_sha256,
@@ -135,6 +141,19 @@ def _set_toml_section_keys(text: str, *, section: str, entries: Sequence[str]) -
     return updated
 
 
+def _read_docker_image_from_task_toml(task_dir: Path) -> str | None:
+    toml_path = task_dir / "task.toml"
+    if not toml_path.is_file():
+        return None
+    data = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+    env = data.get("environment")
+    if isinstance(env, dict):
+        img = env.get("docker_image")
+        if isinstance(img, str) and img.strip():
+            return img.strip()
+    return None
+
+
 def _strip_docker_image_from_task_toml(task_dir: Path) -> bool:
     toml_path = task_dir / "task.toml"
     if not toml_path.is_file():
@@ -148,47 +167,62 @@ def _strip_docker_image_from_task_toml(task_dir: Path) -> bool:
     return True
 
 
+def _rewrite_python_base_image(dockerfile_path: Path, python_base_image: str) -> bool:
+    if not dockerfile_path.is_file():
+        return False
+    original = dockerfile_path.read_text(encoding="utf-8")
+    updated = _BASE_FROM_RE.sub(f"FROM {python_base_image}", original, count=1)
+    if updated == original:
+        return False
+    dockerfile_path.write_text(updated, encoding="utf-8")
+    return True
+
+
 def _insert_dockerfile_block_before_final_workdir(dockerfile_text: str, block: str) -> str:
     lines = dockerfile_text.splitlines()
     last_workdir_idx: int | None = None
     for idx, line in enumerate(lines):
         if line.strip().upper().startswith("WORKDIR "):
             last_workdir_idx = idx
-    # Keep final WORKDIR last only when there is already a setup step after the first WORKDIR.
-    if last_workdir_idx is not None and last_workdir_idx > 0:
-        before = "\n".join(lines[:last_workdir_idx]).rstrip()
-        after = "\n".join(lines[last_workdir_idx:]).rstrip()
-        return f"{before}\n\n{block.strip()}\n\n{after}\n"
+    if last_workdir_idx is not None:
+        trailing = [
+            ln.strip()
+            for ln in lines[last_workdir_idx + 1 :]
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        if not trailing:
+            before = "\n".join(lines[:last_workdir_idx]).rstrip()
+            after = "\n".join(lines[last_workdir_idx:]).rstrip()
+            return f"{before}\n\n{block.strip()}\n\n{after}\n"
     return f"{dockerfile_text.rstrip()}\n\n{block.strip()}\n"
 
 
 def _extract_uvx_install_args(test_sh: str) -> tuple[str, tuple[str, ...]]:
     uv_match = _UV_INSTALL_RE.search(test_sh)
     uv_version = uv_match.group(1) if uv_match else _DEFAULT_UV_VERSION
-    # Join backslash-continued lines for uvx option parsing.
     joined = re.sub(r"\\\r?\n\s*", " ", test_sh)
     uvx_match = _UVX_LINE_RE.search(joined)
     if uvx_match is None:
-        return uv_version, _DEFAULT_UVX_ARGS
+        return uv_version, _DEFAULT_VERIFIER_PACKAGES
     tokens = uvx_match.group(1).split()
-    args: list[str] = []
+    packages: list[str] = []
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
         if tok == "pytest":
             break
-        if tok in {"-p", "--python", "-w", "--with"} and idx + 1 < len(tokens):
-            args.extend([tok, tokens[idx + 1]])
+        if tok in {"-w", "--with"} and idx + 1 < len(tokens):
+            packages.append(tokens[idx + 1])
             idx += 2
             continue
-        if tok.startswith(("--python=", "--with=")):
-            args.append(tok)
+        if tok.startswith("--with="):
+            packages.append(tok.split("=", 1)[1])
         idx += 1
-    return uv_version, tuple(args) if args else _DEFAULT_UVX_ARGS
+    return uv_version, tuple(packages) if packages else _DEFAULT_VERIFIER_PACKAGES
 
 
 def harden_harbor_task_verifier(task_dir: Path) -> dict[str, object]:
-    """Pre-bake verifier ``uv``/``uvx`` deps in ``Dockerfile`` and use offline ``test.sh``."""
+    """Pre-bake an offline ``/opt/bencheval-verifier`` venv and offline ``test.sh``."""
     task_dir = Path(task_dir)
     test_sh_path = task_dir / "tests" / "test.sh"
     dockerfile_path = task_dir / "environment" / "Dockerfile"
@@ -196,45 +230,47 @@ def harden_harbor_task_verifier(task_dir: Path) -> dict[str, object]:
         raise BenchEvalError(f"Harbor task missing test.sh or Dockerfile under {task_dir}")
 
     test_sh = test_sh_path.read_text(encoding="utf-8")
-    uv_version, uvx_args = _extract_uvx_install_args(test_sh)
+    uv_version, packages = _extract_uvx_install_args(test_sh)
+    pkg_str = " ".join(packages)
     prebake_marker = "# --- BenchEval offline verifier pre-bake ---"
     dockerfile_text = dockerfile_path.read_text(encoding="utf-8")
     if prebake_marker not in dockerfile_text:
-        uvx_arg_str = " ".join(uvx_args)
         block = (
             f"{prebake_marker}\n"
-            "RUN apt-get update && apt-get install -y --no-install-recommends "
-            "curl ca-certificates && rm -rf /var/lib/apt/lists/* && \\\n"
-            f"    curl -LsSf https://astral.sh/uv/{uv_version}/install.sh | sh && \\\n"
-            f'    "$HOME/.local/bin/uvx" {uvx_arg_str} pytest --version'
+            "RUN (command -v python3 >/dev/null 2>&1 && "
+            "python3 -c 'import ensurepip, pip' >/dev/null 2>&1 || "
+            "(apt-get update && apt-get install -y --no-install-recommends "
+            "python3 python3-venv python3-pip && rm -rf /var/lib/apt/lists/*)) && \\\n"
+            f"    python3 -m venv {_VERIFIER_VENV_DIR} && \\\n"
+            f"    {_VERIFIER_VENV_DIR}/bin/pip install --no-cache-dir {pkg_str}"
         )
         dockerfile_path.write_text(
             _insert_dockerfile_block_before_final_workdir(dockerfile_text, block),
             encoding="utf-8",
         )
 
-    uvx_arg_str = " ".join(uvx_args)
     hardened_test_sh = (
         "#!/bin/bash\n"
         "set -uo pipefail\n\n"
-        'export PATH="${HOME}/.local/bin:${PATH}"\n'
-        "if ! command -v uv >/dev/null 2>&1; then\n"
-        "  apt-get update && apt-get install -y --no-install-recommends curl ca-certificates\n"
-        f"  curl -LsSf https://astral.sh/uv/{uv_version}/install.sh | sh\n"
-        '  export PATH="${HOME}/.local/bin:${PATH}"\n'
-        "fi\n\n"
         'if [ "$PWD" = "/" ]; then\n'
         '  echo "Error: No working directory set." >&2\n'
         "  exit 1\n"
         "fi\n\n"
-        f"if uvx --offline {uvx_arg_str} pytest --version >/dev/null 2>&1; then\n"
-        f"  uvx --offline {uvx_arg_str} \\\n"
-        "    pytest --ctrf /logs/verifier/ctrf.json /tests/test_outputs.py -rA\n"
+        f"if [ -x {_VERIFIER_VENV_DIR}/bin/pytest ]; then\n"
+        f"  {_VERIFIER_VENV_DIR}/bin/pytest "
+        "--ctrf /logs/verifier/ctrf.json /tests/test_outputs.py -rA\n"
+        "  rc=$?\n"
         "else\n"
-        f"  uvx {uvx_arg_str} \\\n"
+        '  export PATH="${HOME}/.local/bin:${PATH}"\n'
+        "  if ! command -v uv >/dev/null 2>&1; then\n"
+        "    apt-get update && apt-get install -y --no-install-recommends curl ca-certificates\n"
+        f"    curl -LsSf https://astral.sh/uv/{uv_version}/install.sh | sh\n"
+        '    export PATH="${HOME}/.local/bin:${PATH}"\n'
+        "  fi\n"
+        f"  uvx {' '.join(f'-w {p}' for p in packages)} \\\n"
         "    pytest --ctrf /logs/verifier/ctrf.json /tests/test_outputs.py -rA\n"
-        "fi\n"
-        "rc=$?\n\n"
+        "  rc=$?\n"
+        "fi\n\n"
         "if [ $rc -eq 0 ]; then\n"
         "  echo 1 > /logs/verifier/reward.txt\n"
         "else\n"
@@ -245,8 +281,9 @@ def harden_harbor_task_verifier(task_dir: Path) -> dict[str, object]:
     test_sh_path.chmod(test_sh_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     stripped_image = _strip_docker_image_from_task_toml(task_dir)
     return {
+        "verifier_venv": _VERIFIER_VENV_DIR,
+        "packages": list(packages),
         "uv_version": uv_version,
-        "uvx_args": list(uvx_args),
         "docker_image_stripped": stripped_image,
     }
 
@@ -297,17 +334,40 @@ def apply_harbor_allowlist(
     }
 
 
-def _mutate_fix_git(task_dir: Path) -> tuple[str, ...]:
+def _mutate_fix_git(task_dir: Path, *, prebuilt_image: str | None = None) -> tuple[str, ...]:
     dockerfile = task_dir / "environment" / "Dockerfile"
     setup_sh = task_dir / "environment" / "setup.sh"
     instruction = task_dir / "instruction.md"
     solve_sh = task_dir / "solution" / "solve.sh"
     test_py = task_dir / "tests" / "test_outputs.py"
 
-    df_text = dockerfile.read_text(encoding="utf-8").replace(
-        "WORKDIR /app/personal-site", "WORKDIR /app/site-repo"
-    )
-    dockerfile.write_text(df_text, encoding="utf-8")
+    if prebuilt_image:
+        dockerfile.write_text(
+            f"FROM {prebuilt_image}\n\n"
+            "RUN mv /app/personal-site /app/site-repo && \\\n"
+            "    cd /app/site-repo && \\\n"
+            '    git config user.email "author@example.com" && \\\n'
+            '    git config user.name "Site Maintainer" && \\\n'
+            "    git branch -m master release-main && \\\n"
+            '    echo "release prep" > .release-note && \\\n'
+            "    git add -A && \\\n"
+            '    git commit -m "Prepare site-repo release branch" && \\\n'
+            '    BASE_REV="$(git rev-parse release-main)" && \\\n'
+            "    git checkout HEAD~1 && \\\n"
+            "    cp /app/resources/patch_files/about.md ./_includes/about.md && \\\n"
+            "    cp /app/resources/patch_files/default.html ./_layouts/default.html && \\\n"
+            "    git add -A && \\\n"
+            '    git commit -m "Update personal site layout and bio" && \\\n'
+            "    git checkout release-main && \\\n"
+            '    git reset --hard "$BASE_REV"\n\n'
+            "WORKDIR /app/site-repo\n",
+            encoding="utf-8",
+        )
+    else:
+        df_text = dockerfile.read_text(encoding="utf-8").replace(
+            "WORKDIR /app/personal-site", "WORKDIR /app/site-repo"
+        )
+        dockerfile.write_text(df_text, encoding="utf-8")
     _strip_docker_image_from_task_toml(task_dir)
 
     setup_sh.write_text(
@@ -377,7 +437,10 @@ def _mutate_fix_git(task_dir: Path) -> tuple[str, ...]:
     )
 
 
-def _mutate_log_summary_date_ranges(task_dir: Path) -> tuple[str, ...]:
+def _mutate_log_summary_date_ranges(
+    task_dir: Path, *, prebuilt_image: str | None = None
+) -> tuple[str, ...]:
+    dockerfile = task_dir / "environment" / "Dockerfile"
     gen_path = task_dir / "environment" / "log_generator_deterministic.py"
     instruction = task_dir / "instruction.md"
     solve_sh = task_dir / "solution" / "solve.sh"
@@ -395,6 +458,16 @@ def _mutate_log_summary_date_ranges(task_dir: Path) -> tuple[str, ...]:
     )
     gen_text = gen_text.replace("days_back = 40", f"days_back = {days_back}")
     gen_path.write_text(gen_text, encoding="utf-8")
+    if prebuilt_image:
+        dockerfile.write_text(
+            f"FROM {prebuilt_image}\n\n"
+            "WORKDIR /app\n\n"
+            "RUN rm -rf /app/logs\n\n"
+            "COPY log_generator_deterministic.py /app/\n\n"
+            "RUN python3 /app/log_generator_deterministic.py && "
+            "rm -f /app/log_generator_deterministic.py\n",
+            encoding="utf-8",
+        )
     _strip_docker_image_from_task_toml(task_dir)
 
     inst_text = instruction.read_text(encoding="utf-8")
@@ -461,7 +534,10 @@ def _mutate_log_summary_date_ranges(task_dir: Path) -> tuple[str, ...]:
     )
 
 
-def _mutate_cobol_modernization(task_dir: Path) -> tuple[str, ...]:
+def _mutate_cobol_modernization(
+    task_dir: Path, *, prebuilt_image: str | None = None
+) -> tuple[str, ...]:
+    del prebuilt_image
     dockerfile = task_dir / "environment" / "Dockerfile"
     cbl_src = task_dir / "environment" / "src" / "program.cbl"
     cbl_new = task_dir / "environment" / "src" / "ledger.cbl"
@@ -542,7 +618,10 @@ def _mutate_cobol_modernization(task_dir: Path) -> tuple[str, ...]:
     )
 
 
-def _mutate_modernize_scientific_stack(task_dir: Path) -> tuple[str, ...]:
+def _mutate_modernize_scientific_stack(
+    task_dir: Path, *, prebuilt_image: str | None = None
+) -> tuple[str, ...]:
+    del prebuilt_image
     dockerfile = task_dir / "environment" / "Dockerfile"
     pyproject = task_dir / "environment" / "pyproject.toml"
     old_dir = task_dir / "environment" / "climate_analyzer"
@@ -665,7 +744,7 @@ def _mutate_modernize_scientific_stack(task_dir: Path) -> tuple[str, ...]:
     )
 
 
-def _mutate_overfull_hbox(task_dir: Path) -> tuple[str, ...]:
+def _mutate_overfull_hbox(task_dir: Path, *, prebuilt_image: str | None = None) -> tuple[str, ...]:
     dockerfile = task_dir / "environment" / "Dockerfile"
     instruction = task_dir / "instruction.md"
     solve_sh = task_dir / "solution" / "solve.sh"
@@ -689,19 +768,33 @@ def _mutate_overfull_hbox(task_dir: Path) -> tuple[str, ...]:
         if inp_src.exists():
             shutil.move(str(inp_src), str(inp_dst))
 
-    df_text = dockerfile.read_text(encoding="utf-8")
-    df_text = (
-        df_text.replace("COPY tests/main.tex .", "COPY tests/manuscript.tex .")
-        .replace("COPY tests/input.tex .", "COPY tests/body.tex .")
-        .replace("COPY tests/synonyms.txt .", "COPY tests/synonyms.txt .")
-    )
-    # Ensure python3 is available in image for solve_sh/tools without apt inside allowlist.
-    if "python3" not in df_text:
-        df_text = df_text.replace(
-            "texlive-latex-base=2023.20240207-1",
-            "texlive-latex-base=2023.20240207-1 python3",
+    if prebuilt_image:
+        dockerfile.write_text(
+            f"FROM {prebuilt_image}\n\n"
+            "WORKDIR /app\n\n"
+            "RUN rm -f /app/main.tex /app/input.tex && \\\n"
+            "    apt-get update && \\\n"
+            "    apt-get install -y --no-install-recommends "
+            "python3 python3-venv python3-pip && \\\n"
+            "    rm -rf /var/lib/apt/lists/*\n\n"
+            "COPY tests/manuscript.tex .\n"
+            "COPY tests/body.tex .\n"
+            "COPY tests/synonyms.txt .\n",
+            encoding="utf-8",
         )
-    dockerfile.write_text(df_text, encoding="utf-8")
+    else:
+        df_text = dockerfile.read_text(encoding="utf-8")
+        df_text = (
+            df_text.replace("COPY tests/main.tex .", "COPY tests/manuscript.tex .")
+            .replace("COPY tests/input.tex .", "COPY tests/body.tex .")
+            .replace("COPY tests/synonyms.txt .", "COPY tests/synonyms.txt .")
+        )
+        if "python3-venv" not in df_text:
+            df_text = df_text.replace(
+                "texlive-latex-base=2023.20240207-1",
+                "texlive-latex-base=2023.20240207-1 python3 python3-venv python3-pip",
+            )
+        dockerfile.write_text(df_text, encoding="utf-8")
     _strip_docker_image_from_task_toml(task_dir)
 
     inst_text = instruction.read_text(encoding="utf-8")
@@ -752,32 +845,27 @@ _MUTATORS = {
 }
 
 
-def mutate_harbor_task(
-    source_dir: Path,
-    output_dir: Path,
+def _finalize_tb_dir(
     *,
-    task_kind: str | None = None,
-    seed: str = DEFAULT_TB_MUTATE_SEED,
-    harden_verifier: bool = True,
-    allowed_hosts: Sequence[str] = (),
-    no_proxy_hosts: Sequence[str] = (),
+    src: Path,
+    out: Path,
+    kind: TbTaskKind,
+    seed: str,
+    mutations: list[str],
+    harden_verifier: bool,
+    use_prebuilt_base: bool,
+    python_base_image: str | None,
+    allowed_hosts: Sequence[str],
+    no_proxy_hosts: Sequence[str],
+    source_sha: str,
 ) -> TbVariantManifest:
-    """Copy a Harbor task, apply deterministic anti-memorization mutations, and harden egress."""
-    src = Path(source_dir)
-    out = Path(output_dir)
-    if not src.is_dir():
-        raise BenchEvalError(f"source Harbor task directory does not exist: {src}")
-    if out.exists():
-        raise BenchEvalError(f"mutated Harbor output directory already exists: {out}")
-
-    kind = _detect_task_kind(src, task_kind)
-    source_sha = _tree_sha256(src)
-    shutil.copytree(src, out, symlinks=False)
-
-    mutations = list(_MUTATORS[kind](out))
+    if python_base_image and not use_prebuilt_base:
+        if _rewrite_python_base_image(out / "environment" / "Dockerfile", python_base_image):
+            mutations.append(f"python base image -> {python_base_image}")
+            _strip_docker_image_from_task_toml(out)
     if harden_verifier:
         info = harden_harbor_task_verifier(out)
-        mutations.append(f"offline verifier pre-baked (uv=={info['uv_version']})")
+        mutations.append(f"offline verifier pre-baked ({info['verifier_venv']})")
     hosts = tuple(h.strip() for h in allowed_hosts if h.strip())
     no_proxy = tuple(h.strip() for h in no_proxy_hosts if h.strip())
     if hosts:
@@ -794,6 +882,8 @@ def mutate_harbor_task(
         seed=seed,
         mutations=tuple(mutations),
         harden_verifier=harden_verifier,
+        use_prebuilt_base=use_prebuilt_base,
+        python_base_image=python_base_image,
         allowed_hosts=hosts,
         no_proxy_hosts=effective_np,
         source_sha256=source_sha,
@@ -812,12 +902,107 @@ def mutate_harbor_task(
     return manifest
 
 
+def mutate_harbor_task(
+    source_dir: Path,
+    output_dir: Path,
+    *,
+    task_kind: str | None = None,
+    seed: str = DEFAULT_TB_MUTATE_SEED,
+    harden_verifier: bool = True,
+    use_prebuilt_base: bool = False,
+    python_base_image: str | None = None,
+    allowed_hosts: Sequence[str] = (),
+    no_proxy_hosts: Sequence[str] = (),
+) -> TbVariantManifest:
+    """Copy a Harbor task, apply deterministic anti-memorization mutations, and harden egress."""
+    src = Path(source_dir)
+    out = Path(output_dir)
+    if not src.is_dir():
+        raise BenchEvalError(f"source Harbor task directory does not exist: {src}")
+    if out.exists():
+        raise BenchEvalError(f"mutated Harbor output directory already exists: {out}")
+
+    kind = _detect_task_kind(src, task_kind)
+    source_sha = _tree_sha256(src)
+    shutil.copytree(src, out, symlinks=False)
+
+    orig_image = _read_docker_image_from_task_toml(out) if use_prebuilt_base else None
+    mutations = list(_MUTATORS[kind](out, prebuilt_image=orig_image))
+    if orig_image:
+        mutations.insert(0, f"prebuilt base image={orig_image}")
+    return _finalize_tb_dir(
+        src=src,
+        out=out,
+        kind=kind,
+        seed=seed,
+        mutations=mutations,
+        harden_verifier=harden_verifier,
+        use_prebuilt_base=bool(orig_image),
+        python_base_image=python_base_image,
+        allowed_hosts=allowed_hosts,
+        no_proxy_hosts=no_proxy_hosts,
+        source_sha=source_sha,
+    )
+
+
+def harden_canonical_harbor_task(
+    source_dir: Path,
+    output_dir: Path,
+    *,
+    task_kind: str | None = None,
+    use_prebuilt_base: bool = False,
+    python_base_image: str | None = None,
+    allowed_hosts: Sequence[str] = (),
+    no_proxy_hosts: Sequence[str] = (),
+) -> TbVariantManifest:
+    """Copy a canonical Harbor task without content mutation and harden base/verifier/egress."""
+    src = Path(source_dir)
+    out = Path(output_dir)
+    if not src.is_dir():
+        raise BenchEvalError(f"source Harbor task directory does not exist: {src}")
+    if out.exists():
+        raise BenchEvalError(f"hardened Harbor output directory already exists: {out}")
+
+    kind = _detect_task_kind(src, task_kind)
+    source_sha = _tree_sha256(src)
+    shutil.copytree(src, out, symlinks=False)
+
+    mutations: list[str] = ["canonical task preserved (no workspace mutation)"]
+    orig_image = _read_docker_image_from_task_toml(out) if use_prebuilt_base else None
+    if orig_image:
+        dockerfile = out / "environment" / "Dockerfile"
+        workdir_lines = [
+            ln.strip()
+            for ln in dockerfile.read_text(encoding="utf-8").splitlines()
+            if ln.strip().upper().startswith("WORKDIR ")
+        ]
+        final_workdir = workdir_lines[-1] if workdir_lines else "WORKDIR /app"
+        dockerfile.write_text(f"FROM {orig_image}\n\n{final_workdir}\n", encoding="utf-8")
+        _strip_docker_image_from_task_toml(out)
+        mutations.append(f"prebuilt base image={orig_image}")
+
+    return _finalize_tb_dir(
+        src=src,
+        out=out,
+        kind=kind,
+        seed="canonical",
+        mutations=mutations,
+        harden_verifier=True,
+        use_prebuilt_base=bool(orig_image),
+        python_base_image=python_base_image,
+        allowed_hosts=allowed_hosts,
+        no_proxy_hosts=no_proxy_hosts,
+        source_sha=source_sha,
+    )
+
+
 __all__ = [
     "DEFAULT_TB_MUTATE_SEED",
     "TB_VARIANT_MANIFEST_NAME",
     "TbTaskKind",
     "TbVariantManifest",
     "apply_harbor_allowlist",
+    "harden_canonical_harbor_task",
     "harden_harbor_task_verifier",
     "mutate_harbor_task",
 ]

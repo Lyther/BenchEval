@@ -25,6 +25,7 @@ from bencheval.exceptions import BenchEvalError
 from bencheval.tb_variants import (
     TB_VARIANT_MANIFEST_NAME,
     apply_harbor_allowlist,
+    harden_canonical_harbor_task,
     harden_harbor_task_verifier,
     mutate_harbor_task,
 )
@@ -66,14 +67,16 @@ def test_harden_and_allowlist_strips_docker_image_and_preserves_toml(tmp_path: P
     (task_dir / "tests" / "test_outputs.py").write_text("pass\n", encoding="utf-8")
 
     harden_info = harden_harbor_task_verifier(task_dir)
+    assert harden_info["verifier_venv"] == "/opt/bencheval-verifier"
     assert harden_info["uv_version"] == "0.9.5"
     assert harden_info["docker_image_stripped"] is True
 
     test_sh = (task_dir / "tests" / "test.sh").read_text(encoding="utf-8")
-    assert "uvx --offline -p 3.13 -w pytest==8.4.1 -w pytest-json-ctrf==0.3.5" in test_sh
+    assert "/opt/bencheval-verifier/bin/pytest" in test_sh
 
     df_text = (task_dir / "environment" / "Dockerfile").read_text(encoding="utf-8")
-    assert "uv/0.9.5/install.sh" in df_text
+    assert "python3 -m venv /opt/bencheval-verifier" in df_text
+    assert "pytest==8.4.1 pytest-json-ctrf==0.3.5" in df_text
     assert df_text.strip().endswith("WORKDIR /app/personal-site")
 
     allow_info = apply_harbor_allowlist(
@@ -228,3 +231,81 @@ def test_mutate_all_five_task_kinds_and_refuse_overwrite(tmp_path: Path) -> None
     assert "/app/body.tex" in test_outputs_oh
     assert "/app/manuscript.log" in test_outputs_oh
     assert "texlive-latex-base" not in test_outputs_oh
+
+
+def test_prebuilt_base_python_base_and_harden_canonical(tmp_path: Path) -> None:
+    # 1. Prebuilt base image on fix-git (mutate + canonical harden)
+    fg = tmp_path / "src" / "fix-git"
+    _write_common_harbor_shell(fg, workdir="/app/personal-site")
+    (fg / "environment" / "setup.sh").write_text("git checkout master\n", encoding="utf-8")
+    (fg / "instruction.md").write_text("help find git changes\n", encoding="utf-8")
+    (fg / "solution" / "solve.sh").write_text("git checkout master\n", encoding="utf-8")
+    (fg / "tests" / "test_outputs.py").write_text("assert True\n", encoding="utf-8")
+
+    fg_mut = tmp_path / "out" / "fix-git-mut"
+    mut_manifest = mutate_harbor_task(
+        fg,
+        fg_mut,
+        use_prebuilt_base=True,
+        allowed_hosts=("10.37.89.91",),
+    )
+    assert mut_manifest.use_prebuilt_base is True
+    mut_df = (fg_mut / "environment" / "Dockerfile").read_text(encoding="utf-8")
+    assert mut_df.splitlines()[0] == "FROM example/test:latest"
+    assert "python3 -m venv /opt/bencheval-verifier" in mut_df
+    assert mut_df.strip().endswith("WORKDIR /app/site-repo")
+
+    fg_canon = tmp_path / "out" / "fix-git-canon"
+    canon_manifest = harden_canonical_harbor_task(
+        fg,
+        fg_canon,
+        use_prebuilt_base=True,
+        allowed_hosts=("10.37.89.91",),
+    )
+    assert canon_manifest.seed == "canonical"
+    assert canon_manifest.use_prebuilt_base is True
+    assert (fg_canon / "instruction.md").read_text(encoding="utf-8") == "help find git changes\n"
+    assert (fg_canon / "solution" / "solve.sh").read_text(encoding="utf-8") == (
+        "git checkout master\n"
+    )
+    assert (fg_canon / "tests" / "test_outputs.py").read_text(encoding="utf-8") == "assert True\n"
+    canon_df = (fg_canon / "environment" / "Dockerfile").read_text(encoding="utf-8")
+    assert canon_df.splitlines()[0] == "FROM example/test:latest"
+    assert "python3 -m venv /opt/bencheval-verifier" in canon_df
+    assert canon_df.strip().endswith("WORKDIR /app/personal-site")
+    assert "/opt/bencheval-verifier/bin/pytest" in (fg_canon / "tests" / "test.sh").read_text(
+        encoding="utf-8"
+    )
+    canon_toml = tomllib.loads((fg_canon / "task.toml").read_text(encoding="utf-8"))
+    assert canon_toml["agent"]["network_mode"] == "allowlist"
+    assert canon_toml["agent"]["allowed_hosts"] == ["10.37.89.91"]
+    assert "docker_image" not in canon_toml["environment"]
+
+    # 2. Explicit python_base_image override on cobol-modernization
+    cb = tmp_path / "src" / "cobol-modernization"
+    _write_common_harbor_shell(cb)
+    (cb / "environment" / "Dockerfile").write_text(
+        "FROM python:3.13-slim-bookworm\nWORKDIR /app\n"
+        "COPY src/ /app/src/\nCOPY data/ /app/data/\n",
+        encoding="utf-8",
+    )
+    (cb / "environment" / "src").mkdir(parents=True, exist_ok=True)
+    (cb / "environment" / "data").mkdir(parents=True, exist_ok=True)
+    (cb / "environment" / "src" / "program.cbl").write_text("PROGRAM-ID. BOOKFORUM.\n")
+    (cb / "environment" / "src" / "INPUT.DAT").write_text("X\n")
+    for fn in ("ACCOUNTS.DAT", "BOOKS.DAT", "TRANSACTIONS.DAT"):
+        (cb / "environment" / "data" / fn).write_text("X")
+    (cb / "instruction.md").write_text("reimplement /app/src/program.cbl\n")
+    (cb / "solution" / "solve.sh").write_text("true\n")
+    (cb / "tests" / "test_outputs.py").write_text("pass\n")
+
+    cb_mut = tmp_path / "out" / "cobol-mut"
+    cb_manifest = mutate_harbor_task(
+        cb,
+        cb_mut,
+        python_base_image="python:3.12.11-slim-bookworm",
+    )
+    assert cb_manifest.python_base_image == "python:3.12.11-slim-bookworm"
+    cb_df = (cb_mut / "environment" / "Dockerfile").read_text(encoding="utf-8")
+    assert cb_df.splitlines()[0] == "FROM python:3.12.11-slim-bookworm"
+    assert "WORKDIR /app" in cb_df

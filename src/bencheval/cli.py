@@ -1323,6 +1323,8 @@ def _variant_tb_mutate(args: argparse.Namespace) -> int:
         task_kind=args.task_kind,
         seed=args.seed,
         harden_verifier=args.harden_verifier,
+        use_prebuilt_base=args.use_prebuilt_base,
+        python_base_image=args.python_base_image,
         allowed_hosts=allowed,
         no_proxy_hosts=no_proxy,
     )
@@ -1700,6 +1702,8 @@ def _build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
     )
+    v_tb.add_argument("--use-prebuilt-base", action="store_true")
+    v_tb.add_argument("--python-base-image", default=None)
     v_tb.set_defaults(handler=_variant_tb_mutate)
 
     return parser

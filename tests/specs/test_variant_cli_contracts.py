@@ -165,11 +165,13 @@ def test_cli_variant_gpqa_and_tb_mutate_roundtrip(
             str(out_tb),
             "--allowed-hosts",
             "10.37.89.91",
+            "--use-prebuilt-base",
         ]
     )
     assert rc2 == 0
     tb_payload = json.loads(capsys.readouterr().out)
     assert tb_payload["task_kind"] == "fix-git"
+    assert tb_payload["use_prebuilt_base"] is True
     assert tb_payload["allowed_hosts"] == ["10.37.89.91"]
     assert (out_tb / "tb-variant-manifest.json").is_file()
 
