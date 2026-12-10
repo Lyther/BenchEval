@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class ModelFamily(StrEnum):
     ANTHROPIC = "anthropic"
     BYTEDANCE = "bytedance"
+    DEEPSEEK = "deepseek"
     GOOGLE = "google"
     MINIMAX = "minimax"
     MISTRAL = "mistral"

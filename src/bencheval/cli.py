@@ -1072,6 +1072,264 @@ def _ui_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _prepare_variant_output_dir(path: Path) -> Path:
+    out_dir = Path(path)
+    if out_dir.is_symlink():
+        raise BenchEvalError(f"output_dir must not be a symlink: {out_dir}")
+    if out_dir.exists() and (not out_dir.is_dir() or any(out_dir.iterdir())):
+        raise BenchEvalError(f"output_dir already exists and is not empty: {out_dir}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    return out_dir
+
+
+def _run_mcqa_variant_cli(
+    args: argparse.Namespace,
+    *,
+    bench_name: str,
+    arms_requested: tuple[str, ...],
+    eval_fn,
+    summarize_fn,
+    instance_ids: tuple[str, ...] | None,
+) -> dict[str, object]:
+    out_dir = _prepare_variant_output_dir(Path(args.output_dir))
+    repo_root = Path.cwd()
+    by_arm = {}
+    for arm in arms_requested:
+        run_id = new_run_id()
+        evidence_path = out_dir / f"{arm}.evidence.jsonl"
+        artifacts_dir = out_dir / f"artifacts-{arm}"
+        by_arm[arm] = eval_fn(
+            arm=arm,
+            instance_ids=instance_ids,
+            output_path=evidence_path,
+            artifacts_dir=artifacts_dir,
+            repo_root=repo_root,
+            run_id=run_id,
+        )
+    summary = summarize_fn(
+        canonical_records=by_arm.get("canonical", ()),
+        optperm_records=by_arm.get("optperm-v1"),
+        nota_records=by_arm.get("nota-v1"),
+    )
+    payload: dict[str, object] = {
+        "benchmark": bench_name,
+        "model_id": args.model,
+        "provider_id": args.provider,
+        "seed": args.seed,
+        "max_workers": args.max_workers,
+        "arms": list(arms_requested),
+        "summary": summary,
+        "output_dir": str(out_dir.resolve()),
+    }
+    (out_dir / "summary.json").write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    return payload
+
+
+def _variant_cybermetric(args: argparse.Namespace) -> int:
+    from bencheval.cybermetric_adapter import (
+        cybermetric_identity_for,
+        load_pinned_cybermetric_dataset,
+        verify_attribution_files,
+        verify_cybermetric_dataset,
+    )
+    from bencheval.cybermetric_variants import (
+        CybermetricVariantKind,
+        run_cybermetric_variant_eval,
+        stratified_cybermetric_sample,
+        summarize_cybermetric_variants,
+    )
+
+    ident = cybermetric_identity_for()
+    if args.dataset_path is not None:
+        ds_path = Path(args.dataset_path)
+        dataset = verify_cybermetric_dataset(ds_path, identity=ident)
+        attribution = verify_attribution_files(ds_path.parent)
+    else:
+        dataset, attribution = load_pinned_cybermetric_dataset(ident)
+
+    sample_ids = (
+        stratified_cybermetric_sample(dataset, count=args.sample_size, seed=args.seed)
+        if args.sample_size is not None
+        else None
+    )
+    arms: tuple[CybermetricVariantKind, ...] = (
+        ("canonical", "optperm-v1", "nota-v1") if args.variant == "all" else (args.variant,)
+    )
+    payload = _run_mcqa_variant_cli(
+        args,
+        bench_name="cybermetric-500",
+        arms_requested=arms,
+        eval_fn=lambda *, arm, instance_ids, output_path, artifacts_dir, repo_root, run_id: (
+            run_cybermetric_variant_eval(
+                dataset=dataset,
+                attribution=attribution,
+                variant_kind=arm,
+                model_id=args.model,
+                provider_id=args.provider,
+                instance_ids=instance_ids,
+                seed=args.seed,
+                output_path=output_path,
+                artifacts_dir=artifacts_dir,
+                repo_root=repo_root,
+                run_id=run_id,
+                timeout_sec=args.timeout_sec,
+                max_workers=args.max_workers,
+            )
+        ),
+        summarize_fn=summarize_cybermetric_variants,
+        instance_ids=sample_ids,
+    )
+    sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+    return 0
+
+
+def _variant_gpqa(args: argparse.Namespace) -> int:
+    from bencheval.cybermetric_variants import CybermetricVariantKind
+    from bencheval.gpqa_variants import (
+        load_gpqa_diamond_dataset,
+        run_gpqa_variant_eval,
+        stratified_gpqa_sample,
+        summarize_gpqa_variants,
+    )
+
+    csv_path = Path(args.csv_path) if args.csv_path is not None else None
+    dataset = load_gpqa_diamond_dataset(csv_path, seed=args.seed)
+    sample_ids = (
+        stratified_gpqa_sample(dataset, count=args.sample_size, seed=args.seed)
+        if args.sample_size is not None
+        else None
+    )
+    arms: tuple[CybermetricVariantKind, ...] = (
+        ("canonical", "optperm-v1", "nota-v1") if args.variant == "all" else (args.variant,)
+    )
+    payload = _run_mcqa_variant_cli(
+        args,
+        bench_name="gpqa-diamond",
+        arms_requested=arms,
+        eval_fn=lambda *, arm, instance_ids, output_path, artifacts_dir, repo_root, run_id: (
+            run_gpqa_variant_eval(
+                dataset=dataset,
+                variant_kind=arm,
+                model_id=args.model,
+                provider_id=args.provider,
+                instance_ids=instance_ids,
+                seed=args.seed,
+                output_path=output_path,
+                artifacts_dir=artifacts_dir,
+                repo_root=repo_root,
+                run_id=run_id,
+                timeout_sec=args.timeout_sec,
+                max_workers=args.max_workers,
+            )
+        ),
+        summarize_fn=summarize_gpqa_variants,
+        instance_ids=sample_ids,
+    )
+    sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+    return 0
+
+
+def _parse_bfcl_instance_ids(raw: str | None) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    text = raw.strip()
+    if text.startswith("@"):
+        file_text = Path(text[1:]).read_text(encoding="utf-8")
+        if file_text.lstrip().startswith("["):
+            loaded = json.loads(file_text)
+            if not isinstance(loaded, list):
+                raise BenchEvalError("JSON instance id file must contain a list")
+            return tuple(str(item).strip() for item in loaded if str(item).strip())
+        return tuple(
+            tok.strip() for tok in file_text.replace(",", "\n").splitlines() if tok.strip()
+        )
+    return tuple(tok.strip() for tok in text.split(",") if tok.strip())
+
+
+def _variant_bfcl(args: argparse.Namespace) -> int:
+    from bencheval.bfcl_variants import (
+        load_param_reinst_recipes,
+        run_bfcl_variant_eval,
+        summarize_bfcl_variants,
+    )
+
+    recipes_path = Path(args.recipes_path) if args.recipes_path is not None else None
+    instance_ids = _parse_bfcl_instance_ids(args.instance_ids)
+    if not instance_ids:
+        if args.variant in ("bfcl-param-reinst-v1", "bfcl-param-reinst-alias-v1"):
+            instance_ids = tuple(r.instance_id for r in load_param_reinst_recipes(recipes_path))
+        else:
+            raise BenchEvalError(f"--instance-ids is required for BFCL variant {args.variant!r}")
+    out_dir = _prepare_variant_output_dir(Path(args.output_dir))
+    evidence_path = out_dir / f"{args.variant}.evidence.jsonl"
+    artifacts_dir = out_dir / "artifacts"
+    records = run_bfcl_variant_eval(
+        variant_kind=args.variant,
+        model_id=args.model,
+        provider_id=args.provider,
+        instance_ids=instance_ids,
+        output_path=evidence_path,
+        artifacts_dir=artifacts_dir,
+        repo_root=Path.cwd(),
+        run_id=new_run_id(),
+        seed=args.seed,
+        num_threads=args.num_threads,
+        recipes_path=recipes_path,
+    )
+    eligible = [r for r in records if r.counts_toward_pass_at_k is not False]
+    passed = sum(1 for r in eligible if r.primary_pass)
+    comparison = None
+    if args.canonical_evidence is not None:
+        canon_records = read_evidence_jsonl(Path(args.canonical_evidence))
+        comparison = summarize_bfcl_variants(
+            canonical_records=canon_records, variant_records=records
+        )
+    payload: dict[str, object] = {
+        "variant": args.variant,
+        "model_id": args.model,
+        "provider_id": args.provider,
+        "seed": args.seed,
+        "total": len(records),
+        "eligible": len(eligible),
+        "passed": passed,
+        "evidence_path": str(evidence_path.resolve()),
+        "comparison": comparison,
+    }
+    (out_dir / "summary.json").write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+    return 0
+
+
+def _variant_tb_mutate(args: argparse.Namespace) -> int:
+    from bencheval.tb_variants import mutate_harbor_task
+
+    allowed = (
+        tuple(h.strip() for h in args.allowed_hosts.split(",") if h.strip())
+        if args.allowed_hosts
+        else ()
+    )
+    no_proxy = (
+        tuple(h.strip() for h in args.no_proxy_hosts.split(",") if h.strip())
+        if args.no_proxy_hosts
+        else ()
+    )
+    manifest = mutate_harbor_task(
+        Path(args.task_dir),
+        Path(args.output_dir),
+        task_kind=args.task_kind,
+        seed=args.seed,
+        harden_verifier=args.harden_verifier,
+        allowed_hosts=allowed,
+        no_proxy_hosts=no_proxy,
+    )
+    sys.stdout.write(json.dumps(manifest.to_dict(), indent=2) + "\n")
+    return 0
+
+
 def _add_benchmark_list_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--category", choices=get_args(BenchmarkCategory), default=None)
@@ -1371,6 +1629,78 @@ def _build_parser() -> argparse.ArgumentParser:
     console.add_argument("--port", type=int, default=8090)
     console.add_argument("--no-open", action="store_true", help="Do not open the browser")
     console.set_defaults(handler=_ui_run)
+
+    variant = sub.add_parser("variant", help="Run diagnostic anti-pollution benchmark variants")
+    variant_sub = variant.add_subparsers(dest="variant_command", required=True)
+
+    v_cm = variant_sub.add_parser("cybermetric", help="Run CyberMetric-500 variants")
+    v_cm.add_argument(
+        "--variant",
+        choices=("canonical", "optperm-v1", "nota-v1", "all"),
+        default="all",
+    )
+    v_cm.add_argument("--model", required=True)
+    v_cm.add_argument("--provider", default=DEFAULT_PROVIDER_ID)
+    v_cm.add_argument("--seed", default="m-ap1-v1")
+    v_cm.add_argument("--sample-size", type=int, default=None)
+    v_cm.add_argument("--max-workers", type=int, default=16)
+    v_cm.add_argument("--timeout-sec", type=float, default=180.0)
+    v_cm.add_argument("--output-dir", required=True)
+    v_cm.add_argument("--dataset-path", default=None)
+    v_cm.set_defaults(handler=_variant_cybermetric)
+
+    v_gpqa = variant_sub.add_parser("gpqa", help="Run GPQA Diamond variants")
+    v_gpqa.add_argument(
+        "--variant",
+        choices=("canonical", "optperm-v1", "nota-v1", "all"),
+        default="all",
+    )
+    v_gpqa.add_argument("--model", required=True)
+    v_gpqa.add_argument("--provider", default=DEFAULT_PROVIDER_ID)
+    v_gpqa.add_argument("--seed", default="m-ap1-gpqa-v1")
+    v_gpqa.add_argument("--sample-size", type=int, default=None)
+    v_gpqa.add_argument("--max-workers", type=int, default=16)
+    v_gpqa.add_argument("--timeout-sec", type=float, default=180.0)
+    v_gpqa.add_argument("--output-dir", required=True)
+    v_gpqa.add_argument("--csv-path", default=None)
+    v_gpqa.set_defaults(handler=_variant_gpqa)
+
+    v_bfcl = variant_sub.add_parser("bfcl", help="Run BFCL v4 anti-memorization variants")
+    v_bfcl.add_argument(
+        "--variant",
+        choices=(
+            "canonical",
+            "bfcl-tool-alias-v1",
+            "bfcl-param-reinst-v1",
+            "bfcl-param-reinst-alias-v1",
+            "bfcl-tool-order-v1",
+            "live",
+        ),
+        required=True,
+    )
+    v_bfcl.add_argument("--model", required=True)
+    v_bfcl.add_argument("--provider", default=DEFAULT_PROVIDER_ID)
+    v_bfcl.add_argument("--seed", default="m-ap1-bfcl-v1")
+    v_bfcl.add_argument("--instance-ids", default=None)
+    v_bfcl.add_argument("--recipes-path", default=None)
+    v_bfcl.add_argument("--num-threads", type=int, default=16)
+    v_bfcl.add_argument("--output-dir", required=True)
+    v_bfcl.add_argument("--canonical-evidence", default=None)
+    v_bfcl.set_defaults(handler=_variant_bfcl)
+
+    v_tb = variant_sub.add_parser("tb-mutate", help="Mutate and harden a Harbor TB task")
+    v_tb.add_argument("--task-dir", required=True)
+    v_tb.add_argument("--output-dir", required=True)
+    v_tb.add_argument("--task-kind", default=None)
+    v_tb.add_argument("--seed", default="m-ap1-tb-v1")
+    v_tb.add_argument("--allowed-hosts", default=None)
+    v_tb.add_argument("--no-proxy-hosts", default=None)
+    v_tb.add_argument(
+        "--harden-verifier",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    v_tb.set_defaults(handler=_variant_tb_mutate)
 
     return parser
 

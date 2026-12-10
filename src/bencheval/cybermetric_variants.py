@@ -12,15 +12,16 @@ dataset while preserving the exact ``cybermetric-evaluator-v1`` prompt, parser,
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from bencheval.access_evidence import model_only_access
 from bencheval.backends import LOCAL_BACKEND
@@ -91,6 +92,38 @@ _SELF_REFERENTIAL_PATTERN = re.compile(
 )
 
 
+class QuestionDataset(Protocol):
+    """Protocol satisfied by any dataset exposing ``CybermetricQuestion`` items."""
+
+    @property
+    def questions(self) -> tuple[CybermetricQuestion, ...]: ...
+
+
+def execute_items_ordered[ItemT, ResultT](
+    items: Sequence[ItemT],
+    *,
+    worker_fn: Callable[[ItemT], ResultT],
+    max_workers: int = 1,
+) -> Iterator[tuple[ItemT, ResultT]]:
+    """Run ``worker_fn`` serially or in a thread pool and yield in original order."""
+    if max_workers < 1:
+        raise BenchEvalError(f"max_workers must be >= 1, got {max_workers}")
+    if max_workers == 1 or len(items) <= 1:
+        for item in items:
+            yield item, worker_fn(item)
+        return
+    pool_size = min(max_workers, len(items))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=pool_size) as executor:
+        future_to_idx = {executor.submit(worker_fn, item): idx for idx, item in enumerate(items)}
+        ordered: list[ResultT | None] = [None] * len(items)
+        for fut in concurrent.futures.as_completed(future_to_idx):
+            idx = future_to_idx[fut]
+            ordered[idx] = fut.result()
+    for item, result in zip(items, ordered, strict=True):
+        assert result is not None
+        yield item, result
+
+
 @dataclass(frozen=True, slots=True)
 class CybermetricVariantItem:
     """One transformed question paired back to its canonical source record."""
@@ -151,7 +184,7 @@ def _apply_permutation(
 
 
 def build_optperm_variant(
-    dataset: CybermetricDataset,
+    dataset: QuestionDataset,
     *,
     seed: str = DEFAULT_VARIANT_SEED,
     instance_ids: Sequence[str] | None = None,
@@ -189,7 +222,7 @@ def build_optperm_variant(
 
 
 def build_nota_variant(
-    dataset: CybermetricDataset,
+    dataset: QuestionDataset,
     *,
     seed: str = DEFAULT_VARIANT_SEED,
     instance_ids: Sequence[str] | None = None,
@@ -276,7 +309,7 @@ def build_nota_variant(
 
 
 def build_cybermetric_variant(
-    dataset: CybermetricDataset,
+    dataset: QuestionDataset,
     *,
     variant_kind: CybermetricVariantKind,
     seed: str = DEFAULT_VARIANT_SEED,
@@ -308,7 +341,7 @@ def build_cybermetric_variant(
 
 
 def _select_questions(
-    dataset: CybermetricDataset, instance_ids: Sequence[str]
+    dataset: QuestionDataset, instance_ids: Sequence[str]
 ) -> dict[str, CybermetricQuestion]:
     by_id = {q.instance_id: q for q in dataset.questions}
     missing = [iid for iid in instance_ids if iid not in by_id]
@@ -318,7 +351,7 @@ def _select_questions(
 
 
 def stratified_cybermetric_sample(
-    dataset: CybermetricDataset,
+    dataset: QuestionDataset,
     *,
     count: int,
     seed: str = DEFAULT_VARIANT_SEED,
@@ -412,9 +445,12 @@ def run_cybermetric_variant_eval(
     execution_profile: ExecutionProfile = "E3",
     timeout_sec: float = 120.0,
     run_wall_sec: float | None = None,
+    max_workers: int = 1,
     request_runner: CybermetricRequestRunner | None = None,
 ) -> tuple[EvidenceRecord, ...]:
     """Execute a CyberMetric variant and write diagnostic ``EvidenceRecord`` JSONL."""
+    if max_workers < 1:
+        raise BenchEvalError(f"max_workers must be >= 1, got {max_workers}")
     build = build_cybermetric_variant(
         dataset, variant_kind=variant_kind, seed=seed, instance_ids=instance_ids
     )
@@ -471,8 +507,9 @@ def run_cybermetric_variant_eval(
         import time
 
         run_deadline = None if run_wall_sec is None else time.monotonic() + run_wall_sec
-        for item in build.items:
-            outcome = evaluate_question(
+
+        def _run_one(item: CybermetricVariantItem) -> CybermetricInstanceOutcome:
+            return evaluate_question(
                 item.question,
                 api_model=binding.api_model,
                 launch=launch,
@@ -480,6 +517,12 @@ def run_cybermetric_variant_eval(
                 timeout_sec=timeout_sec,
                 run_deadline=run_deadline,
             )
+
+        for item, outcome in execute_items_ordered(
+            build.items,
+            worker_fn=_run_one,
+            max_workers=max_workers,
+        ):
             attempt_file = f"{item.question.instance_id}.json"
             write_text_at_exclusive(
                 attempts_fd,
@@ -566,6 +609,41 @@ def _rel_to(path: Path, repo_root: Path) -> str:
         return str(path.resolve())
 
 
+def _paired_comparison_stats(
+    canon_elig: Mapping[str, EvidenceRecord],
+    variant_elig: Mapping[str, EvidenceRecord],
+    *,
+    variant_key: str,
+) -> dict[str, object]:
+    shared_ids = sorted(set(canon_elig) & set(variant_elig))
+    canon_only = sum(
+        1
+        for tid in shared_ids
+        if canon_elig[tid].primary_pass and not variant_elig[tid].primary_pass
+    )
+    var_only = sum(
+        1
+        for tid in shared_ids
+        if not canon_elig[tid].primary_pass and variant_elig[tid].primary_pass
+    )
+    s_c = sum(1 for tid in shared_ids if canon_elig[tid].primary_pass)
+    s_v = sum(1 for tid in shared_ids if variant_elig[tid].primary_pass)
+    sc_r, sc_lo, sc_hi = wilson(s_c, len(shared_ids))
+    sv_r, sv_lo, sv_hi = wilson(s_v, len(shared_ids))
+    delta = (sv_r - sc_r) if shared_ids else 0.0
+    diff_ci = (
+        newcombe_diff(sc_r, sc_lo, sc_hi, sv_r, sv_lo, sv_hi, delta) if shared_ids else (0.0, 0.0)
+    )
+    return {
+        "shared_n": len(shared_ids),
+        "paired_delta": round(delta, 6) if shared_ids else None,
+        "newcombe_95": [round(diff_ci[0], 6), round(diff_ci[1], 6)] if shared_ids else None,
+        "canonical_only_pass": canon_only,
+        variant_key: var_only,
+        "exact_binomial_p": round(exact_binomial_two_sided(canon_only, var_only), 6),
+    }
+
+
 def summarize_cybermetric_variants(
     *,
     canonical_records: Sequence[EvidenceRecord],
@@ -595,46 +673,21 @@ def summarize_cybermetric_variants(
 
     if optperm_records is not None:
         opt_elig = {r.task_id: r for r in optperm_records if eligible_for_pass_at_k(r)}
-        shared_ids = sorted(set(canon_elig) & set(opt_elig))
         o_pass = sum(1 for r in opt_elig.values() if r.primary_pass)
         o_n = len(opt_elig)
         o_rate, o_lo, o_hi = wilson(o_pass, o_n)
-        canon_only = sum(
-            1
-            for tid in shared_ids
-            if canon_elig[tid].primary_pass and not opt_elig[tid].primary_pass
-        )
-        opt_only = sum(
-            1
-            for tid in shared_ids
-            if not canon_elig[tid].primary_pass and opt_elig[tid].primary_pass
-        )
-        s_c = sum(1 for tid in shared_ids if canon_elig[tid].primary_pass)
-        s_o = sum(1 for tid in shared_ids if opt_elig[tid].primary_pass)
-        sc_r, sc_lo, sc_hi = wilson(s_c, len(shared_ids))
-        so_r, so_lo, so_hi = wilson(s_o, len(shared_ids))
-        delta = (so_r - sc_r) if shared_ids else 0.0
-        diff_ci = (
-            newcombe_diff(sc_r, sc_lo, sc_hi, so_r, so_lo, so_hi, delta)
-            if shared_ids
-            else (0.0, 0.0)
-        )
         wrong_rows = [r for r in opt_elig.values() if not r.primary_pass]
         echoed_wrong = sum(
             1 for r in wrong_rows if r.adapter_metadata.get("echoed_canonical_letter") == "true"
         )
+        paired_opt = _paired_comparison_stats(canon_elig, opt_elig, variant_key="optperm_only_pass")
         summary["optperm_v1"] = {
             "total": len(optperm_records),
             "eligible": o_n,
             "passed": o_pass,
             "pass_rate": round(o_rate, 6) if o_n else None,
             "wilson_95": [round(o_lo, 6), round(o_hi, 6)] if o_n else None,
-            "shared_n": len(shared_ids),
-            "paired_delta": round(delta, 6) if shared_ids else None,
-            "newcombe_95": [round(diff_ci[0], 6), round(diff_ci[1], 6)] if shared_ids else None,
-            "canonical_only_pass": canon_only,
-            "optperm_only_pass": opt_only,
-            "exact_binomial_p": round(exact_binomial_two_sided(canon_only, opt_only), 6),
+            **paired_opt,
             "wrong_count": len(wrong_rows),
             "echoed_canonical_letter_on_wrong": echoed_wrong,
             "echo_rate_on_wrong": round(echoed_wrong / len(wrong_rows), 6) if wrong_rows else None,
@@ -647,7 +700,8 @@ def summarize_cybermetric_variants(
         }
 
     if nota_records is not None:
-        nota_elig = [r for r in nota_records if eligible_for_pass_at_k(r)]
+        nota_elig_by_id = {r.task_id: r for r in nota_records if eligible_for_pass_at_k(r)}
+        nota_elig = list(nota_elig_by_id.values())
         present = [r for r in nota_elig if r.adapter_metadata.get("nota_arm") == "true_present"]
         absent = [r for r in nota_elig if r.adapter_metadata.get("nota_arm") == "true_absent"]
         pres_pass = sum(1 for r in present if r.primary_pass)
@@ -658,12 +712,16 @@ def summarize_cybermetric_variants(
         false_pos_nota = sum(1 for r in present if r.adapter_metadata.get("picked_nota") == "true")
         n_pass = sum(1 for r in nota_elig if r.primary_pass)
         n_rate, n_lo, n_hi = wilson(n_pass, len(nota_elig))
+        paired_nota = _paired_comparison_stats(
+            canon_elig, nota_elig_by_id, variant_key="nota_only_pass"
+        )
         summary["nota_v1"] = {
             "total": len(nota_records),
             "eligible": len(nota_elig),
             "passed": n_pass,
             "pass_rate": round(n_rate, 6) if nota_elig else None,
             "wilson_95": [round(n_lo, 6), round(n_hi, 6)] if nota_elig else None,
+            **paired_nota,
             "true_present_n": len(present),
             "true_present_passed": pres_pass,
             "true_present_rate": round(pres_rate, 6) if present else None,
@@ -695,9 +753,11 @@ __all__ = [
     "CybermetricVariantItem",
     "CybermetricVariantKind",
     "NotaArm",
+    "QuestionDataset",
     "build_cybermetric_variant",
     "build_nota_variant",
     "build_optperm_variant",
+    "execute_items_ordered",
     "is_self_referential_question",
     "run_cybermetric_variant_eval",
     "stratified_cybermetric_sample",
