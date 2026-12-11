@@ -1259,7 +1259,7 @@ def _variant_bfcl(args: argparse.Namespace) -> int:
     instance_ids = _parse_bfcl_instance_ids(args.instance_ids)
     if not instance_ids:
         if args.variant in ("bfcl-param-reinst-v1", "bfcl-param-reinst-alias-v1"):
-            instance_ids = tuple(r.instance_id for r in load_param_reinst_recipes(recipes_path))
+            instance_ids = tuple(r.id for r in load_param_reinst_recipes(recipes_path))
         else:
             raise BenchEvalError(f"--instance-ids is required for BFCL variant {args.variant!r}")
     out_dir = _prepare_variant_output_dir(Path(args.output_dir))

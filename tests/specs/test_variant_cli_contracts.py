@@ -228,3 +228,25 @@ def test_cli_variant_bfcl_and_cybermetric_dispatch(
     out = json.loads(capsys.readouterr().out)
     assert out["passed"] == 1
     assert out["eligible"] == 1
+
+    # Verify param-reinst without --instance-ids resolves default 17 recipe IDs via `.id`
+    seen.clear()
+    pr_out = tmp_path / "cli-bfcl-param-reinst"
+    rc_pr = cli_main(
+        [
+            "variant",
+            "bfcl",
+            "--variant",
+            "bfcl-param-reinst-v1",
+            "--model",
+            "deepseek-v4.1-flash-fc",
+            "--output-dir",
+            str(pr_out),
+        ]
+    )
+    assert rc_pr == 0
+    assert seen["variant_kind"] == "bfcl-param-reinst-v1"
+    resolved_ids = seen["instance_ids"]
+    assert isinstance(resolved_ids, tuple)
+    assert len(resolved_ids) == 17
+    capsys.readouterr()
