@@ -1,0 +1,240 @@
+{
+  "audit_replay": {
+    "byte_identical_members": [
+      "audit-receipt.json",
+      "audit.py",
+      "decisions.json",
+      "family-packet.jsonl",
+      "inventory.json",
+      "mechanical-mismatches.json",
+      "native-probes.jsonl",
+      "sibling-links.json",
+      "sibling-screen.json"
+    ],
+    "original_archive_sha256": "0a107b05a6a6c91d4480c6ac0c736afb75750fcb892b86de32c8126e286cfc1a",
+    "replay_root": "/home/lizhao.1337/bencheval-bm02-independent-audit-replay-20260924"
+  },
+  "date": "2026-09-24",
+  "kind": "bfcl-development-audit-crosscheck/0.1",
+  "private_packet": {
+    "host": "dev-box-cpu",
+    "members": 6,
+    "path": "/home/lizhao.1337/bencheval-bm02-audit-crosscheck-20260924-r2/retained-crosscheck-packet.tar.gz",
+    "sha256": "a46f43870a8461128b512c76bfa93aa0b49bf622be03286ccc932faae033f2d9"
+  },
+  "result": {
+    "accepted": 267,
+    "additional_diagnostics": [
+      {
+        "call": "[calculate_gcd(num1=128, num2=256)]",
+        "case": "gcd_default",
+        "predicted_native_valid": true,
+        "result": {
+          "error": [],
+          "error_type": "simple_function_checker:unclear",
+          "valid": true
+        },
+        "source_id": "multiple_35"
+      },
+      {
+        "call": "[calculate_gcd(num1=128, num2=256, algorithm='binary')]",
+        "case": "gcd_binary",
+        "predicted_native_valid": false,
+        "result": {
+          "error": [
+            "Invalid value for parameter 'algorithm': 'binary'. Expected one of ['euclidean', '']. Case insensitive."
+          ],
+          "error_type": "value_error:string",
+          "valid": false
+        },
+        "source_id": "multiple_35"
+      },
+      {
+        "call": "[calculate_gcd(num1=256, num2=128)]",
+        "case": "gcd_swapped_operands",
+        "predicted_native_valid": false,
+        "result": {
+          "error": [
+            "Invalid value for parameter 'num1': 256. Expected one of [128]."
+          ],
+          "error_type": "value_error:others",
+          "valid": false
+        },
+        "source_id": "multiple_35"
+      }
+    ],
+    "archive_member_counts": {
+      "allocation": 8,
+      "audit": 9,
+      "development": 13,
+      "extension": 9
+    },
+    "archive_sha256": {
+      "allocation": "ffdb4320bfc14b44b429b22aa0f716768b09d25910e68890f101522337e5fac2",
+      "audit": "0a107b05a6a6c91d4480c6ac0c736afb75750fcb892b86de32c8126e286cfc1a",
+      "development": "eaed90d53f98bd44d8c4393684b32b54ca51e7f1c0d01781b12dd483a0f8f04a",
+      "extension": "27d6b1c5b548e1dd3be4fec52afaa6104a8cc6d39916547adb6042a352dc6947"
+    },
+    "bfcl_eval": "2026.3.23",
+    "direct_capacity": {
+      "excluded_not_linked": 4,
+      "linked_extra_groups": 35,
+      "own_groups": 19,
+      "remaining": 78
+    },
+    "families": 19,
+    "limits": [
+      "No new sibling equivalences inferred; closure uses the retained declared links only.",
+      "Constructed calls are checker diagnostics, not model responses or E2E.",
+      "No model screening, training, provider call or confirmation allocation."
+    ],
+    "mismatches": 0,
+    "native_probes_replayed": 955,
+    "optional_changed_bindings": [
+      {
+        "call": 1,
+        "parameter": "atm_pressure",
+        "source_id": "parallel_102"
+      }
+    ],
+    "pins_verified": {
+      "data/BFCL_v4_multiple.json": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+      "data/BFCL_v4_parallel.json": "19f51a82eff42e5d62541aa500115a056eb78f437c2ba1f10415fd7c8e5dda84",
+      "data/BFCL_v4_parallel_multiple.json": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+      "data/BFCL_v4_simple_python.json": "82dd63ba502eb2520c6b5d1d9a5c4b590e03ff261565175561f6228a367d1991",
+      "data/possible_answer/BFCL_v4_multiple.json": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+      "data/possible_answer/BFCL_v4_parallel.json": "8a6aa19c1adddc6a5a2f7e40f9dbf30cc7e95815e7b830c90589ab318229e0f0",
+      "data/possible_answer/BFCL_v4_parallel_multiple.json": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3",
+      "data/possible_answer/BFCL_v4_simple_python.json": "90cd5bc653690ee8e459b5b3f3fc9458606f7f3fcbf795bb51b7dc581f8c86dc",
+      "eval_checker/ast_eval/ast_checker.py": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538",
+      "model_handler/utils.py": "f78fd3edce603b333dc9a88ee2c041dc547d51f71aa449ffebc044c4b1e353f3"
+    },
+    "proposed_revision": {
+      "candidate_category_counts": {
+        "multiple": 3,
+        "parallel": 3,
+        "parallel_multiple": 3,
+        "simple_python": 8
+      },
+      "candidate_items": 17,
+      "candidate_reserved_groups": 48,
+      "conservative_partition_components": [
+        [
+          "multiple_133",
+          "multiple_49",
+          "parallel_69",
+          "parallel_multiple_58",
+          "parallel_multiple_62",
+          "simple_python_114",
+          "simple_python_155"
+        ],
+        [
+          "multiple_150"
+        ],
+        [
+          "parallel_16"
+        ],
+        [
+          "parallel_19"
+        ],
+        [
+          "parallel_multiple_44"
+        ],
+        [
+          "simple_python_100"
+        ],
+        [
+          "simple_python_129"
+        ],
+        [
+          "simple_python_134"
+        ],
+        [
+          "simple_python_150"
+        ],
+        [
+          "simple_python_18"
+        ],
+        [
+          "simple_python_42"
+        ]
+      ],
+      "development_only_via_known_history": [
+        "multiple_133",
+        "multiple_49",
+        "parallel_69",
+        "parallel_multiple_58",
+        "parallel_multiple_62",
+        "simple_python_114",
+        "simple_python_155"
+      ],
+      "known_history_groups": 39,
+      "note": "Retain original 28 review rows; no replacement or new source audit. This is not a frozen allocation or launch protocol.",
+      "upper_remaining_if_candidates_used": 79,
+      "withheld": {
+        "multiple_35": "schema-supported binary GCD rejected by the native accepted-answer set",
+        "parallel_102": "only changed binding is optional; violates mitigation-contract required-slot invariant"
+      }
+    },
+    "rejected": 688,
+    "transitive_capacity": {
+      "category_marginal": {
+        "multiple": 15,
+        "parallel": 29,
+        "parallel_multiple": 14,
+        "simple_python": 45
+      },
+      "excluded_not_touched": 4,
+      "remaining": 78,
+      "touched": 54
+    },
+    "transitive_components_of_admitted_items": [
+      [
+        "multiple_133",
+        "multiple_49",
+        "parallel_69",
+        "parallel_multiple_58",
+        "parallel_multiple_62",
+        "simple_python_114",
+        "simple_python_155"
+      ],
+      [
+        "multiple_150"
+      ],
+      [
+        "multiple_35"
+      ],
+      [
+        "parallel_102"
+      ],
+      [
+        "parallel_16"
+      ],
+      [
+        "parallel_19"
+      ],
+      [
+        "parallel_multiple_44"
+      ],
+      [
+        "simple_python_100"
+      ],
+      [
+        "simple_python_129"
+      ],
+      [
+        "simple_python_134"
+      ],
+      [
+        "simple_python_150"
+      ],
+      [
+        "simple_python_18"
+      ],
+      [
+        "simple_python_42"
+      ]
+    ],
+    "variants": 57
+  }
+}

@@ -1,0 +1,1146 @@
+{
+  "date": "2026-09-28",
+  "kind": "functional-math-campaign-receipt/0.1",
+  "status": "delivered for acceptance as a retained descriptive screen with disclosed protocol deviations; MC2.2 ran all four cells once and no cell met the frozen eligibility rule, so fresh audit and training stopped as the rule requires; both routes' inference numerics passed every frozen check on the 60 actual screen measurements; the synthetic-row route checks are engineering diagnostics; adapter and training qualification did not run",
+  "revision": {
+    "date": "2026-09-29",
+    "after": "peer#3 qa-review rounds 1 and 2 of the delivery: round 1 REJECTED with F001 (campaign accounting and freeze chronology), F002 (synthetic diagnostics promoted to route qualification) and F003 (rejected lanes presented as awaiting decisions only); round 2 closed F002 and F003 and ruled the engineering adapter updates outside the assigned training schedule",
+    "packet_unchanged": true,
+    "changed": [
+      "report and receipt only"
+    ]
+  },
+  "assignment": {
+    "path": "docs/context/math-calibration-campaign-assignment-20260928.md",
+    "commit": "6c9fd0b",
+    "sha256": "1a50b48e7d09bf04ccb876cffcd0820a2499995319ffc9c4cd5576df803a2cbf"
+  },
+  "packet": {
+    "path": "dev-box-cpu:/home/lizhao.1337/bencheval-math-mc2-campaign-20260928-packet.tar.gz",
+    "mirror": "dev-box-gpu:/home/lizhao.1337/bencheval-math-mc2-campaign-20260928-packet.tar.gz",
+    "sha256": "e131659b3f6295bb2df8b1cb991b47a2c20f977d86089810441d2807e12f96a0",
+    "files": 357,
+    "bytes": 1202171,
+    "root": "bencheval-math-mc2-campaign-20260928-packet/",
+    "excluded": [
+      {
+        "path": "work/.venv",
+        "holds": "campaign interpreter environment",
+        "pinned_by": "work/mc21-env-a1/env-receipt.json, bound by the screen bundle",
+        "files": 21565,
+        "bytes": 7340358076
+      },
+      {
+        "path": "work/downloads",
+        "holds": "MC1 baseline and BM1.1 successor-source input packets, preserved at their own paths",
+        "pinned_by": "mc2pins.MC1_PACKET and mc2pins.SOURCE_PACKET",
+        "files": 2,
+        "bytes": 2016834
+      },
+      {
+        "path": "work/env/wheelhouse",
+        "holds": "wheels the campaign environment was installed from",
+        "pinned_by": "work/env/wheel-selection.json, whose digest the environment receipt records",
+        "files": 44,
+        "bytes": 4109079445
+      },
+      {
+        "path": "work/env/wheels",
+        "holds": "bitsandbytes wheel the campaign environment was installed from",
+        "pinned_by": "work/mc21-env-a1/env-receipt.json (bitsandbytes.wheel_sha256)",
+        "files": 1,
+        "bytes": 60651714
+      },
+      {
+        "path": "work/mc21-replay-a1/amend/__pycache__",
+        "holds": "bytecode or tool cache",
+        "pinned_by": "nothing; regenerable",
+        "files": 1,
+        "bytes": 2715
+      },
+      {
+        "path": "work/model-7b",
+        "holds": "prepared qwen2.5-7b-instruct checkpoint",
+        "pinned_by": "work/mc21-model-a2/model-receipt.json",
+        "files": 14,
+        "bytes": 15242807270
+      },
+      {
+        "path": "work/scripts/.pytest_cache",
+        "holds": "bytecode or tool cache",
+        "pinned_by": "nothing; regenerable",
+        "files": 5,
+        "bytes": 1244
+      },
+      {
+        "path": "work/scripts/.ruff_cache",
+        "holds": "bytecode or tool cache",
+        "pinned_by": "nothing; regenerable",
+        "files": 5,
+        "bytes": 1490
+      },
+      {
+        "path": "work/scripts/__pycache__",
+        "holds": "bytecode or tool cache",
+        "pinned_by": "nothing; regenerable",
+        "files": 22,
+        "bytes": 403294
+      },
+      {
+        "path": "work/scripts/tests/__pycache__",
+        "holds": "bytecode or tool cache",
+        "pinned_by": "nothing; regenerable",
+        "files": 20,
+        "bytes": 277895
+      }
+    ]
+  },
+  "gpu_working_copy": "dev-box-gpu:/home/lizhao.1337/bencheval-math-mc2-campaign-20260928/",
+  "inputs": {
+    "mc0_packet_sha256": "e74f035e0b6ca61fa19cc69ed850fdd50ceb4b447d1cadf795755df555f5e5f4",
+    "mc1_packet_sha256": "4cebcfbf497b0dd48bb88c29f202d9cf29a0b2e3decc5cd15393d1a3923b1b03",
+    "successor_source_packet_sha256": "df4372acdc9eab1c8a8ad77ade1cb10e108da9a9ee183910f8c280d2f55581a6",
+    "native_matcher_sha256": "f7efc49d799f0f57c67b9edc64972d1202a760fe95152864acb250cb5d058195",
+    "native_helpers_sha256": "24429faded0b50662a9207e155a78ce1b0d1717f93b6c1baa9d1a42962e4c702",
+    "retained_model_receipt_sha256": "ac6bcca9400a042ead16b68ba0e1281f46fc012ba6668ea542c82d4bc375a4d8",
+    "retained_environment_lock_sha256": "a2d947628e34fce5d35c7f061001b2b7e86c7e0d1c0f3a934212a51660c59d45",
+    "chat_template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+    "p1_system_sha256": "086df67383b6c17dd5939bf83eb4579624df84558b420fef086e5bb225453665"
+  },
+  "scripts_sha256": {
+    "executed": {
+      "mc2lib.py": "6d152f705799355e47ef7b50008bb51f4a2d8214b9a79fcb6bcd4200bb24627a",
+      "mc2pins.py": "01148eaad56eb7eba19b6104253837e388cf5053f8333fde19828067f3bed719",
+      "mc21_population.py": "14284a004aa42a115a492fb7d349a3bcbf38de708e315ca94aabda184c0e2e2f",
+      "mc21_tokens.py": "c7fa3a39793f4bad62e80e3527a05ee3b15e1e8d4cb551529da06b028740977a",
+      "mc21_replay.py": "eb3e631a6adce7e6e0e854617a1d2d2693ca9b0d9f5b795720da73fa648f7667",
+      "mc21_env.py": "4bb16f8601ff47ed03bdb2f6ecb2096afe5e89a764201256178bf1ed09ba70ac",
+      "mc21_model.py": "09ce49478cecbf9b70b6940966b2721fa7932fb2d24d6a3fdb0fc4e5c7f78680",
+      "mc21_plan.py": "a5ed4994f6df9b5892d02d6df597960a33aa1a8ebc35c05143b51db2f262f669",
+      "mc21_freeze.py": "1aee166da5208dce3906dd502742ef3e14f11d8e009b1e634f8ead9c84a5d85c",
+      "mc22_screen.py": "646a33f083207a38d8b4fbcad71bfc056268150c8f6dba9ab12a77d64ffc0d6d",
+      "mc22_verify.py": "6b24d25b8bca4ffc4ab67c846b24ea3022b30231f8c1a5ee639c98b64e5d863b",
+      "mc22_select.py": "48412542e928917c0d077f961d6e41c01826b8e96ee1404ed3a75b329dd64f5f",
+      "gpu_stage.sh": "fbb8a7340f8f6d6af9f391798625bd8c9c39e8b333e7d366b379e20eab4cbf70"
+    },
+    "post_screen": {
+      "mc2lib.py": "6d152f705799355e47ef7b50008bb51f4a2d8214b9a79fcb6bcd4200bb24627a",
+      "mc2pins.py": "c3d238655b90ac3ff0370c063b00c5c09f3717286f5b075f6fd0ceff9ab66e21",
+      "mc22_select.py": "48412542e928917c0d077f961d6e41c01826b8e96ee1404ed3a75b329dd64f5f",
+      "mc22_analysis.py": "d0bbaa56c828bf3c189a799e156d9efd9632fbb41ac6e9710f752c595cb93b54",
+      "mc27_replay.py": "191a6f9d0b1228628e74fb2b3c23bea68fc9ae72e383272ffd363bfaf687a734",
+      "mc27_packet.py": "4119045ea81f1c58c3e841b1b619add10236f80d1eee5f1fccbe8e08440bf1cb"
+    }
+  },
+  "mc21": {
+    "freeze": {
+      "frozen_sha256": "a11ebc9e622fd20918819002cec3578db30a4005331d6f7d06cd2bbe065b909f",
+      "content": {
+        "profiles.json": "5fcf2bc6159256fcadbdcc75b264f5e4e9e8af98a5266a3d3bdee5ded03555a9",
+        "expectations.json": "262367183852c60953b663dec49212cf117060f810515f95d6f0777e6a70ea24",
+        "plan-spec.json": "afc3e95dca95dc63c163576318aac7ab84eceb444135617de1180e6dcbf2344c",
+        "mc11_scoring.py": "1be3232e758953a903bb19cc5d69e98555c4844fa740ef062a31fce0020cde59",
+        "mc2lib.py": "6d152f705799355e47ef7b50008bb51f4a2d8214b9a79fcb6bcd4200bb24627a",
+        "mc21_freeze.py": "1aee166da5208dce3906dd502742ef3e14f11d8e009b1e634f8ead9c84a5d85c"
+      }
+    },
+    "population_result_sha256": "96b7e19b9e5b871b9d3b8630380f4b7650835aa7c8da68c91aea7fae204453ed",
+    "tokens_result_sha256": "f82512190fdf0443250be032ed2490fbb0cf3f04ef32b4794b3ecd72254983db",
+    "scorer_replay_result_sha256": "78d9480459e306c7bfa27806b48b05fbd0773fcdb5dc8e3ee22f8a7d6fe3a164",
+    "environment": {
+      "receipt_sha256": "a82e2010f7d2caf79b4ea2ab914a0d690ff2cb996444586e48495cbf2fe1d828",
+      "python": "3.13.5 (main, Oct 27 2025, 17:42:06) [GCC 12.2.0]",
+      "installed_sha256": "88fbc4e655dfec5dace3073afa2165ba2f21d2b1d3f6c42542867982e515b292",
+      "key_packages": [
+        "accelerate==1.12.0",
+        "bitsandbytes==0.49.2",
+        "peft==0.18.1",
+        "safetensors==0.7.0",
+        "tokenizers==0.22.2",
+        "torch==2.9.1",
+        "transformers==4.57.6"
+      ]
+    },
+    "model_7b": {
+      "receipt_sha256": "88d226aa408a62864ef6bc86dc0b0077020977b27aeaa3a582823acf472b5b7a",
+      "check_sha256": "07a1774de233c3f01b7d00fe706d442859f4ab551269f969cb9f71c61b9ad462",
+      "superseded_receipt_sha256": "c0302a892f5c9b3e45b9b451aa94f487b635f3c41b2a7f6872f58974b3b4ca66",
+      "revision": "a09a35458c702b33eeacc393d103063234e8bc28"
+    },
+    "bundle": {
+      "sha256": "59ff126702efccb8edcb447781ae4afced8df734b0db35e57a84fbd5731a4e22",
+      "members": 34,
+      "plan_totals": {
+        "campaign_ceilings": {
+          "cpu_process_hours": 48,
+          "forward_sequences": 8000,
+          "generated_tokens": 97536,
+          "generations": 762,
+          "gpu_process_hours": 12,
+          "training_updates": 722
+        },
+        "cohort_reservation": {
+          "fits": true,
+          "generated_tokens": 89856,
+          "generations": 702
+        },
+        "load_checks": {
+          "forward_sequences": 0,
+          "generations": 0,
+          "gpu_process_seconds_ceiling": 1200
+        },
+        "remaining_after_ceiling": {
+          "forward_sequences": 7548,
+          "generated_tokens": 89856,
+          "generations": 702,
+          "gpu_process_hours": 9.5,
+          "training_updates": 722
+        },
+        "route_qualification": {
+          "forward_sequences": 24,
+          "generations": 0,
+          "gpu_process_seconds_ceiling": 2400
+        },
+        "screen": {
+          "forward_sequences": 428,
+          "generations": 60,
+          "gpu_process_seconds_ceiling": 5400,
+          "max_generated_tokens": 7680
+        },
+        "used_at_ceiling": {
+          "forward_sequences": 452,
+          "generated_tokens": 7680,
+          "generations": 60,
+          "gpu_process_hours": 2.5,
+          "training_updates": 0
+        },
+        "within_ceilings": true
+      }
+    },
+    "deployed_9b_inventory_sha256": "3a41749768e8ad521e16ae18a57f90a228a2ce2c61c890c218ebef80e4ac8ae9"
+  },
+  "mc22": {
+    "runner_sha256": "646a33f083207a38d8b4fbcad71bfc056268150c8f6dba9ab12a77d64ffc0d6d",
+    "verifier_sha256": "6b24d25b8bca4ffc4ab67c846b24ea3022b30231f8c1a5ee639c98b64e5d863b",
+    "selector_sha256": "48412542e928917c0d077f961d6e41c01826b8e96ee1404ed3a75b329dd64f5f",
+    "stages": [
+      {
+        "stage": "mc21-load-qwen2.5-7b-instruct-a1",
+        "mode": "loadcheck",
+        "host": "n37-089-184",
+        "lock_sha256": "bddee50a3499f6cfd46885c0741d0e51e546990010c9b2ab9da2dfd52060eaa9",
+        "lock_utc": "2026-09-28T07:24:12.725024+00:00",
+        "run_complete_sha256": "41ffa7f6f34014f835ab9748f1e09331b973e173a4036e720deb3a8ff4f7860c",
+        "complete_utc": "2026-09-28T07:24:54.137423+00:00",
+        "status": "passed",
+        "process_seconds_before_final_write": 74.15544674638659,
+        "counts": {
+          "forwards": 0,
+          "loads": 2
+        },
+        "forward_marker": false,
+        "verify_sha256": "32ab918adc13967dcdf21488637844390abf9c35bf1320a16b04743a052c61bf",
+        "verification_agrees": true,
+        "prepared_base": {
+          "bytes": 5547098094,
+          "sha256": "d26b1f6d27d267553dc323953509a08f2c4c4febbe35f3998e1e307586a55f59",
+          "tensors": 1319
+        },
+        "peak_allocated_bytes": 7071596544
+      },
+      {
+        "stage": "mc21-load-qwen2.5-0.5b-instruct-a1",
+        "mode": "loadcheck",
+        "host": "n37-089-184",
+        "lock_sha256": "914a0561a2bb1e083cd22ccb3b93670cfc3f1766dcad26a126b46ba9980e41cc",
+        "lock_utc": "2026-09-28T07:25:40.677732+00:00",
+        "run_complete_sha256": "e59ff1b0ee3a82342dcb351dea03b624635dec0ad9bc54cb6b67eb91b95b48c9",
+        "complete_utc": "2026-09-28T07:25:44.694206+00:00",
+        "status": "passed",
+        "process_seconds_before_final_write": 25.322227457538247,
+        "counts": {
+          "forwards": 0,
+          "loads": 2
+        },
+        "forward_marker": false,
+        "verify_sha256": "ec26f21460582d388acfc46926bd057b065d08d8a457476bed6263db8471ae1e",
+        "verification_agrees": true,
+        "prepared_base": {
+          "bytes": 1260334848,
+          "sha256": "c97590a89147e9f99209b36e2e7b4c21eb10a11a28af3b3712973ef4fdd60fea",
+          "tensors": 291
+        },
+        "peak_allocated_bytes": 996321792
+      },
+      {
+        "stage": "mc21-rq-qwen2.5-7b-instruct-a1",
+        "mode": "route",
+        "host": "n37-089-184",
+        "lock_sha256": "1c2f3645e8bc70d63b4b411189a7f9cde3a4716018fb387ccb7f200efc5ef0d0",
+        "lock_utc": "2026-09-28T08:39:14.377525+00:00",
+        "run_complete_sha256": "15757758ca52fd88dcd914e230e3cc0cebacc0e17040375d4f99c0d80631ae63",
+        "complete_utc": "2026-09-28T08:39:53.800439+00:00",
+        "status": "passed",
+        "process_seconds_before_final_write": 71.98845341894776,
+        "counts": {
+          "cached_decode_calls": 5,
+          "generations": 0,
+          "loads": 2,
+          "measurement_sequences": 2,
+          "substitution_sequences": 5
+        },
+        "forward_marker": true,
+        "verify_sha256": "de1bfa33d16ec3affb21947a63a4d3308bd80d05798fd5a220e1fbfa2736fb60",
+        "verification_agrees": true,
+        "prepared_base": {
+          "bytes": 5547098094,
+          "sha256": "d26b1f6d27d267553dc323953509a08f2c4c4febbe35f3998e1e307586a55f59",
+          "tensors": 1319
+        },
+        "gate": {
+          "agrees": true,
+          "changed_ids": 5,
+          "changed_next_logits": 5,
+          "max_substitution_abs_diff": 0.0,
+          "min_max_abs_next_logit_change": 33.82958984375,
+          "positions": 5
+        },
+        "cached_decode": {
+          "agrees": true,
+          "max_abs_logprob_diff_from_full_sequence": 0.0001557174837216735
+        },
+        "repeat_measurement_equal": true,
+        "max_summary_abs_diff": 0.0,
+        "peak_allocated_bytes": 7071596544
+      },
+      {
+        "stage": "mc21-rq-qwen2.5-0.5b-instruct-a1",
+        "mode": "route",
+        "host": "n37-089-184",
+        "lock_sha256": "adfff026d7e2c6e827f31217e417fa2fd526e9fc8c1e590326f87b31d0d33ef2",
+        "lock_utc": "2026-09-28T08:43:57.729932+00:00",
+        "run_complete_sha256": "7ba9240ebb3a5092c252d6d5fe231fc0b3b42acda71e61417391f7ee6798187f",
+        "complete_utc": "2026-09-28T08:44:02.525910+00:00",
+        "status": "passed",
+        "process_seconds_before_final_write": 25.923932369798422,
+        "counts": {
+          "cached_decode_calls": 5,
+          "generations": 0,
+          "loads": 2,
+          "measurement_sequences": 2,
+          "substitution_sequences": 5
+        },
+        "forward_marker": true,
+        "verify_sha256": "2c0792877b5ad3db0af8ef2bf606a23c4ce08749660d405e6ddf8f4469c541a6",
+        "verification_agrees": true,
+        "prepared_base": {
+          "bytes": 1260334848,
+          "sha256": "c97590a89147e9f99209b36e2e7b4c21eb10a11a28af3b3712973ef4fdd60fea",
+          "tensors": 291
+        },
+        "gate": {
+          "agrees": true,
+          "changed_ids": 5,
+          "changed_next_logits": 5,
+          "max_substitution_abs_diff": 0.0,
+          "min_max_abs_next_logit_change": 21.75,
+          "positions": 5
+        },
+        "cached_decode": {
+          "agrees": true,
+          "max_abs_logprob_diff_from_full_sequence": 0.010119721293449402
+        },
+        "repeat_measurement_equal": true,
+        "max_summary_abs_diff": 0.0,
+        "peak_allocated_bytes": 1104414208
+      },
+      {
+        "stage": "mc22-cell-1-a1",
+        "mode": "cell",
+        "host": "n37-089-184",
+        "lock_sha256": "e022dc70df66a08d1b976878c26a09193e5ca082d15a8fb6fd697fc395ccf190",
+        "lock_utc": "2026-09-28T08:46:59.480809+00:00",
+        "run_complete_sha256": "c85138fe6a4169dc4d3dd2d15aaf723b0467b1c39080572d963f2c1e69348923",
+        "complete_utc": "2026-09-28T08:47:41.052976+00:00",
+        "status": "completed; independent verification pending",
+        "process_seconds_before_final_write": 74.02098505664617,
+        "counts": {
+          "generations": 15,
+          "measurement_sequences": 15,
+          "output_tokens": 73,
+          "substitution_sequences": 92
+        },
+        "forward_marker": true,
+        "verify_sha256": "0b1e9b88540a9f84f6f27a38701cb7abe3116b405b92bee590aa617d79d40dc4",
+        "verification_agrees": true,
+        "gate": {
+          "agrees": true,
+          "changed_ids": 92,
+          "changed_next_logits": 92,
+          "max_substitution_abs_diff": 0.0,
+          "min_max_abs_next_logit_change": 16.0625,
+          "positions": 92
+        },
+        "max_summary_abs_diff": 0.0,
+        "peak_allocated_bytes": 7071596544
+      },
+      {
+        "stage": "mc22-cell-2-a1",
+        "mode": "cell",
+        "host": "n37-089-184",
+        "lock_sha256": "b73e476a52baba8c4c61d0429afac5772a4873d3fb2299006c120edd182a2bc8",
+        "lock_utc": "2026-09-28T08:52:38.926209+00:00",
+        "run_complete_sha256": "841691b5d1f56893afd330c546ae54ee30535e6792ba836486e3ad93ed182950",
+        "complete_utc": "2026-09-28T08:53:20.417010+00:00",
+        "status": "completed; independent verification pending",
+        "process_seconds_before_final_write": 74.06502632703632,
+        "counts": {
+          "generations": 15,
+          "measurement_sequences": 15,
+          "output_tokens": 74,
+          "substitution_sequences": 92
+        },
+        "forward_marker": true,
+        "verify_sha256": "e41bfa7c9e357464d77aff9d4d1284e94cf21869f6efd05064255e0baf11a8e5",
+        "verification_agrees": true,
+        "gate": {
+          "agrees": true,
+          "changed_ids": 92,
+          "changed_next_logits": 92,
+          "max_substitution_abs_diff": 0.0,
+          "min_max_abs_next_logit_change": 17.53125,
+          "positions": 92
+        },
+        "max_summary_abs_diff": 0.0,
+        "peak_allocated_bytes": 7071596544
+      },
+      {
+        "stage": "mc22-cell-3-a1",
+        "mode": "cell",
+        "host": "n37-089-184",
+        "lock_sha256": "eb9b0da9197de2096924c58a4f105bbd2f03e325ddd59b21eae6d7283f33982f",
+        "lock_utc": "2026-09-28T08:55:43.851712+00:00",
+        "run_complete_sha256": "7adff60bd02c9819a3aafb97318eee48a524b63c8d90b7cb3a871a907a561bb3",
+        "complete_utc": "2026-09-28T08:56:15.431907+00:00",
+        "status": "completed; independent verification pending",
+        "process_seconds_before_final_write": 52.41991391219199,
+        "counts": {
+          "generations": 15,
+          "measurement_sequences": 15,
+          "output_tokens": 1189,
+          "substitution_sequences": 92
+        },
+        "forward_marker": true,
+        "verify_sha256": "1eb382beca8228116c24d8353663ae93083060b78ed84802ebf31b48eaeec757",
+        "verification_agrees": true,
+        "gate": {
+          "agrees": true,
+          "changed_ids": 92,
+          "changed_next_logits": 92,
+          "max_substitution_abs_diff": 0.0,
+          "min_max_abs_next_logit_change": 18.90625,
+          "positions": 92
+        },
+        "max_summary_abs_diff": 0.0,
+        "peak_allocated_bytes": 1308860928
+      },
+      {
+        "stage": "mc22-cell-4-a1",
+        "mode": "cell",
+        "host": "n37-089-184",
+        "lock_sha256": "37c44ba798477c2cff4ea8a6cafb7ba010e59f3eaaee83545248606f46ced52e",
+        "lock_utc": "2026-09-28T08:57:27.580189+00:00",
+        "run_complete_sha256": "0a8deb33c80721f80c092fdb39c8ecab9e3b5c15054a46854b4d56fec552e9e2",
+        "complete_utc": "2026-09-28T08:58:15.454043+00:00",
+        "status": "completed; independent verification pending",
+        "process_seconds_before_final_write": 68.66207031067461,
+        "counts": {
+          "generations": 15,
+          "measurement_sequences": 15,
+          "output_tokens": 1920,
+          "substitution_sequences": 92
+        },
+        "forward_marker": true,
+        "verify_sha256": "989fedf3f3070695454ddc0852b5812fd670cabf98bb7baf2de4120308391548",
+        "verification_agrees": true,
+        "gate": {
+          "agrees": true,
+          "changed_ids": 92,
+          "changed_next_logits": 92,
+          "max_substitution_abs_diff": 0.0,
+          "min_max_abs_next_logit_change": 18.0625,
+          "positions": 92
+        },
+        "max_summary_abs_diff": 0.0,
+        "peak_allocated_bytes": 1308860928
+      }
+    ],
+    "retained_stage_usage": {
+      "forwards": 0,
+      "loads": 8,
+      "cached_decode_calls": 10,
+      "generations": 60,
+      "measurement_sequences": 64,
+      "substitution_sequences": 378,
+      "output_tokens": 3256,
+      "gpu_stage_process_seconds": 466.5580555992201,
+      "forward_sequences": 452
+    },
+    "screen_numerical_checks": {
+      "tolerances": {
+        "future_substitution": 1e-06,
+        "loss": 0.0001,
+        "sum": 1e-09
+      },
+      "cells": [
+        {
+          "cell": 1,
+          "verification_agrees": true,
+          "measurements": 15,
+          "generations": 15,
+          "max_loss_abs_diff": 1.1887932482856911e-07,
+          "max_summary_abs_diff": 0.0,
+          "rows_match_frozen_ids_masks_and_argmax": true,
+          "log_probabilities_finite_and_nonpositive": true,
+          "positions": 92,
+          "max_substitution_abs_diff": 0.0,
+          "changed_ids": 92,
+          "changed_next_logits": 92,
+          "min_max_abs_next_logit_change": 16.0625
+        },
+        {
+          "cell": 2,
+          "verification_agrees": true,
+          "measurements": 15,
+          "generations": 15,
+          "max_loss_abs_diff": 2.2990348380602654e-07,
+          "max_summary_abs_diff": 0.0,
+          "rows_match_frozen_ids_masks_and_argmax": true,
+          "log_probabilities_finite_and_nonpositive": true,
+          "positions": 92,
+          "max_substitution_abs_diff": 0.0,
+          "changed_ids": 92,
+          "changed_next_logits": 92,
+          "min_max_abs_next_logit_change": 17.53125
+        },
+        {
+          "cell": 3,
+          "verification_agrees": true,
+          "measurements": 15,
+          "generations": 15,
+          "max_loss_abs_diff": 2.0713637871594415e-07,
+          "max_summary_abs_diff": 0.0,
+          "rows_match_frozen_ids_masks_and_argmax": true,
+          "log_probabilities_finite_and_nonpositive": true,
+          "positions": 92,
+          "max_substitution_abs_diff": 0.0,
+          "changed_ids": 92,
+          "changed_next_logits": 92,
+          "min_max_abs_next_logit_change": 18.90625
+        },
+        {
+          "cell": 4,
+          "verification_agrees": true,
+          "measurements": 15,
+          "generations": 15,
+          "max_loss_abs_diff": 3.093276368382192e-07,
+          "max_summary_abs_diff": 0.0,
+          "rows_match_frozen_ids_masks_and_argmax": true,
+          "log_probabilities_finite_and_nonpositive": true,
+          "positions": 92,
+          "max_substitution_abs_diff": 0.0,
+          "changed_ids": 92,
+          "changed_next_logits": 92,
+          "min_max_abs_next_logit_change": 18.0625
+        }
+      ]
+    },
+    "cells": [
+      {
+        "cell": 1,
+        "model": "qwen2.5-7b-instruct",
+        "profile": "P1",
+        "responses": 15,
+        "format_conformant": 15,
+        "native": 0,
+        "strict": 0,
+        "eligible": false,
+        "finish_reasons": {
+          "eos": 15,
+          "length": 0,
+          "unexpected": 0
+        }
+      },
+      {
+        "cell": 2,
+        "model": "qwen2.5-7b-instruct",
+        "profile": "P0",
+        "responses": 15,
+        "format_conformant": 15,
+        "native": 0,
+        "strict": 0,
+        "eligible": false,
+        "finish_reasons": {
+          "eos": 15,
+          "length": 0,
+          "unexpected": 0
+        }
+      },
+      {
+        "cell": 3,
+        "model": "qwen2.5-0.5b-instruct",
+        "profile": "P1",
+        "responses": 15,
+        "format_conformant": 3,
+        "native": 0,
+        "strict": 0,
+        "eligible": false,
+        "finish_reasons": {
+          "eos": 6,
+          "length": 9,
+          "unexpected": 0
+        }
+      },
+      {
+        "cell": 4,
+        "model": "qwen2.5-0.5b-instruct",
+        "profile": "P0",
+        "responses": 15,
+        "format_conformant": 0,
+        "native": 0,
+        "strict": 0,
+        "eligible": false,
+        "finish_reasons": {
+          "eos": 0,
+          "length": 15,
+          "unexpected": 0
+        }
+      }
+    ],
+    "selection": {
+      "sha256": "42b4298f11f853dd72e4ea9734a0bd3cb770a3c359a8773f1baeb17123df4ee7",
+      "status": "no cell eligible: stop fresh audit and training",
+      "selected": null,
+      "rule": {
+        "instances": 15,
+        "max_strict": 12,
+        "min_format_conformant": 14,
+        "min_strict": 3
+      },
+      "priority": [
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  },
+  "qualification": {
+    "inference_routes": "both routes' inference numerics passed every frozen check on all 60 actual screen measurements (mc22.screen_numerical_checks), with forward-free load identity on the real weights and pre-load hashes of every model file in each stage's lock",
+    "route_checks": "engineering diagnostics on one synthetic teacher-forced row, as the frozen route-qualification record labels them; they gated the screen and enter no claim",
+    "adapter_and_training": "not qualified; the MC2.4 rehearsal did not run"
+  },
+  "campaign_accounting": {
+    "scope": "the ceilings bound the whole campaign; retained stages are metered exactly; no engineering call outside them was metered, and engineering counts are lower bounds reconstructed from test code, logs and transcripts",
+    "retained_stages": "mc22.retained_stage_usage",
+    "engineering_study_rows": {
+      "when": "2026-09-28 05:26Z, 06:47Z and 06:50Z, before the official freeze at 07:21:58Z; CPU",
+      "model": "retained Qwen2.5-0.5B-Instruct bf16, MC1 study rows under P1",
+      "generation_calls": 21,
+      "complete_generations": 18,
+      "teacher_forced_sequences": 124,
+      "sequence_breakdown": {
+        "real_weight_measurements": 17,
+        "corrupted_copy_measurements": 3,
+        "substitutions": 104
+      },
+      "training_updates": 0,
+      "generated_tokens": null,
+      "cpu_process_seconds": null,
+      "outputs": "deleted with their temporary directories; no outcome displayed",
+      "source": "campaign log F028 reconstruction from the session transcript, rechecked on 2026-09-29 against every model-loading test execution"
+    },
+    "engineering_synthetic_rows": {
+      "when": [
+        "2026-09-28 05:26Z, 06:47Z and 06:50Z, beside the study rows: round-2 cached-decode tests and the round-3 route body on the frozen synthetic route row (the 06:47Z route body alone: 2 measurements, 5 substitutions, 5 cached decodes)",
+        "07:17Z round-2 and round-3 suites",
+        "07:27Z-10:19Z, other session: a peft probe on a synthetic arithmetic prompt before 08:43Z, rehearsal-runner test runs at 08:24-08:33Z, round-2 and round-3 suites at 08:38Z, and after 08:46Z the rehearsal suites and one training-loss alignment diagnostic",
+        "10:20Z MC2.4 suites",
+        "11:39Z host regression suite",
+        "13:05Z host regression suite",
+        "2026-09-29 03:29Z host regression suite"
+      ],
+      "model": "retained Qwen2.5-0.5B-Instruct bf16 on synthetic rows or a synthetic prompt; CPU with CUDA hidden in every recorded command; the peft probe's device was not recorded",
+      "includes": "LoRA optimizer updates in the rehearsal-runner tests",
+      "forward_sequences": {
+        "at_least": 12,
+        "derivation": "the 06:47Z round-3 route body on the frozen synthetic route row: 2 measurements, 5 substitutions and 5 cached decodes; no other synthetic-row forward is counted"
+      },
+      "generations": null,
+      "generated_tokens": null,
+      "training_updates": {
+        "at_least": 24,
+        "derivation": "three tests in tests/test_mc24_rehearsal.py (test_two_updates_change_the_adapter_and_retain_every_record, test_saved_adapter_reloads_to_the_same_digest_and_measurement, test_rehearsal_body_end_to_end_on_cpu) each make 2 AdamW updates to a disposable LoRA adapter over a fresh copy of the frozen 0.5B base; their unchanged bytes ran and passed at 10:20Z (11/11), 11:39Z, 13:05Z and 2026-09-29 03:29Z (host suite logs); runs in the other session are not counted",
+        "ruling": "peer#3, 2026-09-29: Engineering tests performed at least 24 optimizer updates to disposable LoRA adapters over the retained frozen 0.5B base. These were unplanned engineering training outside the assigned rehearsal and pilot schedule. No assigned rehearsal or pilot ran. The conditional 720-update pilot allocation was unavailable, and the known engineering updates exceeded the maximum two-update rehearsal allowance. Complete engineering usage remains unknown."
+      },
+      "cpu_process_seconds": null,
+      "outputs": "not retained",
+      "completeness": "reconstructed from the campaign log and both peer#2 session transcripts; may be incomplete because the other session's transcript records few times"
+    },
+    "known_minimum": {
+      "forward_sequences": 588,
+      "forward_sequence_ceiling": 8000,
+      "generations": 81,
+      "generation_ceiling": 762,
+      "generated_tokens": 3256,
+      "generated_token_ceiling": 97536,
+      "gpu_process_seconds": 466.558,
+      "gpu_process_hour_ceiling": 12,
+      "official_training_updates": 0,
+      "engineering_training_updates_at_least": 24
+    },
+    "ceiling_note": "the known minimum is below the forward, generation, token and GPU-time ceilings; the at least 24 engineering LoRA updates ran outside the assigned training schedule and exceeded the maximum two-update rehearsal allowance (deviation 2); CPU process time cannot be bounded from the records. The study-row calls would oversubscribe the frozen generation allocation only if the 702 cohort generations had also run",
+    "unavailable": [
+      "generated tokens and CPU time of the study-row engineering calls",
+      "forward, generation, token and CPU-time counts of the synthetic-row engineering beyond the provable 12 sequences, and its LoRA updates beyond the provable 24",
+      "CPU process time of all work beyond the three timed host suites",
+      "outputs of every engineering call"
+    ],
+    "cpu_process_time": {
+      "metered": false,
+      "timed_host_suites_test_seconds": 660,
+      "upper_bound_for_those_cpu_process_hours": 2.2,
+      "host_logical_cores": 12,
+      "rest": "not bounded by any record against the 48-hour ceiling"
+    }
+  },
+  "analysis": {
+    "directory": "mc22-analysis-a1",
+    "analysis_json_sha256": "092b7611ba2729c138e958a8d61060ca96cd00d809af4b0bbda583a4c1bed95f",
+    "analysis_md_sha256": "378a078d5f086a34308242f52ef6c367668880658a84d8d0402ba50c3810cb0a",
+    "script_sha256": "d0bbaa56c828bf3c189a799e156d9efd9632fbb41ac6e9710f752c595cb93b54",
+    "inputs": {
+      "bundle_sha256": "59ff126702efccb8edcb447781ae4afced8df734b0db35e57a84fbd5731a4e22",
+      "runner_sha256": "646a33f083207a38d8b4fbcad71bfc056268150c8f6dba9ab12a77d64ffc0d6d",
+      "selection_sha256": "42b4298f11f853dd72e4ea9734a0bd3cb770a3c359a8773f1baeb17123df4ee7",
+      "selector_sha256": "48412542e928917c0d077f961d6e41c01826b8e96ee1404ed3a75b329dd64f5f",
+      "verifications": {
+        "mc22-cell-1-a1": "0b1e9b88540a9f84f6f27a38701cb7abe3116b405b92bee590aa617d79d40dc4",
+        "mc22-cell-2-a1": "e41bfa7c9e357464d77aff9d4d1284e94cf21869f6efd05064255e0baf11a8e5",
+        "mc22-cell-3-a1": "1eb382beca8228116c24d8353663ae93083060b78ed84802ebf31b48eaeec757",
+        "mc22-cell-4-a1": "989fedf3f3070695454ddc0852b5812fd670cabf98bb7baf2de4120308391548"
+      },
+      "verifier_sha256": "6b24d25b8bca4ffc4ab67c846b24ea3022b30231f8c1a5ee639c98b64e5d863b"
+    },
+    "selection": {
+      "status": "no cell eligible: stop fresh audit and training",
+      "selected": null
+    },
+    "failed_criteria": {
+      "1": [
+        "strict 0/15 outside 3-12"
+      ],
+      "2": [
+        "strict 0/15 outside 3-12"
+      ],
+      "3": [
+        "format 3/15 below 14",
+        "strict 0/15 outside 3-12"
+      ],
+      "4": [
+        "format 0/15 below 14",
+        "strict 0/15 outside 3-12"
+      ]
+    },
+    "cells": [
+      {
+        "cell": 1,
+        "model": "qwen2.5-7b-instruct",
+        "profile": "P1",
+        "aggregates": {
+          "conformant_equal_to_another_release_target": 0,
+          "conformant_equal_to_own_target": 0,
+          "conformant_responses": 15,
+          "finish_reasons": {
+            "eos": 15,
+            "length": 0,
+            "unexpected": 0
+          },
+          "first_steps_with_a_shared_maximum": 1,
+          "first_token_equals_teacher_forced_argmax": 14,
+          "format_conformant": 15,
+          "instances": 15,
+          "instances_with_every_value_token_argmax": 0,
+          "median_first_value_logprob": -1.1625598669052124,
+          "median_relative_error_of_conformant": 0.5952380952380952,
+          "median_value_logprob_mean": -2.4106814861297607,
+          "native_verdict": 0,
+          "output_tokens": 73,
+          "parents_with_a_response_repeated_across_releases": [
+            "intermediate_algebra/279.json"
+          ],
+          "strict_integer_success": 0,
+          "value_argmax_hits": 18,
+          "value_tokens": 62
+        },
+        "first_token_mismatches": [
+          {
+            "agrees": false,
+            "generated_rank_in_generation_top5": 2,
+            "generated_token_is_target": true,
+            "generation_logit_gap": 0.0,
+            "id": "algebra/846.json:Oct",
+            "teacher_forced_argmax_is_target": false,
+            "teacher_forced_argmax_rank_in_generation_top5": 1,
+            "tie": true,
+            "tokens_at_generation_maximum": 2
+          }
+        ]
+      },
+      {
+        "cell": 2,
+        "model": "qwen2.5-7b-instruct",
+        "profile": "P0",
+        "aggregates": {
+          "conformant_equal_to_another_release_target": 0,
+          "conformant_equal_to_own_target": 0,
+          "conformant_responses": 15,
+          "finish_reasons": {
+            "eos": 15,
+            "length": 0,
+            "unexpected": 0
+          },
+          "first_steps_with_a_shared_maximum": 1,
+          "first_token_equals_teacher_forced_argmax": 14,
+          "format_conformant": 15,
+          "instances": 15,
+          "instances_with_every_value_token_argmax": 0,
+          "median_first_value_logprob": -0.9517678022384644,
+          "median_relative_error_of_conformant": 0.22376237623762377,
+          "median_value_logprob_mean": -2.3378527998924254,
+          "native_verdict": 0,
+          "output_tokens": 74,
+          "parents_with_a_response_repeated_across_releases": [
+            "intermediate_algebra/279.json"
+          ],
+          "strict_integer_success": 0,
+          "value_argmax_hits": 20,
+          "value_tokens": 62
+        },
+        "first_token_mismatches": [
+          {
+            "agrees": false,
+            "generated_rank_in_generation_top5": 2,
+            "generated_token_is_target": true,
+            "generation_logit_gap": 0.0,
+            "id": "algebra/846.json:Nov",
+            "teacher_forced_argmax_is_target": false,
+            "teacher_forced_argmax_rank_in_generation_top5": 1,
+            "tie": true,
+            "tokens_at_generation_maximum": 2
+          }
+        ]
+      },
+      {
+        "cell": 3,
+        "model": "qwen2.5-0.5b-instruct",
+        "profile": "P1",
+        "aggregates": {
+          "conformant_equal_to_another_release_target": 0,
+          "conformant_equal_to_own_target": 0,
+          "conformant_responses": 3,
+          "finish_reasons": {
+            "eos": 6,
+            "length": 9,
+            "unexpected": 0
+          },
+          "first_steps_with_a_shared_maximum": 1,
+          "first_token_equals_teacher_forced_argmax": 15,
+          "format_conformant": 3,
+          "instances": 15,
+          "instances_with_every_value_token_argmax": 0,
+          "median_first_value_logprob": -3.0568790435791016,
+          "median_relative_error_of_conformant": 0.9916630100921456,
+          "median_value_logprob_mean": -2.903388261795044,
+          "native_verdict": 0,
+          "output_tokens": 1189,
+          "parents_with_a_response_repeated_across_releases": [],
+          "strict_integer_success": 0,
+          "value_argmax_hits": 5,
+          "value_tokens": 62
+        },
+        "first_token_mismatches": []
+      },
+      {
+        "cell": 4,
+        "model": "qwen2.5-0.5b-instruct",
+        "profile": "P0",
+        "aggregates": {
+          "conformant_equal_to_another_release_target": 0,
+          "conformant_equal_to_own_target": 0,
+          "conformant_responses": 0,
+          "finish_reasons": {
+            "eos": 0,
+            "length": 15,
+            "unexpected": 0
+          },
+          "first_steps_with_a_shared_maximum": 0,
+          "first_token_equals_teacher_forced_argmax": 15,
+          "format_conformant": 0,
+          "instances": 15,
+          "instances_with_every_value_token_argmax": 0,
+          "median_first_value_logprob": -4.957151412963867,
+          "median_relative_error_of_conformant": null,
+          "median_value_logprob_mean": -4.156770785649617,
+          "native_verdict": 0,
+          "output_tokens": 1920,
+          "parents_with_a_response_repeated_across_releases": [],
+          "strict_integer_success": 0,
+          "value_argmax_hits": 2,
+          "value_tokens": 62
+        },
+        "first_token_mismatches": []
+      }
+    ],
+    "contrasts": [
+      {
+        "name": "7B: P1 - P0",
+        "cells": [
+          1,
+          2
+        ],
+        "instances": 15,
+        "median_value_logprob_mean_difference": -0.03250985010527074,
+        "instances_positive": 7,
+        "instances_negative": 8,
+        "by_parent": {
+          "algebra/846.json": -0.469594753968219,
+          "geometry/673.json": 0.20026279737552008,
+          "intermediate_algebra/279.json": 0.05051069259643537,
+          "prealgebra/1331.json": -0.22305189404222694,
+          "prealgebra/1482.json": 0.35681038170199214
+        },
+        "parents_positive": 3,
+        "parents_negative": 2,
+        "by_release": {
+          "Dec": 0.38035561694996434,
+          "Nov": -0.21133085161447532,
+          "Oct": -0.220062431137388
+        }
+      },
+      {
+        "name": "0.5B: P1 - P0",
+        "cells": [
+          3,
+          4
+        ],
+        "instances": 15,
+        "median_value_logprob_mean_difference": 1.358785629272461,
+        "instances_positive": 14,
+        "instances_negative": 1,
+        "by_parent": {
+          "algebra/846.json": 1.7518074711163838,
+          "geometry/673.json": 1.4962241848309834,
+          "intermediate_algebra/279.json": 0.9197181781133015,
+          "prealgebra/1331.json": 1.8586678637398613,
+          "prealgebra/1482.json": 0.002065563201904356
+        },
+        "parents_positive": 5,
+        "parents_negative": 0,
+        "by_release": {
+          "Dec": 1.211900027592977,
+          "Nov": 1.191431388457616,
+          "Oct": 1.2137585405508677
+        }
+      },
+      {
+        "name": "P1: 7B - 0.5B",
+        "cells": [
+          1,
+          3
+        ],
+        "instances": 15,
+        "median_value_logprob_mean_difference": 0.5949180920918784,
+        "instances_positive": 11,
+        "instances_negative": 4,
+        "by_parent": {
+          "algebra/846.json": 0.5255909351011118,
+          "geometry/673.json": 1.050963543355465,
+          "intermediate_algebra/279.json": -0.3185539563496908,
+          "prealgebra/1331.json": -0.04011681096421338,
+          "prealgebra/1482.json": 2.1186900528704022
+        },
+        "parents_positive": 3,
+        "parents_negative": 2,
+        "by_release": {
+          "Dec": 0.6077252562336313,
+          "Nov": 0.9960395659009617,
+          "Oct": 0.39817943627325203
+        }
+      },
+      {
+        "name": "P0: 7B - 0.5B",
+        "cells": [
+          2,
+          4
+        ],
+        "instances": 15,
+        "median_value_logprob_mean_difference": 2.4196648752937717,
+        "instances_positive": 13,
+        "instances_negative": 2,
+        "by_parent": {
+          "algebra/846.json": 2.7469931601857147,
+          "geometry/673.json": 2.3469249308109283,
+          "intermediate_algebra/279.json": 0.5506535291671754,
+          "prealgebra/1331.json": 2.041602946817875,
+          "prealgebra/1482.json": 1.7639452343703146
+        },
+        "parents_positive": 5,
+        "parents_negative": 0,
+        "by_release": {
+          "Dec": 1.439269666876644,
+          "Nov": 2.398801805973053,
+          "Oct": 1.8320004079615075
+        }
+      }
+    ],
+    "status": "descriptive model/profile result: fifteen instances from five development parents; no statistical test, interval or population claim"
+  },
+  "replay": {
+    "directory": "mc27-replay-a1",
+    "replay_json_sha256": "4c3990172acbd77c63aa7287a989836ef084d4b9a08ddba429feb33fa733ef7d",
+    "kind": "functional-math-mc27-replay/0.2",
+    "passed": true,
+    "script_sha256": "191a6f9d0b1228628e74fb2b3c23bea68fc9ae72e383272ffd363bfaf687a734",
+    "pins_sha256": "c3d238655b90ac3ff0370c063b00c5c09f3717286f5b075f6fd0ceff9ab66e21",
+    "model_computation": "none",
+    "environment_passed": true,
+    "external_inputs": {
+      "files_hashed": 19,
+      "mismatches": []
+    },
+    "work_inventory": {
+      "missing": [],
+      "passed": true,
+      "stray_stage_records": [],
+      "unaccounted": []
+    },
+    "bundle": {
+      "plan_rederived": true,
+      "members": 34,
+      "compared_with_step_files": 31,
+      "mismatches": [],
+      "unaccounted": [],
+      "pinned_inputs": {
+        "native/math_equivalence.py": true,
+        "retained-model/model-receipt.json": true
+      },
+      "attempts_gapless_ending_at_bound": {
+        "mc21-env": true,
+        "mc21-freeze": true,
+        "mc21-model": true,
+        "mc21-population": true,
+        "mc21-replay": true,
+        "mc21-tokens": true
+      }
+    },
+    "steps_passed": [
+      "mc21-freeze-a1",
+      "mc21-population-a1",
+      "mc21-tokens-a1",
+      "mc21-replay-a1",
+      "mc21-env-a1",
+      "mc21-model-a1",
+      "mc21-model-a2",
+      "env"
+    ],
+    "stages_verified_equal": [
+      "mc21-load-qwen2.5-7b-instruct-a1",
+      "mc21-load-qwen2.5-0.5b-instruct-a1",
+      "mc21-rq-qwen2.5-7b-instruct-a1",
+      "mc21-rq-qwen2.5-0.5b-instruct-a1",
+      "mc22-cell-1-a1",
+      "mc22-cell-2-a1",
+      "mc22-cell-3-a1",
+      "mc22-cell-4-a1"
+    ],
+    "identity": [
+      {
+        "route": "qwen2.5-7b-instruct",
+        "prepared_base": {
+          "bytes": 5547098094,
+          "sha256": "d26b1f6d27d267553dc323953509a08f2c4c4febbe35f3998e1e307586a55f59",
+          "tensors": 1319
+        },
+        "consistent": true
+      },
+      {
+        "route": "qwen2.5-0.5b-instruct",
+        "prepared_base": {
+          "bytes": 1260334848,
+          "sha256": "c97590a89147e9f99209b36e2e7b4c21eb10a11a28af3b3712973ef4fdd60fea",
+          "tensors": 291
+        },
+        "consistent": true
+      }
+    ],
+    "token_delivery_passed": [
+      "mc22-cell-1-a1",
+      "mc22-cell-2-a1",
+      "mc22-cell-3-a1",
+      "mc22-cell-4-a1"
+    ],
+    "selection_equal": true,
+    "analysis_equal": true
+  },
+  "packet_check": {
+    "build_console_sha256": "d26d96427af2d7fa5ea5bdb54b2019df82a80d8db8736bad20adc08a9de1abe1",
+    "extracted_to": "/tmp/tmp.qG4L4yuKX0",
+    "kind": "functional-math-mc27-packet-check/0.1",
+    "official_replay_json_sha256": "4c3990172acbd77c63aa7287a989836ef084d4b9a08ddba429feb33fa733ef7d",
+    "packet": "/home/lizhao.1337/bencheval-math-mc2-campaign-20260928-packet.tar.gz",
+    "packet_sha256": "e131659b3f6295bb2df8b1cb991b47a2c20f977d86089810441d2807e12f96a0",
+    "read_packet_members": 357,
+    "replay_exit": 0,
+    "replay_json_equal_to_packaged": true,
+    "replay_json_sha256": "4c3990172acbd77c63aa7287a989836ef084d4b9a08ddba429feb33fa733ef7d",
+    "replay_passed": true,
+    "utc": "2026-09-29T04:13:05.193431+00:00",
+    "record": "dev-box-gpu:/home/lizhao.1337/bencheval-mc2-packet-check-20260928/check.json",
+    "check_json_sha256": "b5b19d51693bd9c10c8d4f5417353257fc3a540868a76e48563bd2400c3ed4bd"
+  },
+  "lanes": {
+    "mc23": "rejected draft with unresolved technical findings: reservation and manual audit follow only a selected profile, so no parent was reserved and no new question was read; the tooling's second independent review (reviews/mc23-round2-state.md) leaves compressed containers other than gzip and reflog-only objects unrecorded (F002, red), accepts upstream inputs by label without enforcing pins (F004), binds the reservation per work directory without binding admission (F005), never reads the post-reservation history flag (F015), lets MC0's confirmation override a defective review (F016), lets adjudications clear content that changed later (F017), and has minor regex-form and FIFO gaps (F018); F010 and F011 are protocol questions; retained as engineering evidence, history scans diagnostic only",
+    "mc24": "not run: the rehearsal requires a selected profile, and no independent review report of the rehearsal runner was returned; cohort freeze, materialization and rehearsal runner implemented and tested on CPU, the tests making at least 24 LoRA updates on the retained 0.5B weights with synthetic rows; on a stand-in allocation under P1 the frozen cohort needs 3,335 auxiliary forwards, 1,440 training microsteps, 702 generations and 42,720 presented training tokens per descendant, within the ceilings together with the screen",
+    "mc25": "not run",
+    "mc26": "rejected draft with unresolved technical findings, conclusion unresolved: the first independent review (reviews/mc26-round1-state.md) finds the claim rule's null size 0.115 at shared-training shift tau 0.2 and n 90, with 10 of the 46 feasible worlds at tau 0.2 and G_O not attributable under shared training (F001, red); power and fidelity assurance 80% each separately, joint near 0.64 (F002); a feasible verdict unreachable with h 0.15 counted and unweighted world counts (F003); optimism driven by the d 0.25 boundary, phi >= 0.5 and variance-budget exclusions (F004); no rule freezing n or the stopping threshold (F005); the 158 pool and 132/134 retention historical upper bounds presented as the study population (F006); missing simulation assumptions and sign-flip validity (F007); F001, F002, F003 and F005 also need protocol rulings; delivered as a draft awaiting rulings on questions 2-4; F004, F006 and F007 are technical fixes that need no ruling",
+    "mc27": "ran on 2026-09-29 04:09-04:13Z, CPU only, each step once; descriptive analysis reviewed in three rounds before its official run; replay and packet tooling independently reviewed in six rounds (1-2 rejected, 3-6 accepted, every nit fixed test-first); the official replay passed all 69 gates and the packet replayed from its own extracted copy with a byte-identical replay record; the replay recomputes no logits and rehashes no weight tensors, so checkpoint identity rests on the hashes and prepared-base digests each stage recorded; remaining replay limitations fail closed (reviews/mc27-round6-state.md)"
+  },
+  "deviations": [
+    "Engineering forwards on study rows before the freeze: the assignment requires the four-cell plan to be frozen before new forward passes, but CPU engineering tests of the runner ran the real 0.5B bf16 weights on MC1 study rows under P1 at 05:26Z, 06:47Z and 06:50Z, before the official freeze at 07:21:58Z: 21 generation calls (18 complete) and 124 teacher-forced sequences; the 06:47Z execution ran a full 15-row cell body with the model, profile and rows of screen cell 3. No outcome was displayed; the outputs were deleted, and their generated tokens and CPU time were not recorded, so they cannot be replayed or audited. With the retained stages they make 81 of 762 generations and 576 of 8,000 forward sequences; they would oversubscribe the frozen allocation only if the 702 cohort generations had also run. The first version of the report wrongly said they exceed the generation ceiling.",
+    "Unmetered engineering usage: CPU engineering tests and probes also ran the retained 0.5B weights on synthetic rows, beside the study rows from 05:26Z and exclusively after the 07:17Z switch; their forward, generation, token and CPU-time counts were not recorded and no output was retained. Peer#3's ruling on 2026-09-29: Engineering tests performed at least 24 optimizer updates to disposable LoRA adapters over the retained frozen 0.5B base. These were unplanned engineering training outside the assigned rehearsal and pilot schedule. No assigned rehearsal or pilot ran. The conditional 720-update pilot allocation was unavailable, and the known engineering updates exceeded the maximum two-update rehearsal allowance. Complete engineering usage remains unknown.",
+    "The forward-free load checks ran at 07:24-07:25Z, before the review of the runner-pin edit that the runbook orders first; round 5 later accepted the same runner bytes and neither check made a forward.",
+    "On 2026-09-24 the MC0.3 input build displayed algebra/1022.json's October question and the shared openings of its other releases; the parent stays withheld from confirmation pending adjudication. One strong sibling of prealgebra/1482.json matched only a 41-character generic opening and stays outside confirmation through component closure.",
+    "An MC2.3 reviewer printed the first 60 characters of the invalid-reason field of the two excluded-invalid parents; neither is in the pool.",
+    "Peer#2's first reading of the two first-token disagreements (one tie broken differently) was wrong; the independent review corrected it before any official analysis existed.",
+    "The launcher's running-stage check matched the operator's own command line and refused once before step 9; it failed closed and nothing ran."
+  ],
+  "questions_for_peer3": [
+    "Is this model/profile result the complete MC2.2 return, and should the MC2.3 ledger run at all without a selected profile?",
+    "MC2.6 F001: should the shared-training shift count as signal? Recommended: put G_O - G_T inside the claim.",
+    "MC2.6 F003: should h = 0.15 act as a stop condition? Recommended: yes.",
+    "MC2.6 F005 and F002: recommended to state the rule freezing n now and conclude unresolved, with joint claim probability >= 0.80 as the default.",
+    "Rulings on deviations 1-5: the pre-freeze engineering calls on study rows; the unmetered synthetic-row engineering, whose at least 24 LoRA updates peer#3 has ruled outside the assigned training schedule (deviation 2); the load-check order; algebra/1022.json and the sibling note; the reviewer's display.",
+    "MC2.3 F010/F011: targeted-history withholding versus reserve slots; who adjudicates listing without inspection; accepting MC0's confirmation for four MC1 parents; which history surfaces belong to the finite inventory."
+  ],
+  "recommended_next_step": "Treat the result as a concrete measurement limitation of the answer-only frame on this batch: the 7B route follows it and fails every instance, the 0.5B route does not follow it. Every route forward changes scoring, response length, item scope or model candidates, which the assignment reserves for protocol discussion. The smallest candidate is a profile permitting a derivation followed by a bound final-answer line, with a larger cap and generation budget, screened prospectively on the same fifteen instances before any source audit.",
+  "limits": [
+    "Five development parents from four subjects; fifteen instances, not fifteen independent families.",
+    "Descriptive feasibility thresholds, not statistical tests; no population accuracy, interval, exposure effect, general mathematical floor, fidelity margin or training headroom.",
+    "The screen does not show that the problems are unsolvable or that a response with a derivation would fail; such a profile was outside this fixed screen.",
+    "The two first-token disagreements show that the NF4 route's prompt-only prefill and full-sequence forward computed different logits at one position; scores come from the generated responses and are unaffected.",
+    "The replay validates retained records, the interpreter and the non-weight model files; it recomputes no logits and rehashes no weight tensors.",
+    "Engineering usage outside the retained stages was not metered and its outputs were deleted; the campaign totals are known only as a minimum.",
+    "The synthetic-row route checks are engineering diagnostics; adapter and training qualification did not run."
+  ]
+}

@@ -28,7 +28,7 @@ The generated images remain design references rather than screenshots. The CLI r
 # 1. Install
 uv sync
 
-# 2. List runnable benchmarks (expect 4)
+# 2. List runnable benchmarks (expect 5)
 uv run bencheval list --format json
 
 # 3. Catalog discovery

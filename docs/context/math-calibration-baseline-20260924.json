@@ -1,0 +1,269 @@
+{
+  "date": "2026-09-24",
+  "kind": "functional-math-baseline-probe-receipt/0.1",
+  "status": "accepted within measurement scope on 2026-09-28; MC1.1 qualified, MC1.2 completed once with strict/native/format 0/15; mathematical capability unresolved",
+  "packet": {
+    "path": "dev-box-cpu:/home/lizhao.1337/bencheval-math-mc1-baseline-20260924-packet.tar.gz",
+    "sha256": "4cebcfbf497b0dd48bb88c29f202d9cf29a0b2e3decc5cd15393d1a3923b1b03",
+    "files": 63,
+    "bytes": 339950,
+    "excluded": [
+      "__pycache__ bytecode caches",
+      "dry-run miniature weights, regenerable; digests in mc12-dryrun-a1/model-receipt.json"
+    ]
+  },
+  "gpu_working_copy": "dev-box-gpu:/home/lizhao.1337/bencheval-math-mc1-baseline-20260924/",
+  "inputs": {
+    "mc0_packet_sha256": "e74f035e0b6ca61fa19cc69ed850fdd50ceb4b447d1cadf795755df555f5e5f4",
+    "mc0_packet_gpu_mirror": "dev-box-gpu:/home/lizhao.1337/bencheval-math-mc0-preflight-20260924-packet.tar.gz",
+    "successor_source_packet_sha256": "df4372acdc9eab1c8a8ad77ade1cb10e108da9a9ee183910f8c280d2f55581a6",
+    "native_helpers_sha256": "24429faded0b50662a9207e155a78ce1b0d1717f93b6c1baa9d1a42962e4c702",
+    "native_matcher_sha256": "f7efc49d799f0f57c67b9edc64972d1202a760fe95152864acb250cb5d058195",
+    "model_receipt_sha256": "ac6bcca9400a042ead16b68ba0e1281f46fc012ba6668ea542c82d4bc375a4d8",
+    "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+    "environment_lock_sha256": "a2d947628e34fce5d35c7f061001b2b7e86c7e0d1c0f3a934212a51660c59d45",
+    "chat_template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+    "r2a_runner_sha256": "472f59955fdfefc3c831239725ab88fa668b838dcc095de48b0602250aa8de34",
+    "r2a_execution_lock_sha256": "518a89d86b0aa40b71ee3bfcd8d377d558b2ff2f00113979d08cc9ba7c27e724"
+  },
+  "scripts_sha256": {
+    "mc11_scoring.py": "1be3232e758953a903bb19cc5d69e98555c4844fa740ef062a31fce0020cde59",
+    "mc11_amend.py": "1be4ceb2acca87b5e62b1f52b33c2ea9fe0ebdc8ac5a619568bb786c1aea1a29",
+    "mc11_check.py": "74969d2fa184e59972f34fcc7285725396d0a707c85a73af0c3b6fc6059ea036",
+    "mc11_population.py": "269066beb828758dae0cc4cef96c6fe737a55a68032e17319390c676b215b939",
+    "mc11_tokenizer.py": "91a44c88fa7ddbeb01280f2014aa72010712dd4e55e132b775444f7783f7b1ea",
+    "mc11_bundle.py": "6520a5749da976823d0a6ab666e9a1f0ad8f6067aea96169efa28f9251119d9c",
+    "mc12_run.py": "120033ba637d219bcc0a72482889b89c4335b3fdda434e7a380ed94e80c53d12",
+    "mc12_dryrun.py": "a703ebe4e4aeace16681776f55392e3bab7dfac225aa35c623010bce4b41fff2",
+    "mc12_verify.py": "a59b1a5d319519a60863f908521554a5bb36627a62df4c201cf5d0cad5a868d1",
+    "mc12_describe.py": "45f4723bf9d7e30b3fdcee8b858486ed9c693662e63741f28b0449f1584ae94b"
+  },
+  "mc11": {
+    "frozen_utc": "2026-09-24T09:05:44.014078+00:00",
+    "frozen_sha256": "0be49c3a92c5201a7325edff90b536b408d25391a6929d8b3c539423672bddfb",
+    "matcher_calls_before_freeze": 0,
+    "tokenizer_calls_before_freeze": 0,
+    "profile_sha256": "5879b27a1706501c29bd6f805f25f9a215a61ff6219071264a8e863b2662be45",
+    "semantic_amendment_sha256": "277cc7a2a354d74a0f7e094a140cbb46f1aefc29a793744ce617a325b7a89325",
+    "annotations_sha256": "107543432095e2b1a0af8ca91c98bbe6167dc7f604984eee54d98a99bc832d4d",
+    "expectations_sha256": "6eabc9500e762bce84fab9cbad08630ade2a3bab5c76ad1cff44d2c9e573bc9c",
+    "semantic_amendment": {
+      "assigned_task_specific_families": [
+        "plain_units",
+        "latex_units",
+        "degrees",
+        "escaped_dollar"
+      ],
+      "added_by_the_same_criterion": [
+        "assignment",
+        "latex_percent"
+      ],
+      "established_truth_bases": [
+        "independently_confirmed",
+        "answers_inspected"
+      ],
+      "task_semantics_counts": {
+        "development": {
+          "correct": 296,
+          "incorrect": 120,
+          "ambiguous": 64,
+          "no_answer": 24,
+          "requires_task_specific_adjudication": 144
+        },
+        "reference": {
+          "correct": 24,
+          "incorrect": 72,
+          "reference_relative_only": 3813,
+          "not_established_invalid_reference": 12
+        }
+      },
+      "unchanged": "every MC0 response, native reference, native verdict and conformance value"
+    },
+    "primary_rule": "strict_integer_success = format_conformant AND native_verdict",
+    "payload_rule": "retain all generated IDs and the finish reason; drop only a final declared EOS ID (151645 or 151643); decode with skip_special_tokens=False and clean_up_tokenization_spaces=False; native input trims outer ASCII whitespace only",
+    "cpu_replay": {
+      "result_sha256": "f02362b921bf15e8eb6db2f56bab7d0cacadada9b17eff20f0793c173ae81d66",
+      "outcomes_sha256": "0791a3ab1f2d43dd57d31a26cd1c049d6791d0592f3b5cad785426e8f9dff429",
+      "passed": true,
+      "cases": 4569,
+      "mismatches": 0,
+      "development_strict": {
+        "pass": 48,
+        "fail": 600
+      },
+      "reference_canonical_strict": {
+        "pass": 978,
+        "cases": 981,
+        "retained_failures": "geometry/187.json Oct, Nov, Dec"
+      },
+      "wrong_integer_strict_passes": 0,
+      "native_accepted_nonconformant": {
+        "total": 180,
+        "requires_task_specific_adjudication": 120,
+        "ambiguous": 40,
+        "value_preserving_thin_space": 20
+      }
+    },
+    "population": {
+      "result_sha256": "d7f7ae48d587f2056fd965caa0c49870d7bbe04be56b32118aab07fde39c3525",
+      "passed": true,
+      "parents": [
+        "algebra/846.json",
+        "geometry/673.json",
+        "intermediate_algebra/279.json",
+        "prealgebra/1331.json",
+        "prealgebra/1482.json"
+      ],
+      "instances": 15,
+      "prompts_and_targets_equal_to_mc0": 15
+    },
+    "tokenizer": {
+      "result_sha256": "e72fe8a2ef05ea39043e4891f6085183bdc7485b379c7cd5c0d049769785fc45",
+      "token_plan_sha256": "68bd56882af1b14e7741d82e12f04c9fde2ee60876ada691b0945e1bfafb52d5",
+      "boundary_sha256": "aa7b73ea826a43404e3be19af8675b754e9b8342adb42d9d22d0caff3adfbf23",
+      "passed": true,
+      "cuda_hidden": true,
+      "token_rows_equal_to_mc0": 15,
+      "plan": {
+        "value_positions": 62,
+        "supervised_positions": 92,
+        "teacher_forced_tokens": 1845,
+        "max_sequence_tokens": 182
+      },
+      "boundary_cases_matching": 14,
+      "internal_special_token": {
+        "payload": "11<|im_start|>34",
+        "conformant": false,
+        "skip_special_tokens_would_give": "1134"
+      },
+      "incident": "one launch error before Python started (/usr/bin/time absent); no output; log retained"
+    },
+    "bundle": {
+      "sha256": "efb0712f80ce65d3866f9ef30de574b82748365cea46f5120cbd625dac6553ee",
+      "members": 18,
+      "byte_reproducible": true
+    }
+  },
+  "mc12": {
+    "execution_lock_sha256": "b9ebafc6d008e4da16ad5b634ba10804981d43c77db2cd077380ca4851b09e9c",
+    "lock_created_utc": "2026-09-24T09:09:15.664280+00:00",
+    "host": "dev-box-gpu",
+    "route": {
+      "gpu": "NVIDIA L4",
+      "driver": "580.95.05",
+      "dtype": "bfloat16",
+      "attention": "sdpa",
+      "tf32": false,
+      "torch_threads": 4,
+      "gpu_fraction": 0.52,
+      "torch": "2.9.1",
+      "transformers": "4.57.6",
+      "inherited_from": "r2a"
+    },
+    "seed": 0,
+    "generation": {
+      "do_sample": false,
+      "num_beams": 1,
+      "num_return_sequences": 1,
+      "max_new_tokens": 32,
+      "repetition_penalty": 1.0,
+      "eos_token_id": [
+        151645,
+        151643
+      ],
+      "pad_token_id": 151643,
+      "input": "answer-free prompt prefix only",
+      "overrides_retained_config": "temperature 0.7, top_p 0.8, top_k 20, repetition_penalty 1.1"
+    },
+    "outputs_sha256": {
+      "likelihood": "afb3ff9beac3078f67eb96ffb06408419c3bb46a55c9e32430fbbfe251c5101c",
+      "qualification": "0eb3102b52ce7c2107b9976cc26e77e911950843edb1764f7a86911a9810ced8",
+      "generations": "5ba779c2ceac9f406d10a81e49fcb00d4c469d14df553bf326817348a6830f6f",
+      "events": "6f3bcf7fcdf13657a8f41e6b601e2e7e6caedb3266760019a238af6e6ca91b28",
+      "run_complete": "d44b2f8f53fffbb1c6dace5d0132f170714c0ea414efb11da468a2e947c23d46",
+      "verify": "d78b5329ee9eba21e5bdf09fb1ba689d6c86e4443808f7fae00dbe99b37693f6",
+      "describe": "26463d345931949d48c49bde835293f9a44796c05babcb6c67a59f7af2351652"
+    },
+    "counts": {
+      "measurement_sequences": 15,
+      "causal_check_sequences": 92,
+      "generations": 15,
+      "output_tokens": 480,
+      "training_updates": 0,
+      "adapters": 0,
+      "provider_calls": 0,
+      "retries": 0
+    },
+    "gate": {
+      "passed": true,
+      "max_loss_abs_diff": 3.093276368382192e-07,
+      "max_sum_abs_diff": 0.0,
+      "max_substitution_abs_diff": 0.0,
+      "substitution_ids_changed": 92,
+      "substitution_changed_next_logits": 92,
+      "min_max_abs_next_logit_change": 18.0625
+    },
+    "outcomes": {
+      "responses": 15,
+      "strict": 0,
+      "native": 0,
+      "format": 0,
+      "joint": {
+        "native=False|conformant=False": 15
+      },
+      "finish_reasons": {
+        "length": 15
+      },
+      "payload_special_ids": 0,
+      "endpoint": "floor"
+    },
+    "likelihood": {
+      "value_positions": 62,
+      "value_top1_hits": 2,
+      "first_position_top1_id": 1249,
+      "first_position_top1_decodes_to": "To",
+      "first_generated_equals_first_position_top1": 15,
+      "value_only_mean_range": [
+        -5.740158319473267,
+        -2.745114231109619
+      ],
+      "full_answer_mean_range": [
+        -3.7248643862403696,
+        -1.9668385292534367
+      ],
+      "value_only_means_below_minus_ln10": 15
+    },
+    "timing": {
+      "process_seconds_before_final_write": 17.54298835620284,
+      "lock_at_seconds": 3.662517959252,
+      "ceiling_seconds": 600,
+      "peak_allocated_bytes": 1308860928
+    },
+    "independent_verification": {
+      "agrees": true,
+      "payload_decode": "tokenizer backend",
+      "conformance": "regex-free implementation",
+      "native": "pinned matcher"
+    },
+    "dry_run": {
+      "lock_sha256": "9c39ecfb75ce8dcb97ab8215c3a928701a398ab2f944f2c648797cbd57e05713",
+      "verify_sha256": "d5f4c1c1bf97a948bd42f442ecb0e147eb0d959c060885d303024c44e0c1b3a0",
+      "model_receipt_sha256": "eb863452a8eed47f571e1a08bfef890e90ee146e90bc8aa83d24bc2850b09124",
+      "substitute": "randomly initialized miniature Qwen2",
+      "evidence": "diagnostic only; no qualification or scientific meaning"
+    }
+  },
+  "limits": [
+    "Five development parents from four subjects; fifteen instances, not fifteen independent families.",
+    "The fixed-profile floor shows format nonconformance and length censoring; it does not establish formatting as the sole cause, measure mathematical ability or select a training model.",
+    "No population accuracy, confidence interval, exposure effect, fidelity margin or post-training C headroom.",
+    "No question-level adjudication of task-specific response families."
+  ],
+  "acceptance_review": {
+    "date": "2026-09-28",
+    "receipt": "docs/context/math-calibration-baseline-review-20260928.json",
+    "source_packet_unchanged": true,
+    "next_assignment": "docs/context/math-calibration-campaign-assignment-20260928.md",
+    "miniature_model_qualification": "Excluded; the recorded convenience rationale does not establish necessity for substitution."
+  }
+}

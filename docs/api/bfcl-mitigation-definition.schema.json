@@ -1,0 +1,301 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Proposed BFCL mitigation definition",
+  "description": "Design-only intake contract. Shape validity does not validate referenced evidence, freeze a study, or authorize execution.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "study_id",
+    "status",
+    "objective",
+    "source_benchmark_version",
+    "recipe_id",
+    "relation",
+    "references",
+    "margins",
+    "confidence_level",
+    "failure_policy",
+    "attempt_budget"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "bfcl-mitigation-definition/0.1"
+    },
+    "study_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,95}$"
+    },
+    "status": {
+      "enum": [
+        "draft",
+        "frozen"
+      ]
+    },
+    "objective": {
+      "enum": [
+        "lifecycle_diagnostic",
+        "controlled_training_mitigation",
+        "frontier_generalization"
+      ]
+    },
+    "source_benchmark_version": {
+      "type": "string",
+      "pattern": "^bfcl-v4@[^\\s]+$"
+    },
+    "recipe_id": {
+      "const": "bfcl-numeric-reinstantiation-v1"
+    },
+    "relation": {
+      "const": "same_construct_reinstantiation"
+    },
+    "references": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_manifest",
+        "family_packet",
+        "population_packet",
+        "audit_receipt",
+        "variant_manifest",
+        "calibration_packet",
+        "schedule_packet",
+        "analysis_plan",
+        "model_bindings",
+        "harness_inventory"
+      ],
+      "properties": {
+        "source_manifest": {
+          "$ref": "#/$defs/digest"
+        },
+        "family_packet": {
+          "$ref": "#/$defs/pendingDigest"
+        },
+        "population_packet": {
+          "$ref": "#/$defs/pendingDigest"
+        },
+        "audit_receipt": {
+          "$ref": "#/$defs/pendingDigest"
+        },
+        "variant_manifest": {
+          "$ref": "#/$defs/pendingDigest"
+        },
+        "calibration_packet": {
+          "$ref": "#/$defs/pendingDigest"
+        },
+        "schedule_packet": {
+          "$ref": "#/$defs/pendingDigest"
+        },
+        "analysis_plan": {
+          "$ref": "#/$defs/pendingDigest"
+        },
+        "model_bindings": {
+          "$ref": "#/$defs/pendingDigest"
+        },
+        "harness_inventory": {
+          "$ref": "#/$defs/pendingDigest"
+        }
+      }
+    },
+    "margins": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "canonical_advantage_min",
+        "reduction_min",
+        "residual_max",
+        "fidelity_loss_max",
+        "disagreement_excess_max"
+      ],
+      "properties": {
+        "canonical_advantage_min": {
+          "$ref": "#/$defs/pendingPositiveRate"
+        },
+        "reduction_min": {
+          "$ref": "#/$defs/pendingPositiveRate"
+        },
+        "residual_max": {
+          "$ref": "#/$defs/pendingRate"
+        },
+        "fidelity_loss_max": {
+          "$ref": "#/$defs/pendingRate"
+        },
+        "disagreement_excess_max": {
+          "$ref": "#/$defs/pendingRate"
+        }
+      }
+    },
+    "confidence_level": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "exclusiveMaximum": 1
+    },
+    "failure_policy": {
+      "const": "any_infrastructure_or_integrity_failure_invalidates_primary"
+    },
+    "attempt_budget": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 1
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "frozen"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "attempt_budget": {
+            "type": "integer"
+          },
+          "references": {
+            "properties": {
+              "family_packet": {
+                "$ref": "#/$defs/digest"
+              },
+              "population_packet": {
+                "$ref": "#/$defs/digest"
+              },
+              "audit_receipt": {
+                "$ref": "#/$defs/digest"
+              },
+              "variant_manifest": {
+                "$ref": "#/$defs/digest"
+              },
+              "schedule_packet": {
+                "$ref": "#/$defs/digest"
+              },
+              "analysis_plan": {
+                "$ref": "#/$defs/digest"
+              },
+              "model_bindings": {
+                "$ref": "#/$defs/digest"
+              },
+              "harness_inventory": {
+                "$ref": "#/$defs/digest"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "frozen"
+          },
+          "objective": {
+            "enum": [
+              "controlled_training_mitigation",
+              "frontier_generalization"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "margins": {
+            "properties": {
+              "fidelity_loss_max": {
+                "$ref": "#/$defs/rate"
+              },
+              "disagreement_excess_max": {
+                "$ref": "#/$defs/rate"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "frozen"
+          },
+          "objective": {
+            "const": "controlled_training_mitigation"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "references": {
+            "properties": {
+              "calibration_packet": {
+                "$ref": "#/$defs/digest"
+              }
+            }
+          },
+          "margins": {
+            "properties": {
+              "canonical_advantage_min": {
+                "$ref": "#/$defs/positiveRate"
+              },
+              "reduction_min": {
+                "$ref": "#/$defs/positiveRate"
+              },
+              "residual_max": {
+                "$ref": "#/$defs/rate"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "pendingDigest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rate": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "positiveRate": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 1
+    },
+    "pendingRate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/rate"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pendingPositiveRate": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/positiveRate"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

@@ -34,6 +34,7 @@ from bencheval.exceptions import AdapterFailureError, BenchEvalError
 from bencheval.model_binding import ModelBinding, require_snapshot_endpoint
 from bencheval.path_safety import validate_control_plane_instance_id
 from bencheval.redaction import env_secret_values, redact_string
+from bencheval.retrieval_audit import audit_harbor_trial_dir, write_private_retrieval_audit
 from bencheval.run_isolation import (
     dir_identity_error,
     open_owned_dir_fd,
@@ -134,6 +135,7 @@ class TerminalBenchInstanceOutcome:
     agent_version: str | None = None
     access_evidence: EffectiveAccessEvidence | None = None
     token_usage: dict[str, int] | None = None
+    study_artifact_paths: tuple[str, ...] = ()
 
 
 class HarborProcessRunner(Protocol):
@@ -1509,24 +1511,46 @@ def run_harbor_dataset_instance(
                 latency_sec=cli.latency_sec,
                 command=cli.command,
             )
-            outcome = replace(
-                parse_harbor_instance_outcome(
-                    instance_id=instance_id,
-                    cli=cli,
-                    artifacts_dir=instance_dir,
-                    repo_root=repo_root,
-                    harness_version=revision,
-                    network_policy=plan.network_policy,
-                    instance_dir_fd=instance_fd,
-                    result_pin=result_pin,
-                    expected_agent_name=launch.agent,
-                    expected_agent_version=launch.agent_version,
-                    proxy_forwarded=proxy_forwarded,
-                ),
-                access_evidence=harbor_uncontrolled_access(),
+            parsed_outcome = parse_harbor_instance_outcome(
+                instance_id=instance_id,
+                cli=cli,
+                artifacts_dir=instance_dir,
+                repo_root=repo_root,
+                harness_version=revision,
+                network_policy=plan.network_policy,
+                instance_dir_fd=instance_fd,
+                result_pin=result_pin,
+                expected_agent_name=launch.agent,
+                expected_agent_version=launch.agent_version,
+                proxy_forwarded=proxy_forwarded,
             )
+            audit_report = audit_harbor_trial_dir(instance_dir)
+            audit_path = write_private_retrieval_audit(instance_dir, audit_report)
+            try:
+                audit_rel = str(audit_path.resolve().relative_to(repo_root))
+            except ValueError:
+                audit_rel = str(audit_path.resolve())
+            audit_meta = {
+                "retrieval_audit_sha256": audit_report.sha256,
+                "retrieval_audit_findings": str(len(audit_report.findings)),
+            }
+            high_classes = sorted(
+                {f.category for f in audit_report.findings if f.severity == "high"}
+            )
+            if high_classes:
+                audit_meta["retrieval_audit_classes"] = ",".join(high_classes)
             outcome = replace(
-                outcome, adapter_metadata={**outcome.adapter_metadata, **launch.metadata}
+                parsed_outcome,
+                access_evidence=replace(
+                    harbor_uncontrolled_access(),
+                    retrieval_audit=audit_report.verdict,
+                ),
+                adapter_metadata={
+                    **parsed_outcome.adapter_metadata,
+                    **launch.metadata,
+                    **audit_meta,
+                },
+                study_artifact_paths=(audit_rel,),
             )
             if retained_rel is None:
                 return outcome

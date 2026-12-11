@@ -1,0 +1,109 @@
+{
+  "date": "2026-09-24",
+  "kind": "functional-math-measurement-preflight-receipt/0.1",
+  "status": "MC0.1-MC0.3 executed; returned for acceptance review; no model computation",
+  "packet": {
+    "path": "dev-box-cpu:/home/lizhao.1337/bencheval-math-mc0-preflight-20260924-packet.tar.gz",
+    "sha256": "e74f035e0b6ca61fa19cc69ed850fdd50ceb4b447d1cadf795755df555f5e5f4",
+    "files": 39
+  },
+  "inputs": {
+    "successor_source_packet_sha256": "df4372acdc9eab1c8a8ad77ade1cb10e108da9a9ee183910f8c280d2f55581a6",
+    "math_audit_packet_sha256": "b8de2d433782770e85c33093ad8fe9166aecfd1fd89ff39c87f75ee3b0e993d9",
+    "fneval_commit": "a89e561466dac1d0a376aaad9d84fa366a9f8e93",
+    "snapshot_sha256": {
+      "Oct": "11840167a0bc05cc728dd84d039d3ec97036fb28ed5d72bf123ecaf4cfb36324",
+      "Nov": "06b667af3759c95db161ec96a84468c6b21b69766a287bf72a1f57c60227fc9f",
+      "Dec": "58c5cba5df0f5460f25410ffda46b4624c17bb5748f95071eac084417d422c14"
+    },
+    "native_helpers_sha256": "24429faded0b50662a9207e155a78ce1b0d1717f93b6c1baa9d1a42962e4c702",
+    "native_matcher_sha256": "f7efc49d799f0f57c67b9edc64972d1202a760fe95152864acb250cb5d058195",
+    "model_receipt_sha256": "ac6bcca9400a042ead16b68ba0e1281f46fc012ba6668ea542c82d4bc375a4d8",
+    "tokenizer_revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+    "chat_template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f"
+  },
+  "scripts_sha256": {
+    "mc01_ledger.py": "fd843611bb75c34a45a0592bf57c44f678c4b4c3c8ca8d6a9cee17684431d545",
+    "mc01_recount.py": "3b950f92ea98fba81c702d8ddae71ab80f2eedf7dd8f2e86bd1c61a23163aa57",
+    "mc02_profile.py": "d39f1b486b17a552104693dcbf1377f63d5356194953e211fe68b5e534fdc60f",
+    "mc02_run.py": "49b7b4eb9ff252975b0a7606d774203725238c07ee074b5d5d60036cb4ebf401",
+    "mc03_inputs.py": "86de5964df0a8d2d9995baab84e6acee25a15c478dd13511b5482edb829bea32",
+    "mc03_tokenize.py": "845c4a03b3169fbbed4380d9d05fbe4e50cb69dcfd61b62e238c25e3a880e9ee",
+    "mc03_allocation.py": "782da1eab238a9d4df4dd0768b019b50eea8b776a431ec9f05b052781fc4ebcd",
+    "mc03_replay.py": "a265c38990ba5d4d4c8f1bc87fe1e9773673c6b0804165c0f49ca700067f102c"
+  },
+  "mc01": {
+    "ledger_sha256": "80e8d00375ce0a2030621244b94670399b1c06c10a320fd776a4d11a60d981a0",
+    "screen_sha256": "d7e0901ae3f2237b361ad264dcd3d2983d7013fcfa16dbe9b50ef07309f7d073",
+    "result_sha256": "08dd077db6126d62eb3aaee0f68f49fbc980c842ae21a0716e5ae31287246269",
+    "recount_sha256": "a688982185c192c9c58361b79ef6d11c1aa78a5e58724293fe03f6c696993855",
+    "parser": "native reference extraction; remove ASCII spaces only; integer, decimal or (d)frac; otherwise unsupported_syntax",
+    "counts": {
+      "parents": 1745,
+      "not_level_4_or_5": 1186,
+      "reference_not_exact_number": 95,
+      "questions_not_distinct": 26,
+      "values_not_distinct": 37,
+      "distinct": 401,
+      "nonintegral": 74,
+      "integral": 327,
+      "lexical_any": 60,
+      "lexical_all": 28,
+      "structural_upper_bound": 267,
+      "unreviewed_not_excluded": 391,
+      "unreviewed_integral": 318
+    },
+    "invalid": ["algebra/1001.json", "counting_and_probability/313.json"],
+    "development_reserved": ["algebra/183.json", "algebra/846.json", "geometry/673.json", "intermediate_algebra/279.json", "number_theory/1260.json", "prealgebra/1331.json", "prealgebra/1482.json", "precalculus/276.json"],
+    "inspected_outside_population": ["algebra/10.json"],
+    "frozen_selection_reproduced": true,
+    "regressions_passed": true,
+    "recount_matches": true
+  },
+  "mc02": {
+    "profile_sha256": "a5cb14bfee60240fe28aa880242acd3b5d38f2187294a694970cd8b8cd17530c",
+    "expectations_sha256": "fecbe4703027b6cde48f1c42dba57a6615404cd82cd1b7af58c621e844966258",
+    "outcomes_sha256": "e293d1d53d21f15b6445b1c231a8fb8e8c366853f59eca17196df5a5f47f39f7",
+    "result_sha256": "69625b3427f7a1d45220588594a02bc38fc821da299fb699bb7f7736ad9f46ce",
+    "requested_syntax": "0|-?[1-9][0-9]*",
+    "matcher_calls_before_freeze": 0,
+    "cases": 4569,
+    "development_cases": 648,
+    "development_prediction_mismatches": 0,
+    "reference_round_trip": {"instances": 981, "accepted": 978, "withheld_parent": "geometry/187.json", "reason": "integral decimal references such as 376226.0"},
+    "wrong_integers": {"cases": 2940, "rejected": 2940},
+    "native_accepts_nonconformant": ["latex_units", "assignment", "latex_percent", "degrees", "escaped_dollar", "interior_space", "interior_newline", "thin_space"],
+    "native_accepts_semantically_incorrect": "latex_percent: N\\% scored as N",
+    "open_decision": "primary treatment of native/format disagreements before any model call"
+  },
+  "mc03": {
+    "inputs_sha256": "0462f59c734ed067bed0d79cb287d338094127bc3f8eec329210b5cb93aff370",
+    "token_rows_sha256": "b1f5f6590647164b2987c8ba06cfdcfa8840b831468f30138b6cfd883f776fca",
+    "tokenizer_receipt_sha256": "389a9302698869aa376dfb45e2e2f60ff87f3ee4f0bb0ce04b5921b79afa24a9",
+    "allocation_sha256": "1748ab6ff16fb6add443ee61228204f95875ccd75512e4bba7417452d7208328",
+    "parity_sha256": "776f781e50afd47396abad78883d2292960955e27e81d1dca1f6daeb9db3d572",
+    "replay_sha256": "e1f09117d5c1cd24fa79ffe82ffb3c423a0e3758798db0c83d9adfff9697b457",
+    "model_weights_loaded": false,
+    "instances_tokenized": 981,
+    "terminator_ids": [151645, 198],
+    "max_total_tokens": 880,
+    "median_total_tokens_primary": 126,
+    "parity_rule": "equal prompt, value, supervised and total token counts for E's O and C's V, different targets; T unconstrained",
+    "chain": {"integral": 327, "without_lexical_hit": 267, "native_compatible": 266, "not_invalid": 265, "parity_feasible": 163, "parity_feasible_unreviewed": 158, "parity_feasible_reserved": 5},
+    "feasible_pairs_primary": {"none": 102, "one": 123, "all_three": 40},
+    "balanced_release_role_unreviewed": {"cyclic_each": 52, "parents": 156},
+    "lexical_diagnostic": {"parents": 60, "parity_feasible": 33},
+    "replay_matches": true
+  },
+  "proposal": {
+    "adopted": false,
+    "development_batch": "5 reserved parity-feasible parents plus fresh independently reviewed parents in frozen order bencheval-functional-math-development-order-20260924-v1 until 18 are admitted; review cap 24 new parents; 12 trained on balanced cyclic roles, 6 untouched",
+    "maximum_unreviewed_consumed": 24,
+    "unknowns": ["base accuracy and floor effects", "post-training C headroom", "replicated value-token likelihood signature", "canonical native-score advantage", "native/format disagreement treatment", "semantic sibling closure", "model scale"]
+  },
+  "limits": [
+    "No model weights, forward pass, generation, training or provider call.",
+    "Parent counts are not independent family counts before semantic closure.",
+    "The proposal and planning bounds do not freeze a protocol or a confirmation size."
+  ]
+}

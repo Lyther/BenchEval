@@ -1394,13 +1394,17 @@ def _execute_terminal_bench_harbor(
                     instance_artifacts=instance_artifacts,
                     primary_pass=outcome.primary_pass,
                 )
+                tb_extra = (
+                    *((actor_manifest,) if actor_manifest else ()),
+                    *outcome.study_artifact_paths,
+                )
                 record = _evidence_from_outcome(
                     plan=plan,
                     run_id=rid,
                     outcome=outcome,
                     execution_profile=execution_profile,
                     cleanup_result=cleanup_result,
-                    extra_artifact_paths=(actor_manifest,) if actor_manifest else (),
+                    extra_artifact_paths=tb_extra,
                 )
             except AdapterFailureError as e:
                 cleanup_result = _apply_cleanup(

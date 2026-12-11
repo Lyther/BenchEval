@@ -1,0 +1,757 @@
+{
+  "all_signature_groups": 547,
+  "capacity": {
+    "containers_all": {
+      "group_category_patterns": {
+        "multiple": 12,
+        "multiple+parallel": 1,
+        "multiple+parallel+parallel_multiple+simple_python": 3,
+        "multiple+parallel+simple_python": 10,
+        "multiple+parallel_multiple": 3,
+        "multiple+simple_python": 9,
+        "parallel": 26,
+        "parallel+simple_python": 32,
+        "parallel_multiple": 24,
+        "simple_python": 42
+      },
+      "groups": 162,
+      "items": 288,
+      "items_by_category": {
+        "multiple": 52,
+        "parallel": 86,
+        "parallel_multiple": 30,
+        "simple_python": 120
+      },
+      "marginal_groups_by_category": {
+        "multiple": 38,
+        "parallel": 72,
+        "parallel_multiple": 30,
+        "simple_python": 96
+      },
+      "scenarios": {
+        "balanced_110": {
+          "deficient_category_subsets": [],
+          "demand": {
+            "multiple": 28,
+            "parallel": 27,
+            "parallel_multiple": 27,
+            "simple_python": 28
+          },
+          "feasible_under_signature_groups_only": true,
+          "matched": 110,
+          "requested": 110
+        },
+        "balanced_146": {
+          "deficient_category_subsets": [
+            {
+              "available": 30,
+              "categories": [
+                "parallel_multiple"
+              ],
+              "demand": 36
+            },
+            {
+              "available": 62,
+              "categories": [
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 73
+            }
+          ],
+          "demand": {
+            "multiple": 37,
+            "parallel": 36,
+            "parallel_multiple": 36,
+            "simple_python": 37
+          },
+          "feasible_under_signature_groups_only": false,
+          "matched": 135,
+          "requested": 146
+        },
+        "source_proportional_110": {
+          "deficient_category_subsets": [],
+          "demand": {
+            "multiple": 22,
+            "parallel": 22,
+            "parallel_multiple": 22,
+            "simple_python": 44
+          },
+          "feasible_under_signature_groups_only": true,
+          "matched": 110,
+          "requested": 110
+        },
+        "source_proportional_146": {
+          "deficient_category_subsets": [],
+          "demand": {
+            "multiple": 30,
+            "parallel": 29,
+            "parallel_multiple": 29,
+            "simple_python": 58
+          },
+          "feasible_under_signature_groups_only": true,
+          "matched": 146,
+          "requested": 146
+        }
+      }
+    },
+    "containers_optional_strings_withheld": {
+      "group_category_patterns": {
+        "multiple": 12,
+        "multiple+parallel+parallel_multiple+simple_python": 2,
+        "multiple+parallel+simple_python": 8,
+        "multiple+parallel_multiple": 3,
+        "multiple+simple_python": 8,
+        "parallel": 20,
+        "parallel+simple_python": 26,
+        "parallel_multiple": 21,
+        "simple_python": 36
+      },
+      "groups": 136,
+      "items": 238,
+      "items_by_category": {
+        "multiple": 44,
+        "parallel": 68,
+        "parallel_multiple": 26,
+        "simple_python": 100
+      },
+      "marginal_groups_by_category": {
+        "multiple": 33,
+        "parallel": 56,
+        "parallel_multiple": 26,
+        "simple_python": 80
+      },
+      "scenarios": {
+        "balanced_110": {
+          "deficient_category_subsets": [
+            {
+              "available": 26,
+              "categories": [
+                "parallel_multiple"
+              ],
+              "demand": 27
+            },
+            {
+              "available": 54,
+              "categories": [
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 55
+            }
+          ],
+          "demand": {
+            "multiple": 28,
+            "parallel": 27,
+            "parallel_multiple": 27,
+            "simple_python": 28
+          },
+          "feasible_under_signature_groups_only": false,
+          "matched": 109,
+          "requested": 110
+        },
+        "balanced_146": {
+          "deficient_category_subsets": [
+            {
+              "available": 33,
+              "categories": [
+                "multiple"
+              ],
+              "demand": 37
+            },
+            {
+              "available": 26,
+              "categories": [
+                "parallel_multiple"
+              ],
+              "demand": 36
+            },
+            {
+              "available": 54,
+              "categories": [
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 73
+            },
+            {
+              "available": 100,
+              "categories": [
+                "multiple",
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 109
+            },
+            {
+              "available": 136,
+              "categories": [
+                "simple_python",
+                "multiple",
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 146
+            }
+          ],
+          "demand": {
+            "multiple": 37,
+            "parallel": 36,
+            "parallel_multiple": 36,
+            "simple_python": 37
+          },
+          "feasible_under_signature_groups_only": false,
+          "matched": 127,
+          "requested": 146
+        },
+        "source_proportional_110": {
+          "deficient_category_subsets": [],
+          "demand": {
+            "multiple": 22,
+            "parallel": 22,
+            "parallel_multiple": 22,
+            "simple_python": 44
+          },
+          "feasible_under_signature_groups_only": true,
+          "matched": 110,
+          "requested": 110
+        },
+        "source_proportional_146": {
+          "deficient_category_subsets": [
+            {
+              "available": 26,
+              "categories": [
+                "parallel_multiple"
+              ],
+              "demand": 29
+            },
+            {
+              "available": 54,
+              "categories": [
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 59
+            },
+            {
+              "available": 115,
+              "categories": [
+                "simple_python",
+                "multiple",
+                "parallel"
+              ],
+              "demand": 117
+            },
+            {
+              "available": 116,
+              "categories": [
+                "simple_python",
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 117
+            },
+            {
+              "available": 136,
+              "categories": [
+                "simple_python",
+                "multiple",
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 146
+            }
+          ],
+          "demand": {
+            "multiple": 30,
+            "parallel": 29,
+            "parallel_multiple": 29,
+            "simple_python": 58
+          },
+          "feasible_under_signature_groups_only": false,
+          "matched": 136,
+          "requested": 146
+        }
+      }
+    },
+    "strict_all": {
+      "group_category_patterns": {
+        "multiple": 11,
+        "multiple+parallel": 1,
+        "multiple+parallel+parallel_multiple+simple_python": 2,
+        "multiple+parallel+simple_python": 11,
+        "multiple+parallel_multiple": 2,
+        "multiple+simple_python": 7,
+        "parallel": 22,
+        "parallel+simple_python": 30,
+        "parallel_multiple": 19,
+        "simple_python": 35
+      },
+      "groups": 140,
+      "items": 250,
+      "items_by_category": {
+        "multiple": 45,
+        "parallel": 78,
+        "parallel_multiple": 23,
+        "simple_python": 104
+      },
+      "marginal_groups_by_category": {
+        "multiple": 34,
+        "parallel": 66,
+        "parallel_multiple": 23,
+        "simple_python": 85
+      },
+      "scenarios": {
+        "balanced_110": {
+          "deficient_category_subsets": [
+            {
+              "available": 23,
+              "categories": [
+                "parallel_multiple"
+              ],
+              "demand": 27
+            },
+            {
+              "available": 53,
+              "categories": [
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 55
+            }
+          ],
+          "demand": {
+            "multiple": 28,
+            "parallel": 27,
+            "parallel_multiple": 27,
+            "simple_python": 28
+          },
+          "feasible_under_signature_groups_only": false,
+          "matched": 106,
+          "requested": 110
+        },
+        "balanced_146": {
+          "deficient_category_subsets": [
+            {
+              "available": 34,
+              "categories": [
+                "multiple"
+              ],
+              "demand": 37
+            },
+            {
+              "available": 23,
+              "categories": [
+                "parallel_multiple"
+              ],
+              "demand": 36
+            },
+            {
+              "available": 53,
+              "categories": [
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 73
+            },
+            {
+              "available": 105,
+              "categories": [
+                "multiple",
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 109
+            },
+            {
+              "available": 140,
+              "categories": [
+                "simple_python",
+                "multiple",
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 146
+            }
+          ],
+          "demand": {
+            "multiple": 37,
+            "parallel": 36,
+            "parallel_multiple": 36,
+            "simple_python": 37
+          },
+          "feasible_under_signature_groups_only": false,
+          "matched": 126,
+          "requested": 146
+        },
+        "source_proportional_110": {
+          "deficient_category_subsets": [],
+          "demand": {
+            "multiple": 22,
+            "parallel": 22,
+            "parallel_multiple": 22,
+            "simple_python": 44
+          },
+          "feasible_under_signature_groups_only": true,
+          "matched": 110,
+          "requested": 110
+        },
+        "source_proportional_146": {
+          "deficient_category_subsets": [
+            {
+              "available": 23,
+              "categories": [
+                "parallel_multiple"
+              ],
+              "demand": 29
+            },
+            {
+              "available": 53,
+              "categories": [
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 59
+            },
+            {
+              "available": 140,
+              "categories": [
+                "simple_python",
+                "multiple",
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 146
+            }
+          ],
+          "demand": {
+            "multiple": 30,
+            "parallel": 29,
+            "parallel_multiple": 29,
+            "simple_python": 58
+          },
+          "feasible_under_signature_groups_only": false,
+          "matched": 140,
+          "requested": 146
+        }
+      }
+    },
+    "strict_optional_strings_withheld": {
+      "group_category_patterns": {
+        "multiple": 11,
+        "multiple+parallel+parallel_multiple+simple_python": 1,
+        "multiple+parallel+simple_python": 8,
+        "multiple+parallel_multiple": 2,
+        "multiple+simple_python": 7,
+        "parallel": 16,
+        "parallel+simple_python": 24,
+        "parallel_multiple": 17,
+        "simple_python": 29
+      },
+      "groups": 115,
+      "items": 201,
+      "items_by_category": {
+        "multiple": 37,
+        "parallel": 60,
+        "parallel_multiple": 20,
+        "simple_python": 84
+      },
+      "marginal_groups_by_category": {
+        "multiple": 29,
+        "parallel": 49,
+        "parallel_multiple": 20,
+        "simple_python": 69
+      },
+      "scenarios": {
+        "balanced_110": {
+          "deficient_category_subsets": [
+            {
+              "available": 20,
+              "categories": [
+                "parallel_multiple"
+              ],
+              "demand": 27
+            },
+            {
+              "available": 46,
+              "categories": [
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 55
+            }
+          ],
+          "demand": {
+            "multiple": 28,
+            "parallel": 27,
+            "parallel_multiple": 27,
+            "simple_python": 28
+          },
+          "feasible_under_signature_groups_only": false,
+          "matched": 101,
+          "requested": 110
+        },
+        "balanced_146": {
+          "deficient_category_subsets": [
+            {
+              "available": 29,
+              "categories": [
+                "multiple"
+              ],
+              "demand": 37
+            },
+            {
+              "available": 20,
+              "categories": [
+                "parallel_multiple"
+              ],
+              "demand": 36
+            },
+            {
+              "available": 69,
+              "categories": [
+                "multiple",
+                "parallel"
+              ],
+              "demand": 73
+            },
+            {
+              "available": 46,
+              "categories": [
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 73
+            },
+            {
+              "available": 68,
+              "categories": [
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 72
+            },
+            {
+              "available": 98,
+              "categories": [
+                "simple_python",
+                "multiple",
+                "parallel"
+              ],
+              "demand": 110
+            },
+            {
+              "available": 99,
+              "categories": [
+                "simple_python",
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 110
+            },
+            {
+              "available": 104,
+              "categories": [
+                "simple_python",
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 109
+            },
+            {
+              "available": 86,
+              "categories": [
+                "multiple",
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 109
+            },
+            {
+              "available": 115,
+              "categories": [
+                "simple_python",
+                "multiple",
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 146
+            }
+          ],
+          "demand": {
+            "multiple": 37,
+            "parallel": 36,
+            "parallel_multiple": 36,
+            "simple_python": 37
+          },
+          "feasible_under_signature_groups_only": false,
+          "matched": 115,
+          "requested": 146
+        },
+        "source_proportional_110": {
+          "deficient_category_subsets": [
+            {
+              "available": 20,
+              "categories": [
+                "parallel_multiple"
+              ],
+              "demand": 22
+            }
+          ],
+          "demand": {
+            "multiple": 22,
+            "parallel": 22,
+            "parallel_multiple": 22,
+            "simple_python": 44
+          },
+          "feasible_under_signature_groups_only": false,
+          "matched": 108,
+          "requested": 110
+        },
+        "source_proportional_146": {
+          "deficient_category_subsets": [
+            {
+              "available": 29,
+              "categories": [
+                "multiple"
+              ],
+              "demand": 30
+            },
+            {
+              "available": 20,
+              "categories": [
+                "parallel_multiple"
+              ],
+              "demand": 29
+            },
+            {
+              "available": 82,
+              "categories": [
+                "simple_python",
+                "multiple"
+              ],
+              "demand": 88
+            },
+            {
+              "available": 85,
+              "categories": [
+                "simple_python",
+                "parallel"
+              ],
+              "demand": 87
+            },
+            {
+              "available": 46,
+              "categories": [
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 59
+            },
+            {
+              "available": 98,
+              "categories": [
+                "simple_python",
+                "multiple",
+                "parallel"
+              ],
+              "demand": 117
+            },
+            {
+              "available": 99,
+              "categories": [
+                "simple_python",
+                "multiple",
+                "parallel_multiple"
+              ],
+              "demand": 117
+            },
+            {
+              "available": 104,
+              "categories": [
+                "simple_python",
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 116
+            },
+            {
+              "available": 86,
+              "categories": [
+                "multiple",
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 88
+            },
+            {
+              "available": 115,
+              "categories": [
+                "simple_python",
+                "multiple",
+                "parallel",
+                "parallel_multiple"
+              ],
+              "demand": 146
+            }
+          ],
+          "demand": {
+            "multiple": 30,
+            "parallel": 29,
+            "parallel_multiple": 29,
+            "simple_python": 58
+          },
+          "feasible_under_signature_groups_only": false,
+          "matched": 115,
+          "requested": 146
+        }
+      }
+    }
+  },
+  "date": "2026-09-23",
+  "history_check": {
+    "candidate_population": 400,
+    "lock_sha256": "2949d3dbceacbb8a5be6210ccf71c5ab82a2c80587beb2fe50a232b0f3ec7488",
+    "same_selected_ids_across_arms": true,
+    "tool_order_source_items_selected": 200
+  },
+  "kind": "bfcl-mitigation-allocation-preflight/0.1",
+  "limits": [
+    "Signature groups are provisional; semantic merges and exclusions can reduce capacity.",
+    "Category marginal group counts cannot be summed.",
+    "Matching witnesses prove only a combinatorial source-capacity upper bound; no statistical power or semantic admission.",
+    "Weights and category-specific inferential precision remain undeclared."
+  ],
+  "retained_packet": {
+    "archive": "/home/lizhao.1337/bencheval-bm02-allocation-20260923/retained-allocation-packet.tar.gz",
+    "archive_members": 8,
+    "archive_sha256": "ffdb4320bfc14b44b429b22aa0f716768b09d25910e68890f101522337e5fac2",
+    "host": "dev-box-cpu",
+    "inventory_sha256": "cecde787340f67dc904070090779d094e888b95d7dc60d527849961df65e46a1",
+    "review_queue_sha256": "b43d0421c52a0968d8603ad7d742581755356313e686a40b22d49278f81520e2",
+    "root": "/home/lizhao.1337/bencheval-bm02-allocation-20260923",
+    "rule_sha256": "7c6384a10f7b974e8e740b1782c4f23792d1969c5e0f77181efd07d7011195c6",
+    "script_sha256": "0b88456dc5a97fab2342ec36e9a9c646982684628ef8178b4b4b11d43fe94d3b"
+  },
+  "review_queue": {
+    "admitted": 0,
+    "groups": 136,
+    "history_cleared": 0,
+    "items": 238,
+    "namespace": "bfcl-bm02-source-review-20260923-v1",
+    "partitions_assigned": 0
+  },
+  "source_ledger_rows": 1000,
+  "source_pins": {
+    "data/BFCL_v4_multiple.json": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+    "data/BFCL_v4_parallel.json": "19f51a82eff42e5d62541aa500115a056eb78f437c2ba1f10415fd7c8e5dda84",
+    "data/BFCL_v4_parallel_multiple.json": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+    "data/BFCL_v4_simple_python.json": "82dd63ba502eb2520c6b5d1d9a5c4b590e03ff261565175561f6228a367d1991",
+    "data/possible_answer/BFCL_v4_multiple.json": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+    "data/possible_answer/BFCL_v4_parallel.json": "8a6aa19c1adddc6a5a2f7e40f9dbf30cc7e95815e7b830c90589ab318229e0f0",
+    "data/possible_answer/BFCL_v4_parallel_multiple.json": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3",
+    "data/possible_answer/BFCL_v4_simple_python.json": "90cd5bc653690ee8e459b5b3f3fc9458606f7f3fcbf795bb51b7dc581f8c86dc",
+    "eval_checker/ast_eval/ast_checker.py": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538"
+  },
+  "status": "model_free_allocation_preflight_only"
+}

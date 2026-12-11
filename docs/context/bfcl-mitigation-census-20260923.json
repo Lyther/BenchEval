@@ -1,0 +1,233 @@
+{
+  "bfcl_version": "2026.3.23",
+  "bm02_closed": false,
+  "candidate_categories": {
+    "multiple": 45,
+    "parallel_multiple": 23
+  },
+  "candidate_duplicate_task_cores": [
+    [
+      "multiple_108",
+      "multiple_195"
+    ],
+    [
+      "multiple_111",
+      "multiple_198"
+    ]
+  ],
+  "candidate_ids": [
+    "multiple_0",
+    "multiple_1",
+    "multiple_31",
+    "multiple_34",
+    "multiple_35",
+    "multiple_36",
+    "multiple_37",
+    "multiple_40",
+    "multiple_41",
+    "multiple_42",
+    "multiple_49",
+    "multiple_51",
+    "multiple_57",
+    "multiple_96",
+    "multiple_97",
+    "multiple_98",
+    "multiple_100",
+    "multiple_101",
+    "multiple_102",
+    "multiple_103",
+    "multiple_105",
+    "multiple_106",
+    "multiple_107",
+    "multiple_108",
+    "multiple_111",
+    "multiple_116",
+    "multiple_117",
+    "multiple_120",
+    "multiple_121",
+    "multiple_123",
+    "multiple_124",
+    "multiple_127",
+    "multiple_128",
+    "multiple_129",
+    "multiple_130",
+    "multiple_132",
+    "multiple_133",
+    "multiple_150",
+    "multiple_154",
+    "multiple_159",
+    "multiple_163",
+    "multiple_173",
+    "multiple_179",
+    "multiple_195",
+    "multiple_198",
+    "parallel_multiple_2",
+    "parallel_multiple_6",
+    "parallel_multiple_8",
+    "parallel_multiple_11",
+    "parallel_multiple_38",
+    "parallel_multiple_44",
+    "parallel_multiple_45",
+    "parallel_multiple_53",
+    "parallel_multiple_58",
+    "parallel_multiple_59",
+    "parallel_multiple_62",
+    "parallel_multiple_69",
+    "parallel_multiple_81",
+    "parallel_multiple_82",
+    "parallel_multiple_84",
+    "parallel_multiple_85",
+    "parallel_multiple_86",
+    "parallel_multiple_87",
+    "parallel_multiple_90",
+    "parallel_multiple_97",
+    "parallel_multiple_102",
+    "parallel_multiple_131",
+    "parallel_multiple_163"
+  ],
+  "candidate_linked_to_quarantine_by_shared_target_component": [],
+  "candidate_missing_potential_required_numeric_slot": [],
+  "candidate_scored_optional_boolean_ids": [
+    "multiple_0",
+    "multiple_154",
+    "parallel_multiple_44",
+    "parallel_multiple_58",
+    "parallel_multiple_69"
+  ],
+  "candidate_scored_optional_string_ids": [
+    "multiple_97",
+    "multiple_98",
+    "multiple_106",
+    "multiple_107",
+    "multiple_108",
+    "multiple_116",
+    "multiple_121",
+    "multiple_195",
+    "parallel_multiple_85",
+    "parallel_multiple_131",
+    "parallel_multiple_163"
+  ],
+  "candidate_shared_target_component_count": 53,
+  "candidate_shared_target_components_with_multiple_members": [
+    [
+      "multiple_31",
+      "parallel_multiple_81"
+    ],
+    [
+      "multiple_101",
+      "multiple_34",
+      "parallel_multiple_84"
+    ],
+    [
+      "multiple_57",
+      "parallel_multiple_102"
+    ],
+    [
+      "multiple_103",
+      "multiple_130",
+      "multiple_173"
+    ],
+    [
+      "multiple_121",
+      "multiple_129",
+      "multiple_163"
+    ],
+    [
+      "multiple_107",
+      "multiple_127",
+      "multiple_128",
+      "multiple_132"
+    ],
+    [
+      "multiple_108",
+      "multiple_195"
+    ],
+    [
+      "multiple_111",
+      "multiple_198"
+    ],
+    [
+      "multiple_117",
+      "multiple_154"
+    ],
+    [
+      "multiple_133",
+      "parallel_multiple_163"
+    ]
+  ],
+  "candidate_target_string_property_ids": [
+    "multiple_97",
+    "multiple_98",
+    "multiple_106",
+    "multiple_107",
+    "multiple_108",
+    "multiple_116",
+    "multiple_121",
+    "multiple_195",
+    "parallel_multiple_85",
+    "parallel_multiple_131",
+    "parallel_multiple_163"
+  ],
+  "candidate_with_only_numeric_or_schema_enum_scored_fields": 52,
+  "candidate_without_scored_optional_strings": 57,
+  "counts": {
+    "candidate_semantic_audit_pending": 68,
+    "quarantined": 25,
+    "required_rule_excluded": 306,
+    "source_structure_excluded": 1
+  },
+  "date": "2026-09-23",
+  "denominator": 400,
+  "execution_history": [
+    {
+      "correction": "Replace census-wide assertions on source schema/answer consistency with recorded per-item structural exclusions. The known quarantined item stays in the denominator. No source or answer changed.",
+      "exit_code": 1,
+      "failure": "AssertionError: ('parallel_multiple_12', 'calculate_voltage_difference', 'permeability')",
+      "root": "/home/lizhao.1337/bencheval-bm02-census-20260923",
+      "script_sha256": "d0d81c7b5c8d6fff455834a0a6b108346447c6a70c4b86ad2947c9fa7bb736c2"
+    },
+    {
+      "root": "/home/lizhao.1337/bencheval-bm02-census-20260923-r2",
+      "status": "completed"
+    }
+  ],
+  "kind": "bfcl-model-free-candidate-census/0.1",
+  "limits": [
+    "Candidates and shared-target components are not independently admitted families.",
+    "Source-ID freshness and signature checks cannot rule out renamed semantic siblings.",
+    "All source questions, defaults, units, constraints, optional arguments and finite variant domains need semantic audit.",
+    "No post-training control headroom, exposure signature, transfer precision, or E2E evidence.",
+    "No development/confirmation partition, fidelity margin, or decision-bearing sample size frozen."
+  ],
+  "no_model_calls": true,
+  "no_variants_designed": true,
+  "retained_packet": {
+    "archive": "/home/lizhao.1337/bencheval-bm02-census-20260923-r2/retained-census-packet.tar.gz",
+    "archive_sha256": "070eaf7019547acf8dfdf1fbaf338ac266a7c49c528434aeba92b1a72fece262",
+    "archive_size": 250950,
+    "host": "dev-box-cpu",
+    "inventory_sha256": "cba14df2b27db95c2205c3df0f2df63fc43066f1edb56514a52981a0e7e69fb1",
+    "ledger_sha256": "8413c695f3e1f77088794be59603e0a31ef41f0c6a15c3e9420b8aa0cdc1e5f0",
+    "root": "/home/lizhao.1337/bencheval-bm02-census-20260923-r2",
+    "rule_sha256": "d3210e6710c6e581925c288249dac04e1a5b019654134b0cea7e9909f8471adb",
+    "script_sha256": "21c86044e6104b96e94ec5e4c0658bfd11c65c76e7f61b669fe7e9d3b47374c9"
+  },
+  "source_pin": "gorilla@6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+  "source_pins": {
+    "data/BFCL_v4_multiple.json": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+    "data/BFCL_v4_parallel_multiple.json": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+    "data/possible_answer/BFCL_v4_multiple.json": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+    "data/possible_answer/BFCL_v4_parallel_multiple.json": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3",
+    "eval_checker/ast_eval/ast_checker.py": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538"
+  },
+  "source_structure_issue_ids": [
+    "parallel_multiple_12",
+    "parallel_multiple_26"
+  ],
+  "status": "model_free_census_only_no_admission_or_partition",
+  "independent_recount": {
+    "reviewer": "peer2-independent-20260923",
+    "verified": "archive hash 070eaf70... and seven members; 68 candidates / 53 components and the 11 optional-string ids reproduced from the extension ledger's original-scope rows",
+    "status": "numbers reproduced"
+  }
+}

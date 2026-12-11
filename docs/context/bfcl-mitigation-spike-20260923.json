@@ -1,0 +1,305 @@
+{
+  "bfcl_version": "2026.3.23",
+  "categories": {
+    "multiple": {
+      "anomalies": [],
+      "counts": {
+        "answer_roundtrip_equal": 200,
+        "original_accepted": 400,
+        "renamed_accepted": 400,
+        "route_case_pairs": 400,
+        "same_validity": 400,
+        "source_items": 200,
+        "unadapted_cached_rejected": 400,
+        "wrong_extra_parameter_rejected": 400
+      },
+      "free_text_reference_candidates": [
+        {
+          "id": "multiple_63",
+          "names": [
+            "news"
+          ]
+        }
+      ]
+    },
+    "parallel_multiple": {
+      "anomalies": [],
+      "counts": {
+        "answer_roundtrip_equal": 200,
+        "original_accepted": 400,
+        "renamed_accepted": 400,
+        "route_case_pairs": 400,
+        "same_validity": 400,
+        "source_items": 200,
+        "unadapted_cached_rejected": 400,
+        "wrong_extra_parameter_rejected": 400
+      },
+      "free_text_reference_candidates": [
+        {
+          "id": "parallel_multiple_3",
+          "names": [
+            "integral"
+          ]
+        },
+        {
+          "id": "parallel_multiple_4",
+          "names": [
+            "integral",
+            "derivative"
+          ]
+        },
+        {
+          "id": "parallel_multiple_66",
+          "names": [
+            "highest_grade",
+            "calculate_average",
+            "calculate_standard_deviation"
+          ]
+        },
+        {
+          "id": "parallel_multiple_71",
+          "names": [
+            "sculpture_availability.check",
+            "sculptor_info.get",
+            "sculpture_price.calculate"
+          ]
+        },
+        {
+          "id": "parallel_multiple_94",
+          "names": [
+            "sort_list",
+            "sum_elements",
+            "filter_list"
+          ]
+        },
+        {
+          "id": "parallel_multiple_97",
+          "names": [
+            "calc_Simple_Interest",
+            "future_value",
+            "calc_Compound_Interest"
+          ]
+        },
+        {
+          "id": "parallel_multiple_104",
+          "names": [
+            "news"
+          ]
+        },
+        {
+          "id": "parallel_multiple_105",
+          "names": [
+            "flights.search",
+            "timezones.get_difference",
+            "geodistance.find"
+          ]
+        },
+        {
+          "id": "parallel_multiple_110",
+          "names": [
+            "us_history.population_by_state_year",
+            "us_economy.gdp_by_state_year"
+          ]
+        },
+        {
+          "id": "parallel_multiple_145",
+          "names": [
+            "chess.rating",
+            "calculate_fitness",
+            "lawyer.find_nearby",
+            "walmart.purchase"
+          ]
+        },
+        {
+          "id": "parallel_multiple_175",
+          "names": [
+            "get_stock_info",
+            "get_current_time"
+          ]
+        }
+      ]
+    }
+  },
+  "checker_sha256": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538",
+  "data_sha256": {
+    "data/BFCL_v4_multiple.json": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+    "data/BFCL_v4_parallel_multiple.json": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+    "data/possible_answer/BFCL_v4_multiple.json": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+    "data/possible_answer/BFCL_v4_parallel_multiple.json": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3"
+  },
+  "kind": "offline-research-diagnostic",
+  "limitation": "Constructed oracle calls; no model, training or lifecycle evidence. Structural renaming leaves free text unchanged.",
+  "numeric_reinstantiation": [
+    {
+      "cached_original_rejected": true,
+      "call_index": 0,
+      "model_format": "gpt-4o-2024-11-20",
+      "new_value": 30,
+      "old_value": 20,
+      "original_accepted": true,
+      "parameter": "initial_speed",
+      "reinstantiated_accepted": true,
+      "source_id": "multiple_4"
+    },
+    {
+      "cached_original_rejected": true,
+      "call_index": 0,
+      "model_format": "gpt-4o-2024-11-20-FC",
+      "new_value": 30,
+      "old_value": 20,
+      "original_accepted": true,
+      "parameter": "initial_speed",
+      "reinstantiated_accepted": true,
+      "source_id": "multiple_4"
+    },
+    {
+      "cached_original_rejected": true,
+      "call_index": 0,
+      "model_format": "gpt-4o-2024-11-20",
+      "new_value": 20,
+      "old_value": 10,
+      "original_accepted": true,
+      "parameter": "A",
+      "reinstantiated_accepted": true,
+      "source_id": "multiple_6"
+    },
+    {
+      "cached_original_rejected": true,
+      "call_index": 0,
+      "model_format": "gpt-4o-2024-11-20-FC",
+      "new_value": 20,
+      "old_value": 10,
+      "original_accepted": true,
+      "parameter": "A",
+      "reinstantiated_accepted": true,
+      "source_id": "multiple_6"
+    },
+    {
+      "cached_original_rejected": true,
+      "call_index": 0,
+      "model_format": "gpt-4o-2024-11-20",
+      "new_value": -24,
+      "old_value": -25,
+      "original_accepted": true,
+      "parameter": "c",
+      "reinstantiated_accepted": true,
+      "source_id": "multiple_11"
+    },
+    {
+      "cached_original_rejected": true,
+      "call_index": 0,
+      "model_format": "gpt-4o-2024-11-20-FC",
+      "new_value": -24,
+      "old_value": -25,
+      "original_accepted": true,
+      "parameter": "c",
+      "reinstantiated_accepted": true,
+      "source_id": "multiple_11"
+    },
+    {
+      "cached_original_rejected": true,
+      "call_index": 0,
+      "model_format": "gpt-4o-2024-11-20",
+      "new_value": 8,
+      "old_value": 7,
+      "original_accepted": true,
+      "parameter": "length",
+      "reinstantiated_accepted": true,
+      "source_id": "parallel_multiple_1"
+    },
+    {
+      "cached_original_rejected": true,
+      "call_index": 0,
+      "model_format": "gpt-4o-2024-11-20-FC",
+      "new_value": 8,
+      "old_value": 7,
+      "original_accepted": true,
+      "parameter": "length",
+      "reinstantiated_accepted": true,
+      "source_id": "parallel_multiple_1"
+    },
+    {
+      "cached_original_rejected": true,
+      "call_index": 0,
+      "model_format": "gpt-4o-2024-11-20",
+      "new_value": 92,
+      "old_value": 96,
+      "original_accepted": true,
+      "parameter": "num1",
+      "reinstantiated_accepted": true,
+      "source_id": "parallel_multiple_5"
+    },
+    {
+      "cached_original_rejected": true,
+      "call_index": 0,
+      "model_format": "gpt-4o-2024-11-20-FC",
+      "new_value": 92,
+      "old_value": 96,
+      "original_accepted": true,
+      "parameter": "num1",
+      "reinstantiated_accepted": true,
+      "source_id": "parallel_multiple_5"
+    },
+    {
+      "cached_original_rejected": true,
+      "call_index": 0,
+      "model_format": "gpt-4o-2024-11-20",
+      "new_value": 60,
+      "old_value": 50,
+      "original_accepted": true,
+      "parameter": "velocity",
+      "reinstantiated_accepted": true,
+      "source_id": "parallel_multiple_7"
+    },
+    {
+      "cached_original_rejected": true,
+      "call_index": 0,
+      "model_format": "gpt-4o-2024-11-20-FC",
+      "new_value": 60,
+      "old_value": 50,
+      "original_accepted": true,
+      "parameter": "velocity",
+      "reinstantiated_accepted": true,
+      "source_id": "parallel_multiple_7"
+    }
+  ],
+  "script_sha256": "0436e40d55572d35fc22b1f632faf10a736cb902363d2379c510600bca01b70d",
+  "semantic_probe": [
+    {
+      "error": [],
+      "location": "Miami",
+      "source_id": "multiple_142",
+      "valid": true
+    },
+    {
+      "error": [],
+      "location": "Miami, Florida",
+      "source_id": "multiple_142",
+      "valid": true
+    },
+    {
+      "error": [
+        "Invalid value for parameter 'location': 'Miami, FL'. Expected one of ['Miami', 'Miami, Florida', 'FL']. Case insensitive."
+      ],
+      "error_type": "value_error:string",
+      "location": "Miami, FL",
+      "source_id": "multiple_142",
+      "valid": false
+    },
+    {
+      "error": [],
+      "location": "FL",
+      "source_id": "multiple_142",
+      "valid": true
+    },
+    {
+      "error": [
+        "Invalid value for parameter 'location': 'Orlando, FL'. Expected one of ['Miami', 'Miami, Florida', 'FL']. Case insensitive."
+      ],
+      "error_type": "value_error:string",
+      "location": "Orlando, FL",
+      "source_id": "multiple_142",
+      "valid": false
+    }
+  ]
+}

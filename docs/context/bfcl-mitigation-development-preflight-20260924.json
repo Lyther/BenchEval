@@ -1,0 +1,349 @@
+{
+  "audit_batch": {
+    "additional_admitted_reserve": 0,
+    "admission_target": {
+      "multiple": 4,
+      "parallel": 4,
+      "parallel_multiple": 4,
+      "simple_python": 8
+    },
+    "admitted": 0,
+    "candidate_groups": 28,
+    "candidate_tiers": {
+      "strict": 28
+    },
+    "maximum_review_groups": {
+      "multiple": 6,
+      "parallel": 5,
+      "parallel_multiple": 5,
+      "simple_python": 12
+    },
+    "partitions_assigned": 0,
+    "reviewed": 0
+  },
+  "date": "2026-09-24",
+  "history": {
+    "bfcl_evaluation_or_proof_rows_read": 2766,
+    "cpu_files": 292,
+    "gpu_files": 38,
+    "known_quarantine_ids": [
+      "multiple_11",
+      "multiple_12",
+      "multiple_13",
+      "multiple_14",
+      "multiple_142",
+      "multiple_15",
+      "multiple_16",
+      "multiple_20",
+      "multiple_21",
+      "multiple_28",
+      "multiple_30",
+      "multiple_32",
+      "multiple_4",
+      "multiple_6",
+      "parallel_multiple_1",
+      "parallel_multiple_12",
+      "parallel_multiple_13",
+      "parallel_multiple_16",
+      "parallel_multiple_17",
+      "parallel_multiple_22",
+      "parallel_multiple_23",
+      "parallel_multiple_24",
+      "parallel_multiple_25",
+      "parallel_multiple_5",
+      "parallel_multiple_7"
+    ],
+    "queue_group_statuses": {
+      "no_recorded_development_use_in_bound_evidence_set": 136
+    },
+    "queue_groups_with_recorded_evaluation_evidence": 64,
+    "read_errors": 0,
+    "record_purposes": {
+      "evaluation_selection_or_tooling_record": 209,
+      "recorded_item_specific_development": 69,
+      "source_qualification_or_document_check": 52
+    },
+    "repository_files": 23,
+    "scope_limit": "No recorded development use within the bound search set. No proof about pretraining, unrecorded decisions or other roots. Semantic siblings outside signature groups remain unaudited."
+  },
+  "input_digests": {
+    "cpu-history.json": "e4569ee1fb870a749e562ff9f5d8d2ca6032f259e6d59cc832f5ed8f0f5e2f83",
+    "gpu-history.json": "72e1029ea2d678046242085f665ba252be21481970858f1f263c53c802e8a395",
+    "history-inventory.py": "8db5875b10533bacde006266c1031cd5adba08e0d2fc9b353eeb05e75a1349cd",
+    "precision.json": "4278344ad4a01b48f441818f27c0333ff2244edcf74d071a049fe93fede37008",
+    "precision.py": "431ddbe206336248760c33807e8146976cc60fea5bcd5456dfff5ddc83ac6bb1",
+    "repository-history.json": "35c8a2253196e119c42f30f8dc1cf15c165d300ef922c153ac15aa6bd2d2651c"
+  },
+  "kind": "bfcl-mitigation-development-preflight/0.1",
+  "limits": [
+    "No automatic numerical margin relaxation.",
+    "Capacity shortfall can lead to a scoped infeasibility stop, an inconclusive development result, or further source-only coverage research; no forced choice to weaken margins.",
+    "Native generation/evaluation and mitigation E2E remain unqualified."
+  ],
+  "parent_allocation_archive_sha256": "ffdb4320bfc14b44b429b22aa0f716768b09d25910e68890f101522337e5fac2",
+  "parent_commit": "d0d090057a0c06786392511f47a9e27b51cb5bad",
+  "parent_queue_sha256": "b43d0421c52a0968d8603ad7d742581755356313e686a40b22d49278f81520e2",
+  "precision_diagnostics": {
+    "assumptions": {
+      "alpha_two_sided": 0.05,
+      "canonical_advantage": 0.25,
+      "pilot_scope": "Hypothetical binomial counts for planning. No observed development outcomes; no automatic sample-size decision.",
+      "power": 0.8,
+      "power_scope": "Unweighted independent identically distributed families, one fixed E/C pair, canonical advantage only; not the weighted reduction estimand or training-seed inference.",
+      "transfer_scope": "One weighted family-regression risk with independent families within fixed strata, zero events; not a simultaneous multi-endpoint guarantee."
+    },
+    "checks": {
+      "conditional_rejections_match_scipy_binomtest_through_discordant_80": true,
+      "proportional_60_transfer_matches_binomial_formula": true
+    },
+    "date": "2026-09-24",
+    "development_uncertainty_examples": [
+      {
+        "development_families": 20,
+        "discordance_estimate": 0.25,
+        "discordant": 5,
+        "exact_one_sided_95_upper": 0.45558240400175,
+        "exact_two_sided_95": [
+          0.08657146910143455,
+          0.49104587170795755
+        ],
+        "families_left_after_development_and_59_transfer": 57,
+        "illustrative_n_at_upper_discordance": {
+          "c_only": 0.10279120200087499,
+          "discordance": 0.45558240400175,
+          "e_only": 0.352791202000875,
+          "n": 61,
+          "power_at_n": 0.8027886085765547,
+          "power_at_previous_n": 0.7952638370721162
+        },
+        "total_with_59_transfer_and_n_at_upper": 140
+      },
+      {
+        "development_families": 20,
+        "discordance_estimate": 0.5,
+        "discordant": 10,
+        "exact_one_sided_95_upper": 0.6980460887135383,
+        "exact_two_sided_95": [
+          0.27195784956079133,
+          0.7280421504392086
+        ],
+        "families_left_after_development_and_59_transfer": 57,
+        "illustrative_n_at_upper_discordance": {
+          "c_only": 0.22402304435676917,
+          "discordance": 0.6980460887135383,
+          "e_only": 0.4740230443567692,
+          "n": 92,
+          "power_at_n": 0.8026352169904738,
+          "power_at_previous_n": 0.7976727116254286
+        },
+        "total_with_59_transfer_and_n_at_upper": 171
+      },
+      {
+        "development_families": 24,
+        "discordance_estimate": 0.25,
+        "discordant": 6,
+        "exact_one_sided_95_upper": 0.4346913789010306,
+        "exact_two_sided_95": [
+          0.0977304094745333,
+          0.46711280242266945
+        ],
+        "families_left_after_development_and_59_transfer": 53,
+        "illustrative_n_at_upper_discordance": {
+          "c_only": 0.0923456894505153,
+          "discordance": 0.4346913789010306,
+          "e_only": 0.3423456894505153,
+          "n": 58,
+          "power_at_n": 0.8036648685281859,
+          "power_at_previous_n": 0.795848041428867
+        },
+        "total_with_59_transfer_and_n_at_upper": 141
+      },
+      {
+        "development_families": 30,
+        "discordance_estimate": 0.26666666666666666,
+        "discordant": 8,
+        "exact_one_sided_95_upper": 0.4299339338062931,
+        "exact_two_sided_95": [
+          0.12279480987236485,
+          0.4588936513947741
+        ],
+        "families_left_after_development_and_59_transfer": 47,
+        "illustrative_n_at_upper_discordance": {
+          "c_only": 0.08996696690314654,
+          "discordance": 0.4299339338062931,
+          "e_only": 0.33996696690314654,
+          "n": 57,
+          "power_at_n": 0.8015951630544936,
+          "power_at_previous_n": 0.7936594832446342
+        },
+        "total_with_59_transfer_and_n_at_upper": 146
+      },
+      {
+        "development_families": 40,
+        "discordance_estimate": 0.25,
+        "discordant": 10,
+        "exact_one_sided_95_upper": 0.38706024009201834,
+        "exact_two_sided_95": [
+          0.12691479893284677,
+          0.41196198015153634
+        ],
+        "families_left_after_development_and_59_transfer": 37,
+        "illustrative_n_at_upper_discordance": {
+          "c_only": 0.06853012004600917,
+          "discordance": 0.38706024009201834,
+          "e_only": 0.31853012004600917,
+          "n": 50,
+          "power_at_n": 0.801587572388375,
+          "power_at_previous_n": 0.7923309771091329
+        },
+        "total_with_59_transfer_and_n_at_upper": 149
+      }
+    ],
+    "environment": {
+      "numpy": "1.26.4",
+      "python": "3.12.12",
+      "scipy": "1.17.1"
+    },
+    "exact_canonical_examples": [
+      {
+        "c_only": 0.0,
+        "discordance": 0.25,
+        "e_only": 0.25,
+        "n": 31,
+        "power_at_n": 0.8235840444422324,
+        "power_at_previous_n": 0.7974019257778621
+      },
+      {
+        "c_only": 0.125,
+        "discordance": 0.5,
+        "e_only": 0.375,
+        "n": 67,
+        "power_at_n": 0.8027752707153543,
+        "power_at_previous_n": 0.795539217714575
+      },
+      {
+        "c_only": 0.25,
+        "discordance": 0.75,
+        "e_only": 0.5,
+        "n": 99,
+        "power_at_n": 0.8005582476760877,
+        "power_at_previous_n": 0.7966352255922421
+      }
+    ],
+    "kind": "bfcl-mitigation-precision-preflight/0.1",
+    "sources": [
+      "https://itl.nist.gov/div898/software/dataplot/refman1/auxillar/mcnemar.htm",
+      "https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.binomtest.html"
+    ],
+    "status": "planning_diagnostics_only_no_frozen_margin_or_sample_size",
+    "weighted_transfer_examples": [
+      {
+        "counts": [
+          24,
+          12,
+          12,
+          11
+        ],
+        "n": 59,
+        "one_sided_95_upper_at_zero_events": 0.05006316063835445,
+        "weights": [
+          0.4,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "witness_category_risks": [
+          0.03389830508474567,
+          0.03389830508474567,
+          0.03389830508474567,
+          0.11440677966101687
+        ],
+        "worst_zero_probability_at_five_percent_risk": 0.05019652212389695
+      },
+      {
+        "counts": [
+          23,
+          12,
+          12,
+          12
+        ],
+        "n": 59,
+        "one_sided_95_upper_at_zero_events": 0.0497129721742632,
+        "weights": [
+          0.4,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "witness_category_risks": [
+          0.07415254237288149,
+          0.033898305084745894,
+          0.033898305084745894,
+          0.033898305084745894
+        ],
+        "worst_zero_probability_at_five_percent_risk": 0.04911673241601152
+      },
+      {
+        "counts": [
+          24,
+          12,
+          12,
+          12
+        ],
+        "n": 60,
+        "one_sided_95_upper_at_zero_events": 0.04870291331006262,
+        "weights": [
+          0.4,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "witness_category_risks": [
+          0.05000000000000615,
+          0.05000000000000615,
+          0.05000000000000615,
+          0.05000000000000615
+        ],
+        "worst_zero_probability_at_five_percent_risk": 0.0460697989869342
+      },
+      {
+        "counts": [
+          30,
+          10,
+          10,
+          9
+        ],
+        "n": 59,
+        "one_sided_95_upper_at_zero_events": 0.05953759336081248,
+        "weights": [
+          0.4,
+          0.2,
+          0.2,
+          0.2
+        ],
+        "witness_category_risks": [
+          0.0,
+          0.051724137931034475,
+          0.051724137931034475,
+          0.14655172413793105
+        ],
+        "worst_zero_probability_at_five_percent_risk": 0.08304027274861776
+      }
+    ]
+  },
+  "retained_packet": {
+    "archive": "/home/lizhao.1337/bencheval-bm02-development-20260924/retained-development-packet.tar.gz",
+    "archive_sha256": "eaed90d53f98bd44d8c4393684b32b54ca51e7f1c0d01781b12dd483a0f8f04a",
+    "batch_sha256": "3ae1e2033fc14a8c6a295983d478be177cb9c5c003ea826c9e61fe916309b632",
+    "host": "dev-box-cpu",
+    "inventory_sha256": "38a2e7d21c56c86817de2b0622ccdef97991d5b983de7846b36ae8d4ceb21720",
+    "members": 13,
+    "root": "/home/lizhao.1337/bencheval-bm02-development-20260924",
+    "rule_sha256": "93843730267cc52e01d57f1e656d6133af29bf9a9124f1a25395b6d7c289fe0d",
+    "script_sha256": "e944b2ec84c368c8e2fd839441252335e86ff91c8412f6a3e5542ad872d8a7bf"
+  },
+  "status": "source_audit_batch_prepared_no_semantic_admission_or_gpu_run",
+  "transfer_only_candidate_outside_numeric_queue": [
+    "multiple_69"
+  ]
+}

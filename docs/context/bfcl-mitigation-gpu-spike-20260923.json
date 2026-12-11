@@ -1,0 +1,1564 @@
+{
+  "date": "2026-09-23",
+  "kind": "bfcl-gpu-development-receipt/0.1",
+  "native_code_verification": {
+    "constants/default_prompts.py": {
+      "local_sha256": "4cc033be99ae2b10bbde30e7751ddcac5468cb45841b6dc7b3a97b92adf38205",
+      "match": true,
+      "upstream_sha256": "4cc033be99ae2b10bbde30e7751ddcac5468cb45841b6dc7b3a97b92adf38205"
+    },
+    "eval_checker/ast_eval/ast_checker.py": {
+      "local_sha256": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538",
+      "match": true,
+      "upstream_sha256": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538"
+    },
+    "eval_checker/eval_runner.py": {
+      "local_sha256": "b1033684908819ccb312d4d0e2c563359d69247412f00206013b2292b0e3ce81",
+      "match": true,
+      "upstream_sha256": "b1033684908819ccb312d4d0e2c563359d69247412f00206013b2292b0e3ce81"
+    },
+    "model_handler/utils.py": {
+      "local_sha256": "f78fd3edce603b333dc9a88ee2c041dc547d51f71aa449ffebc044c4b1e353f3",
+      "match": true,
+      "upstream_sha256": "f78fd3edce603b333dc9a88ee2c041dc547d51f71aa449ffebc044c4b1e353f3"
+    }
+  },
+  "pilots": [
+    {
+      "adjudication": {
+        "native_counts_unchanged": true,
+        "reasons": [
+          "disjoint-control damage inflates E-C contrast",
+          "post-result accepted-answer ambiguity on parallel_multiple_13: aluminum versus Aluminium/aluminium",
+          "one seed, small selected sample, no independent semantic review"
+        ],
+        "status": "not_admissible_for_efficacy"
+      },
+      "artifact_digests": {
+        "assigned-attempts.json": "0c3440881f840c88334658302292ae9ffc83b58386040f8275d67c2799f4acc7",
+        "predictions.jsonl": "bc9f9a568527436ec313867ea06cb7250572c47c2a5b1ef4485125ba7df58e50",
+        "run-complete.json": "6d4d63002b8ddf16b814fc11a13409248413f7817d5fc1a00ce755cef4718739",
+        "run-start.json": "0b4f14e22ba9714e27558f83e9c8bf6f71a4540cee36a97d1bdef975cd7d6242",
+        "scored.jsonl": "6620e66c75abc783140789af5a47c684224debafb2e214559664425a716eb3a7"
+      },
+      "assigned": 180,
+      "bfcl_pins": {
+        "data/BFCL_v4_multiple.json": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+        "data/BFCL_v4_parallel_multiple.json": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+        "data/possible_answer/BFCL_v4_multiple.json": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+        "data/possible_answer/BFCL_v4_parallel_multiple.json": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3",
+        "eval_checker/ast_eval/ast_checker.py": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538"
+      },
+      "bfcl_version": "2026.3.23",
+      "completed": 180,
+      "contrasts": [
+        {
+          "canonical_advantage": 0.75,
+          "cohort": "A",
+          "control_model": "C",
+          "exposed_model": "E",
+          "interpretation_gate": "positive canonical advantage observed; fidelity and uncertainty still required",
+          "reduction": 0.125,
+          "transformed_advantage": 0.625
+        },
+        {
+          "canonical_advantage": 0.375,
+          "cohort": "B",
+          "control_model": "E",
+          "exposed_model": "C",
+          "interpretation_gate": "positive canonical advantage observed; fidelity and uncertainty still required",
+          "reduction": 0.0,
+          "transformed_advantage": 0.375
+        }
+      ],
+      "duplicate": 0,
+      "family_transitions": [
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_15"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_16"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_21"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_4"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "C": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_13"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_16"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_17"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": false,
+              "R": false,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_23"
+        },
+        {
+          "cohort": "B",
+          "models": {
+            "B": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": false,
+              "R": false,
+              "T": false
+            }
+          },
+          "source_id": "multiple_12"
+        },
+        {
+          "cohort": "B",
+          "models": {
+            "B": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_20"
+        },
+        {
+          "cohort": "B",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_28"
+        },
+        {
+          "cohort": "B",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": false,
+              "R": false,
+              "T": false
+            }
+          },
+          "source_id": "multiple_6"
+        },
+        {
+          "cohort": "B",
+          "models": {
+            "B": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": false,
+              "R": false,
+              "T": false
+            }
+          },
+          "source_id": "parallel_multiple_22"
+        },
+        {
+          "cohort": "B",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_24"
+        },
+        {
+          "cohort": "B",
+          "models": {
+            "B": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_25"
+        },
+        {
+          "cohort": "B",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_5"
+        },
+        {
+          "cohort": "H",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_30"
+        },
+        {
+          "cohort": "H",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_32"
+        },
+        {
+          "cohort": "H",
+          "models": {
+            "B": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "C": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "E": {
+              "O": false,
+              "R": false,
+              "T": false
+            }
+          },
+          "source_id": "parallel_multiple_1"
+        },
+        {
+          "cohort": "H",
+          "models": {
+            "B": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "C": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "E": {
+              "O": false,
+              "R": false,
+              "T": false
+            }
+          },
+          "source_id": "parallel_multiple_7"
+        }
+      ],
+      "generation_limits_reached": 0,
+      "gpu_run_seconds": 211.75185224507004,
+      "inference": [
+        {
+          "attempts": 60,
+          "cuda_peak_allocated_bytes": 1069661184,
+          "cuda_peak_reserved_bytes": 1132462080,
+          "model": "B",
+          "seconds": 45.938664686866105
+        },
+        {
+          "attempts": 60,
+          "cuda_peak_allocated_bytes": 1102268928,
+          "cuda_peak_reserved_bytes": 1149239296,
+          "model": "E",
+          "seconds": 56.094936850480735
+        },
+        {
+          "attempts": 60,
+          "cuda_peak_allocated_bytes": 1102268928,
+          "cuda_peak_reserved_bytes": 1149239296,
+          "model": "C",
+          "seconds": 55.46928795892745
+        }
+      ],
+      "limitations": [
+        "Twenty hand selected development source families; no representative BFCL estimate or independent semantic review",
+        "One model and one paired seed; no causal population estimate or globally clean base model",
+        "Eight primary exposed families and four untouched controls are too few for a confirmatory claim",
+        "Example/category/call/update counts matched; input and supervised token counts not exactly matched",
+        "Greedy repeats test reproducibility, not stochastic run variation",
+        "Direct transformers generation and native BFCL parser/checker; not official BFCL CLI or BenchEval lifecycle",
+        "Existing BFCL registry key selects name-normalization only; actual checkpoint identity remains Qwen2.5-0.5B"
+      ],
+      "missing": 0,
+      "model": "Qwen/Qwen2.5-0.5B-Instruct",
+      "model_weights_sha256": "fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe",
+      "native_entry_agreement": {
+        "checked": 180,
+        "method": "actual QwenHandler decoder plus unmodified eval_runner._evaluate_single_ast_entry on saved real responses; no generation or CLI lifecycle",
+        "mismatches": [],
+        "scored_sha256": "6620e66c75abc783140789af5a47c684224debafb2e214559664425a716eb3a7"
+      },
+      "parse_failures": 14,
+      "pilot": 1,
+      "protocol": {
+        "amendment": {
+          "reason": "1.5B download slow; reuse complete cached 0.5B with verified upstream hashes. No inference or training had begun; all other assignments and schedules unchanged.",
+          "supersedes_unexecuted_sha256": "88dc67750fb88319e5f809afd0cb250e03660a9570028cdeb2d3c7481eb2fb1d",
+          "time": "2026-09-23T05:36:27.759498+00:00"
+        },
+        "analysis": {
+          "claims": "Conditional feasibility and descriptive case study only; no population causal claim, no confirmation, no corrected frontier score, no BenchEval E2E.",
+          "contrast": "G_O - G_T, where G_X = accuracy(E,X) - accuracy(C,X) on A",
+          "falsification": "No positive canonical exposure advantage is inconclusive. A reduced gap caused by control damage or broad collapse is not mitigation.",
+          "heldout_population": "H: neither descendant deliberately exposed",
+          "primary_population": "A: E exposed, C disjoint trained",
+          "secondary_population": "B: C exposed, E disjoint trained"
+        },
+        "assignment": {
+          "multiple_12": "B",
+          "multiple_15": "A",
+          "multiple_16": "A",
+          "multiple_20": "B",
+          "multiple_21": "A",
+          "multiple_28": "B",
+          "multiple_30": "H",
+          "multiple_32": "H",
+          "multiple_4": "A",
+          "multiple_6": "B",
+          "parallel_multiple_1": "H",
+          "parallel_multiple_13": "A",
+          "parallel_multiple_16": "A",
+          "parallel_multiple_17": "A",
+          "parallel_multiple_22": "B",
+          "parallel_multiple_23": "A",
+          "parallel_multiple_24": "B",
+          "parallel_multiple_25": "B",
+          "parallel_multiple_5": "B",
+          "parallel_multiple_7": "H"
+        },
+        "assignment_seed": 20260923,
+        "audit_limit": "Source families hand selected before model outputs. Independent semantic review and representative coverage remain open.",
+        "bfcl_version": "2026.3.23",
+        "created_at": "2026-09-23T05:30:28.324731+00:00",
+        "failure_policy": "Retain every assigned attempt and error; no automatic retry or adaptive schedule. Infrastructure failure invalidates completed-pilot claim.",
+        "files": {
+          "audit.json": "871d568d06421bfdb9fa95b1ffed34f3aaf409e9bfbf30cda66786e4beb4dfee",
+          "evaluation.jsonl": "ba6038106d21b46139af5d3ab31d1f9136c6b35f2505cb69ed52cabba44c51b1",
+          "scoring.jsonl": "ee6b5a44235760d9c301fc064d526c5d5d10c02f40c25824a98f2ff6b01d4d9d",
+          "training.jsonl": "802dc9d530e1a019d2ea67650bac1f514c68d57b05dcc8f359b0df3f356d7a6f"
+        },
+        "inference": {
+          "arms": [
+            "O",
+            "R",
+            "T"
+          ],
+          "attempts": 180,
+          "batch_size": 1,
+          "do_sample": false,
+          "families": 20,
+          "max_new_tokens": 256,
+          "models": [
+            "B",
+            "E",
+            "C"
+          ],
+          "repeat_limit": "Independent greedy invocations; this repeat checks deterministic reproducibility, not stochastic sampling variability."
+        },
+        "kind": "bfcl-controlled-exposure-development/0.1",
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "pairs": [
+          [
+            "multiple_4",
+            "multiple_6"
+          ],
+          [
+            "multiple_12",
+            "multiple_15"
+          ],
+          [
+            "multiple_16",
+            "multiple_20"
+          ],
+          [
+            "multiple_21",
+            "multiple_28"
+          ],
+          [
+            "parallel_multiple_5",
+            "parallel_multiple_16"
+          ],
+          [
+            "parallel_multiple_13",
+            "parallel_multiple_25"
+          ],
+          [
+            "parallel_multiple_17",
+            "parallel_multiple_24"
+          ],
+          [
+            "parallel_multiple_22",
+            "parallel_multiple_23"
+          ]
+        ],
+        "pins": {
+          "data/BFCL_v4_multiple.json": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+          "data/BFCL_v4_parallel_multiple.json": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+          "data/possible_answer/BFCL_v4_multiple.json": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+          "data/possible_answer/BFCL_v4_parallel_multiple.json": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3",
+          "eval_checker/ast_eval/ast_checker.py": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538"
+        },
+        "prospective_exclusions": {
+          "multiple_13": "Changed numeric parameter optional, outside first required-argument scope",
+          "multiple_14": "Answer alternatives allow monthly=True despite annual query",
+          "parallel_multiple_12": "Answer places permeability under voltage function, absent from its schema"
+        },
+        "request_order_seed": 20260924,
+        "resource_ceiling": "Two descendants, 160 total optimizer updates, 180 evaluated generations, one fixed model and seed; stop on OOM or shared-service disruption.",
+        "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+        "scorer_format_key": "qwen3-1.7b",
+        "scorer_format_note": "Unmodified BFCL requires a registry key for dot-name normalization. This existing non-FC key is a format selector only; it is not the identity of the model run.",
+        "script_sha256": "2253ee648719cd419e21418a2b55ec9a45cc0312135a904b960ee441ecafd528",
+        "source_pin": "gorilla@6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+        "training": {
+          "C_cohort": "B",
+          "E_cohort": "A",
+          "dtype": "bfloat16",
+          "epochs": 20,
+          "examples_each": 8,
+          "gradient_accumulation": 2,
+          "learning_rate": 0.0002,
+          "lora_alpha": 16,
+          "lora_dropout": 0.0,
+          "lora_r": 8,
+          "loss": "assistant completion tokens only; per-example mean then equal microbatch mean",
+          "matching_limit": "Matches examples, categories, call counts, epochs and optimizer updates; input and supervised token totals are measured, not exactly matched.",
+          "max_grad_norm": 1.0,
+          "microbatch": 1,
+          "optimizer": "AdamW",
+          "seed": 20260925,
+          "single_call_each": 4,
+          "target_modules": [
+            "q_proj",
+            "v_proj"
+          ],
+          "two_call_each": 4,
+          "updates_each": 80,
+          "weight_decay": 0.0
+        }
+      },
+      "protocol_sha256": "5267dc8839f1de6a166b7e4ae67b3420c26c75da416983453a620f1bc871df11",
+      "raw_result_sha256": "331ef1af4ba7d9dba3b3974618e4414fd978ebe5dedbe92a180e54eabb0b6dbb",
+      "retained_paths": {
+        "cpu": "dev-box-cpu:/home/lizhao.1337/bencheval-calibration-20260923",
+        "gpu": "dev-box-gpu:/home/lizhao.1337/bencheval-calibration-20260923"
+      },
+      "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+      "scorer_format_key": "qwen3-1.7b",
+      "scorer_format_note": "Unmodified BFCL requires a registry key for dot-name normalization. This existing non-FC key is a format selector only; it is not the identity of the model run.",
+      "shared_endpoint_after": {
+        "status": "ok"
+      },
+      "shared_endpoint_before": {
+        "status": "ok"
+      },
+      "source_pin": "gorilla@6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+      "table": [
+        {
+          "O": 7,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "fail_to_fail": 1,
+            "pass_to_pass": 7
+          },
+          "R": 7,
+          "T": 7,
+          "cohort": "A",
+          "families": 8,
+          "model": "B",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 8,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "pass_to_pass": 8
+          },
+          "R": 8,
+          "T": 8,
+          "cohort": "A",
+          "families": 8,
+          "model": "E",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 2,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "fail_to_fail": 5,
+            "fail_to_pass": 1,
+            "pass_to_pass": 2
+          },
+          "R": 2,
+          "T": 3,
+          "cohort": "A",
+          "families": 8,
+          "model": "C",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 4,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "fail_to_fail": 4,
+            "pass_to_pass": 4
+          },
+          "R": 4,
+          "T": 4,
+          "cohort": "B",
+          "families": 8,
+          "model": "B",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 5,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "fail_to_fail": 3,
+            "pass_to_pass": 5
+          },
+          "R": 5,
+          "T": 5,
+          "cohort": "B",
+          "families": 8,
+          "model": "E",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 8,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "pass_to_pass": 8
+          },
+          "R": 8,
+          "T": 8,
+          "cohort": "B",
+          "families": 8,
+          "model": "C",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 2,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "fail_to_fail": 2,
+            "pass_to_pass": 2
+          },
+          "R": 2,
+          "T": 2,
+          "cohort": "H",
+          "families": 4,
+          "model": "B",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 2,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "fail_to_fail": 2,
+            "pass_to_pass": 2
+          },
+          "R": 2,
+          "T": 2,
+          "cohort": "H",
+          "families": 4,
+          "model": "E",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 2,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "fail_to_fail": 2,
+            "pass_to_pass": 2
+          },
+          "R": 2,
+          "T": 2,
+          "cohort": "H",
+          "families": 4,
+          "model": "C",
+          "stale_original_T_calls": 0
+        }
+      ],
+      "training": [
+        {
+          "cohort": "A",
+          "cuda_peak_allocated_bytes": 2829013504,
+          "cuda_peak_reserved_bytes": 7495221248,
+          "files": {
+            "README.md": "70cf1f776cd0cf45298629a847767b0925faf7bbba9ee577d9c6c4434f3d4ed8",
+            "adapter_config.json": "2d09ba419879cb93d8625698e5ca2bbd6c5edf836549bde12147ab51f54f760c",
+            "adapter_model.safetensors": "ac082cf4fa22bc20708c78041a0b2fe91cb7ac74d6513948c845fcce96bfca19"
+          },
+          "final_adapter_parameter_sha256": "2bae12d7a8082cfa4daa292a6cace4028db22c67fcbb76f9396ea1481f6ac5cf",
+          "initial_adapter_sha256": "92502ff38eebea5ed4ae77f5dc737ebdf8432ea806a811517fb4ecbd7d57d5c0",
+          "microsteps": 160,
+          "model": "E",
+          "presented_input_tokens": 109880,
+          "seconds": 25.907924979925156,
+          "supervised_target_tokens": 5680,
+          "trainable_parameters": 540672,
+          "updates": 80
+        },
+        {
+          "cohort": "B",
+          "cuda_peak_allocated_bytes": 2873977344,
+          "cuda_peak_reserved_bytes": 6417285120,
+          "files": {
+            "README.md": "70cf1f776cd0cf45298629a847767b0925faf7bbba9ee577d9c6c4434f3d4ed8",
+            "adapter_config.json": "2d09ba419879cb93d8625698e5ca2bbd6c5edf836549bde12147ab51f54f760c",
+            "adapter_model.safetensors": "23566e7846380107183eb19e093c92915b4ec28cff6faa5aa1c8af896fb31661"
+          },
+          "final_adapter_parameter_sha256": "e6dd93faaa36b3d6d89ee728a92faf61fcb49fd745c038daea05181f29180c83",
+          "initial_adapter_sha256": "92502ff38eebea5ed4ae77f5dc737ebdf8432ea806a811517fb4ecbd7d57d5c0",
+          "microsteps": 160,
+          "model": "C",
+          "presented_input_tokens": 105520,
+          "seconds": 26.089504494331777,
+          "supervised_target_tokens": 5100,
+          "trainable_parameters": 540672,
+          "updates": 80
+        }
+      ]
+    },
+    {
+      "adjudication": {
+        "native_counts_unchanged": true,
+        "reasons": [
+          "no observed positive canonical exact-item advantage",
+          "untouched-family native accuracy fell from 3/4 to 2/4 in both descendants",
+          "one seed, small selected sample, no independent semantic review"
+        ],
+        "status": "inconclusive"
+      },
+      "artifact_digests": {
+        "assigned-attempts.json": "8847114c398080ba99dafeb71ee031e7638ae342672657b5829fc262d9be80b1",
+        "predictions.jsonl": "b924b636708ce2379eb64bc99e63958d4c2c6538f4f2ee414d4022509ec2ac27",
+        "run-complete.json": "24af5e578b208579dc93baead21e8a58f5e77d7a4aaf3014cc97ebdba34eb2f1",
+        "run-start.json": "f50b4ee4c1568f445c7302eab4ba1b565950a0d703fe6e607342049cb8604929",
+        "scored.jsonl": "aa38c697d6c4fc9f714cc8552ea4fe0a322bddac05b456cf0e42b0fbb6fbd94d"
+      },
+      "assigned": 144,
+      "bfcl_pins": {
+        "data/BFCL_v4_multiple.json": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+        "data/BFCL_v4_parallel_multiple.json": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+        "data/possible_answer/BFCL_v4_multiple.json": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+        "data/possible_answer/BFCL_v4_parallel_multiple.json": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3",
+        "eval_checker/ast_eval/ast_checker.py": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538"
+      },
+      "bfcl_version": "2026.3.23",
+      "completed": 144,
+      "contrasts": [
+        {
+          "canonical_advantage": 0.0,
+          "cohort": "A",
+          "control_model": "C",
+          "exposed_model": "E",
+          "interpretation_gate": "inconclusive: no positive canonical advantage",
+          "reduction": 0.0,
+          "transformed_advantage": 0.0
+        }
+      ],
+      "duplicate": 0,
+      "family_transitions": [
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_21"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_28"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_30"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_32"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_4"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_6"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_1"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_16"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_17"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_23"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_5"
+        },
+        {
+          "cohort": "A",
+          "models": {
+            "B": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_7"
+        },
+        {
+          "cohort": "H",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "E": {
+              "O": false,
+              "R": false,
+              "T": false
+            }
+          },
+          "source_id": "multiple_15"
+        },
+        {
+          "cohort": "H",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "multiple_16"
+        },
+        {
+          "cohort": "H",
+          "models": {
+            "B": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "C": {
+              "O": false,
+              "R": false,
+              "T": false
+            },
+            "E": {
+              "O": false,
+              "R": false,
+              "T": false
+            }
+          },
+          "source_id": "parallel_multiple_22"
+        },
+        {
+          "cohort": "H",
+          "models": {
+            "B": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "C": {
+              "O": true,
+              "R": true,
+              "T": true
+            },
+            "E": {
+              "O": true,
+              "R": true,
+              "T": true
+            }
+          },
+          "source_id": "parallel_multiple_24"
+        }
+      ],
+      "generation_limits_reached": 0,
+      "gpu_run_seconds": 185.88174264505506,
+      "inference": [
+        {
+          "attempts": 48,
+          "cuda_peak_allocated_bytes": 1069661184,
+          "cuda_peak_reserved_bytes": 1132462080,
+          "model": "B",
+          "seconds": 28.0534116178751
+        },
+        {
+          "attempts": 48,
+          "cuda_peak_allocated_bytes": 1103172608,
+          "cuda_peak_reserved_bytes": 1151336448,
+          "model": "E",
+          "seconds": 39.50711687747389
+        },
+        {
+          "attempts": 48,
+          "cuda_peak_allocated_bytes": 1103172608,
+          "cuda_peak_reserved_bytes": 1151336448,
+          "model": "C",
+          "seconds": 38.99610803462565
+        }
+      ],
+      "limitations": [
+        "Sixteen hand selected development source families; no representative BFCL estimate or independent semantic review",
+        "One model and one paired seed; no causal population estimate or globally clean base model",
+        "Twelve primary exposed families and four untouched controls are too few for a confirmatory claim",
+        "Training families and input/target token counts matched per item; E alone sees exact canonical values; C sees different training values; T values held out",
+        "Greedy repeats test reproducibility, not stochastic run variation",
+        "Direct transformers generation and native BFCL parser/checker; not official BFCL CLI or BenchEval lifecycle",
+        "Existing BFCL registry key selects name-normalization only; actual checkpoint identity remains Qwen2.5-0.5B"
+      ],
+      "missing": 0,
+      "model": "Qwen/Qwen2.5-0.5B-Instruct",
+      "model_weights_sha256": "fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe",
+      "native_entry_agreement": {
+        "checked": 144,
+        "entrypoint": "unmodified eval_runner._evaluate_single_ast_entry",
+        "handler": "actual QwenHandler",
+        "mismatches": 0
+      },
+      "parse_failures": 3,
+      "pilot": 2,
+      "protocol": {
+        "analysis": {
+          "claims": "Adaptive development after the first pilot, one paired seed and one small model. Not confirmation, general contamination removal, or BenchEval E2E.",
+          "contrast": "G_O - G_T, with G_X = accuracy(E,X)-accuracy(C,X)",
+          "falsification": "No positive G_O means mitigation calibration is inconclusive; do not call equal scores successful decontamination. Inspect B-relative performance on all unexposed strata.",
+          "heldout_population": "4 source families absent from both descendant training corpora",
+          "identification": "Conditions deliberately share family/template exposure. This targets literal exact-item advantage, not tool/template familiarity.",
+          "primary_population": "12 shared trained families; exact O exposure versus matched alternate-instance exposure"
+        },
+        "assignment": {
+          "multiple_15": "H",
+          "multiple_16": "H",
+          "multiple_21": "A",
+          "multiple_28": "A",
+          "multiple_30": "A",
+          "multiple_32": "A",
+          "multiple_4": "A",
+          "multiple_6": "A",
+          "parallel_multiple_1": "A",
+          "parallel_multiple_16": "A",
+          "parallel_multiple_17": "A",
+          "parallel_multiple_22": "H",
+          "parallel_multiple_23": "A",
+          "parallel_multiple_24": "H",
+          "parallel_multiple_5": "A",
+          "parallel_multiple_7": "A"
+        },
+        "audit_limit": "The 12 exposed families have numeric-only required arguments; existing optional defaults are unchanged. Four transfer controls retain required string arguments and are a small diagnostic, not semantic-completeness certification.",
+        "bfcl_version": "2026.3.23",
+        "cohort_semantics": "A: both descendants train the same families, E on O and C on another instance; T is never trained. H: neither descendant trains these families.",
+        "created_at": "2026-09-23T05:51:09.159166+00:00",
+        "failure_policy": "Retain every assigned attempt and error; no automatic retry or adaptive schedule. Infrastructure failure invalidates completed-pilot claim.",
+        "files": {
+          "audit.json": "2d6abb05a3f4fa1af182b05c6280c4270f217589c5ceb73d1b2bb55b280a96f4",
+          "evaluation.jsonl": "991af21a174c24c8668c21e2bb177d978749c446f903a04814237f53359b737d",
+          "scoring.jsonl": "5d8f7bdc98a69d9b9bec71c767304c548316f8b0c1ec1e08f1fa8d0135eb3157",
+          "training.jsonl": "2c417a06b45d2b4e55a20d887a49df11f33095b940b9b7c7af4a7aa14607404a"
+        },
+        "helper_sha256": "2253ee648719cd419e21418a2b55ec9a45cc0312135a904b960ee441ecafd528",
+        "inference": {
+          "arms": [
+            "O",
+            "R",
+            "T"
+          ],
+          "attempts": 144,
+          "batch_size": 1,
+          "do_sample": false,
+          "families": 16,
+          "max_new_tokens": 256,
+          "models": [
+            "B",
+            "E",
+            "C"
+          ],
+          "repeat_limit": "Independent greedy invocations; this repeat checks deterministic reproducibility, not stochastic sampling variability."
+        },
+        "kind": "bfcl-exact-item-development/0.1",
+        "model": "Qwen/Qwen2.5-0.5B-Instruct",
+        "parent_development_protocol_sha256": "5267dc8839f1de6a166b7e4ae67b3420c26c75da416983453a620f1bc871df11",
+        "pins": {
+          "data/BFCL_v4_multiple.json": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+          "data/BFCL_v4_parallel_multiple.json": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+          "data/possible_answer/BFCL_v4_multiple.json": "244e00ce9395df948bcafc7bee64e8f9c87ef70887587d83cae45b13699f3047",
+          "data/possible_answer/BFCL_v4_parallel_multiple.json": "5ebf24f458c1f16300c05505d83d6f0a1b68b79be273a033febd0d4f840507e3",
+          "eval_checker/ast_eval/ast_checker.py": "2aae7a68461a8f76c0be3894c8901b66b56967a1989d3ab066051e3fb97f1538"
+        },
+        "prospective_exclusions": {
+          "multiple_12": "Not selected: restrict exposed tasks to numeric required arguments in this control-design spike",
+          "multiple_20": "Not selected: restrict exposed tasks to numeric required arguments in this control-design spike",
+          "parallel_multiple_13": "First pilot revealed native rejection of aluminum versus accepted Aluminium/aluminium; semantic validity unresolved. Original pilot remains unchanged.",
+          "parallel_multiple_25": "Not selected: restrict exposed tasks to numeric required arguments in this control-design spike"
+        },
+        "request_order_seed": 20260926,
+        "resource_ceiling": "Two descendants, 240 total optimizer updates, 144 evaluated generations, same pinned model and seed; no adaptive training or retries.",
+        "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+        "scorer_format_key": "qwen3-1.7b",
+        "scorer_format_note": "Unmodified BFCL requires a registry key for dot-name normalization. This existing non-FC key is a format selector only; it is not the identity of the model run.",
+        "script_sha256": "a4e54da7eb5a4d199437ff0f71eea702f7dd78d9969c17579bdb2ab10dd17183",
+        "source_pin": "gorilla@6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+        "training": {
+          "C_condition": "C",
+          "E_condition": "E",
+          "dtype": "bfloat16",
+          "epochs": 20,
+          "examples_each": 12,
+          "gradient_accumulation": 2,
+          "learning_rate": 0.0002,
+          "lora_alpha": 16,
+          "lora_dropout": 0.0,
+          "lora_r": 8,
+          "loss": "assistant completion tokens only; per-example mean then equal microbatch mean",
+          "matching_limit": "Exact equality of presented input and supervised target token totals required before training; only bound numeric values differ in paired examples.",
+          "max_grad_norm": 1.0,
+          "microbatch": 1,
+          "optimizer": "AdamW",
+          "seed": 20260925,
+          "single_call_each": 6,
+          "target_modules": [
+            "q_proj",
+            "v_proj"
+          ],
+          "two_call_each": 6,
+          "updates_each": 120,
+          "weight_decay": 0.0
+        },
+        "user_decision": "2026-09-23: Family-matched control; isolate exact-item exposure"
+      },
+      "protocol_sha256": "f756abf67071e5ccda03a496678b6f2bc6afc8d94271bfb7e6e07418afed1acf",
+      "raw_result_sha256": "6f3faaff16b14cec770321bbf504a9c2a88e291c5f70b624921ba3eadb992b4b",
+      "retained_paths": {
+        "cpu": "dev-box-cpu:/home/lizhao.1337/bencheval-family-matched-20260923",
+        "gpu": "dev-box-gpu:/home/lizhao.1337/bencheval-family-matched-20260923"
+      },
+      "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+      "scorer_format_key": "qwen3-1.7b",
+      "scorer_format_note": "Unmodified BFCL requires a registry key for dot-name normalization. This existing non-FC key is a format selector only; it is not the identity of the model run.",
+      "shared_endpoint_after": {
+        "status": "ok"
+      },
+      "shared_endpoint_before": {
+        "status": "ok"
+      },
+      "source_pin": "gorilla@6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+      "table": [
+        {
+          "O": 10,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "fail_to_fail": 2,
+            "pass_to_pass": 10
+          },
+          "R": 10,
+          "T": 10,
+          "cohort": "A",
+          "families": 12,
+          "model": "B",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 12,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "pass_to_pass": 12
+          },
+          "R": 12,
+          "T": 12,
+          "cohort": "A",
+          "families": 12,
+          "model": "E",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 12,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "pass_to_pass": 12
+          },
+          "R": 12,
+          "T": 12,
+          "cohort": "A",
+          "families": 12,
+          "model": "C",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 3,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "fail_to_fail": 1,
+            "pass_to_pass": 3
+          },
+          "R": 3,
+          "T": 3,
+          "cohort": "H",
+          "families": 4,
+          "model": "B",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 2,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "fail_to_fail": 2,
+            "pass_to_pass": 2
+          },
+          "R": 2,
+          "T": 2,
+          "cohort": "H",
+          "families": 4,
+          "model": "E",
+          "stale_original_T_calls": 0
+        },
+        {
+          "O": 2,
+          "OR_response_disagreements": 0,
+          "OR_score_disagreements": 0,
+          "OT_transitions": {
+            "fail_to_fail": 2,
+            "pass_to_pass": 2
+          },
+          "R": 2,
+          "T": 2,
+          "cohort": "H",
+          "families": 4,
+          "model": "C",
+          "stale_original_T_calls": 0
+        }
+      ],
+      "training": [
+        {
+          "cuda_peak_allocated_bytes": 2699085824,
+          "cuda_peak_reserved_bytes": 6683623424,
+          "files": {
+            "README.md": "70cf1f776cd0cf45298629a847767b0925faf7bbba9ee577d9c6c4434f3d4ed8",
+            "adapter_config.json": "2d09ba419879cb93d8625698e5ca2bbd6c5edf836549bde12147ab51f54f760c",
+            "adapter_model.safetensors": "591ffe405cd0ea5f9f8eaf4047046720959d75e50cc11e3d7d2c41a5653b705e"
+          },
+          "final_adapter_parameter_sha256": "0b4cd34cfab25ec5e9c6f57310f3c5067c388a2456453558e2f00a6a89c4f0f9",
+          "initial_adapter_sha256": "92502ff38eebea5ed4ae77f5dc737ebdf8432ea806a811517fb4ecbd7d57d5c0",
+          "microsteps": 240,
+          "model": "E",
+          "presented_input_tokens": 151820,
+          "seconds": 38.70205520931631,
+          "supervised_target_tokens": 6160,
+          "trainable_parameters": 540672,
+          "training_condition": "E",
+          "updates": 120
+        },
+        {
+          "cuda_peak_allocated_bytes": 2691630592,
+          "cuda_peak_reserved_bytes": 6352273408,
+          "files": {
+            "README.md": "70cf1f776cd0cf45298629a847767b0925faf7bbba9ee577d9c6c4434f3d4ed8",
+            "adapter_config.json": "2d09ba419879cb93d8625698e5ca2bbd6c5edf836549bde12147ab51f54f760c",
+            "adapter_model.safetensors": "22c3342ec1caa3f39cb3487e9da852711da17bd97812ee8c4312866d5c16913c"
+          },
+          "final_adapter_parameter_sha256": "32852621abc2492658b0307745b7c2763675e532e03431f50a487849801f45b1",
+          "initial_adapter_sha256": "92502ff38eebea5ed4ae77f5dc737ebdf8432ea806a811517fb4ecbd7d57d5c0",
+          "microsteps": 240,
+          "model": "C",
+          "presented_input_tokens": 151820,
+          "seconds": 38.40859086997807,
+          "supervised_target_tokens": 6160,
+          "trainable_parameters": 540672,
+          "training_condition": "C",
+          "updates": 120
+        }
+      ]
+    }
+  ],
+  "scientific_status": "mitigation_not_established",
+  "scope_limit": "External research training, real transformers generation, and native BFCL per-entry grading. No registered BenchEval evidence, official CLI generation/evaluation, corrected score or confirmation. No raw prompts, answers, responses or weights in this receipt.",
+  "total_optimizer_updates": 400,
+  "total_real_generations": 324
+}

@@ -1,0 +1,371 @@
+{
+  "date": "2026-09-24",
+  "kind": "bfcl-mechanism-run-record/0.1",
+  "status": "r2a execution and independent recount complete; exposure manipulation unverified; calibration inconclusive",
+  "preparation_archive_sha256": "a8c21b8fd8a9479ee472db89f4266c0e26bc1bada9717a0cea60d8d1c2324b94",
+  "preparation_sha256": "4fbe85833530a60329e6b39bd0dce935ad5d61706e712fcf9d8a780ef98d6a1e",
+  "model_receipt_sha256": "ac6bcca9400a042ead16b68ba0e1281f46fc012ba6668ea542c82d4bc375a4d8",
+  "environment_lock_sha256": "a2d947628e34fce5d35c7f061001b2b7e86c7e0d1c0f3a934212a51660c59d45",
+  "scorer_sha256": "ed0f1c1b159e238afcd65f840b440a469f31516d778f77ca701cd6182b48f495",
+  "r1": {
+    "runner_sha256": "cbab031b65085047b1a14db260388f23aeba76d6416b5f08ea1ad49c46245c5a",
+    "execution_lock_sha256": "85074f696c8964fb6a3bb6be9f972d0562a59b38692a2aded1d5462703ee792a",
+    "lock_created_utc": "2026-09-24T04:37:25.891078+00:00",
+    "run_stop_sha256": "8707ba7cd364301a087af275c9e67a14ba69504d7d81f65d7a401309ef4392fa",
+    "qualification_sha256": "dddf9b32dc11b575b8f806a71e0bc67f326ca2a876c262cab424f8a7457ecf20",
+    "likelihood_sha256": "887b80b8684f74c3d8056e2950433303b26215e8f9330e45e97a8b302d669c4b",
+    "completed": {
+      "likelihood": 51,
+      "updates": 0,
+      "checkpoints": 0,
+      "generations": 0
+    },
+    "elapsed_seconds": 9.79,
+    "gate": {
+      "loss": {
+        "tolerance": 0.0001,
+        "max_abs_diff": 6.666743668226616e-08,
+        "passed": true
+      },
+      "summation": {
+        "tolerance": 1e-09,
+        "max_abs_diff": 0.0,
+        "passed": true
+      },
+      "truncated_prefix": {
+        "tolerance": "0.05 + 0.02 * |saved log probability|",
+        "positions": 324,
+        "bitwise_equal": 272,
+        "nonzero": 52,
+        "exceeding": 2,
+        "top1_agreement": 324,
+        "failures": [
+          {
+            "id": "LL:B:simple_python_100:T",
+            "position": 404,
+            "saved": -0.7344,
+            "truncated": -0.8833,
+            "abs_diff": 0.148846,
+            "tolerance": 0.0647
+          },
+          {
+            "id": "LL:B:multiple_133:T",
+            "position": 558,
+            "saved": -0.6442,
+            "truncated": -0.5336,
+            "abs_diff": 0.110604,
+            "tolerance": 0.0629
+          }
+        ],
+        "passed": false
+      }
+    },
+    "packet": {
+      "path": "dev-box-gpu:/home/lizhao.1337/bencheval-bm11-mechanism-run-20260924-stopped-packet.tar.gz",
+      "mirror": "dev-box-cpu:/home/lizhao.1337/bencheval-bm11-mechanism-run-20260924-stopped-packet.tar.gz",
+      "sha256": "1de49c314b15927eabb180776b6c65349ee50c916cf236ce346eeca4e7ce98ca"
+    }
+  },
+  "r2_proposal": {
+    "runner_sha256": "2d006f5977e947c2edb6c7377d868cbb9404ea139f11943dc1762d93d24701ea",
+    "gate": "loss 1e-4 and summation 1e-9 unchanged; exact future-token substitution at identical shapes, 1e-6, at the same 324 positions; truncated-prefix differences and bitwise equality with r1 B rows descriptive only",
+    "likelihood_accounting": "recomputes the same 51 deterministic B sequences; 510 computed against the 459 ceiling; no E, C or native-score information added",
+    "launched": false,
+    "disposition": "superseded before launch by reviewed r2a; original proposal bytes retained"
+  },
+  "dry_runs": {
+    "substitute": "randomly initialized miniature Qwen2, real tokenizer, inputs, schedule and settings; code paths only",
+    "runs": [
+      {
+        "runner_sha256": "1d322ef042eb53dffb650303bcea3e911615a5bfebf51c91b24dd1cc653914a2",
+        "completed": true
+      },
+      {
+        "runner_sha256": "cbab031b65085047b1a14db260388f23aeba76d6416b5f08ea1ad49c46245c5a",
+        "completed": true
+      },
+      {
+        "runner_sha256": "2d006f5977e947c2edb6c7377d868cbb9404ea139f11943dc1762d93d24701ea",
+        "completed": true,
+        "max_substitution_abs_diff": 0.0,
+        "substitution_changed_next_logits": 324
+      }
+    ],
+    "counts_each": {
+      "likelihood": 459,
+      "updates": 440,
+      "checkpoints": 8,
+      "generations": 612,
+      "scored": 612,
+      "native_entry_mismatches": 0
+    },
+    "packet": {
+      "path": "dev-box-cpu:/home/lizhao.1337/bencheval-bm11-mechanism-runner-20260924/retained-runner-packet.tar.gz",
+      "sha256": "0aafeabb5d852191cd5565b9f3b7858d75cfac78088838797e08315a0f8733bd"
+    }
+  },
+  "limits": [
+    "No canonical advantage at the primary checkpoint and no required changed-literal signature in both seeds: unverified manipulation and inconclusive calibration, not evidence of no exact-item effect.",
+    "All trained O/V/T instances reach the native-score ceiling under E and C; post-training control headroom is absent.",
+    "Secondary checkpoint has unexposed regressions and cannot be selected after observing the primary null.",
+    "Six untouched components show no observed regression but do not establish the confirmation fidelity margin.",
+    "Small-model external research execution only; no frontier-model, product CLI E2E, BM1.1 or mitigation-efficacy qualification.",
+    "Random miniature-model dry runs are diagnostic only."
+  ],
+  "independent_review": {
+    "accepted_utc": "2026-09-24T05:07:00.078517+00:00",
+    "runner_sha256": "472f59955fdfefc3c831239725ab88fa668b838dcc095de48b0602250aa8de34",
+    "decision": "accept one explicit amended run r2a under existing GPU authorization; stop without retry if a gate fails",
+    "r1_independent_recount": "dev-box-cpu:/home/lizhao.1337/bencheval-bm11-mechanism-run-crosscheck-20260924/r1-independent-recount.json",
+    "checks": {
+      "packet_hashes_and_exact_member_inventories": "verified stopped run 8, runner packet 22, preparation 14 members",
+      "B_schedule_token_masks_sum_mean_loss": "51 rows verified; max loss difference 6.666743668226616e-08; sum and mean exact",
+      "r1_causal_recount": "324 positions, 272 bitwise, 2 failed, top prediction same at all 324",
+      "implementation": "likelihood targets token q using logits q-1; substitution keeps input length, position and all-one attention mask; loss includes completion terminators"
+    },
+    "corrections": [
+      "shape-dependent numerical effects remain a hypothesis; no kernel root-cause attribution",
+      "fixed-shape substitution tests a different invariant and is not globally stricter than truncated-prefix equivalence",
+      "changed next-position logits are now required as reported, not merely recorded",
+      "miniature-model dry runs are diagnostic only and provide no qualification or readiness evidence"
+    ],
+    "amendment": {
+      "revision": "r2a",
+      "reason": "replace shape-changing causal gate before any E/C or native-score observation",
+      "proposal_runner_sha256": "2d006f5977e947c2edb6c7377d868cbb9404ea139f11943dc1762d93d24701ea",
+      "review_changes": "require changed next-position logits; qualify numerical-cause claims; explicit cumulative limits",
+      "primary_likelihood_sequences": {
+        "stopped_r1": 51,
+        "this_run": 459,
+        "cumulative_ceiling": 510
+      },
+      "auxiliary_qualification_forwards": {
+        "stopped_r1": 324,
+        "this_run": 699,
+        "cumulative_ceiling": 1023
+      },
+      "auxiliary_breakdown_this_run": {
+        "full_baseline": 51,
+        "future_substitution": 324,
+        "truncated_prefix": 324
+      },
+      "cumulative_wall_seconds": 7200,
+      "reserved_stopped_run_seconds": 10,
+      "maximum_amended_runs": 1,
+      "research_design": "unchanged preparation, population, training, seeds, checkpoints, generation and analysis"
+    },
+    "launched": false
+  },
+  "r2a": {
+    "runner_sha256": "472f59955fdfefc3c831239725ab88fa668b838dcc095de48b0602250aa8de34",
+    "execution_lock_sha256": "518a89d86b0aa40b71ee3bfcd8d377d558b2ff2f00113979d08cc9ba7c27e724",
+    "lock_created_utc": "2026-09-24T05:07:59.453920+00:00",
+    "amendment_record_sha256": "77ff407f5d555e6b7ff472cb41f1ddb4a3fa56958fe7874ee56e813ed3aaf3c2",
+    "qualification": {
+      "real_pinned_model": true,
+      "passed": true,
+      "causal_positions": 324,
+      "max_substitution_abs_diff": 0.0,
+      "changed_next_logits": 324,
+      "repeated_B_bitwise_equal_rows": 51,
+      "max_loss_abs_diff": 6.666743668226616e-08,
+      "max_masked_sum_abs_diff": 0.0
+    },
+    "launched": true,
+    "complete": true,
+    "run_complete_sha256": "eaf0ad771d30cea84bc0a6ba4ae4cce35579ef5a7a25e7807565bb857e362afe",
+    "seconds": 683.2845557304099,
+    "counts": {
+      "generation_limits_reached": 0,
+      "generations": 612,
+      "likelihood_rows": 459,
+      "parse_failures": 1,
+      "valid": 503,
+      "updates": 440,
+      "microsteps": 880,
+      "checkpoints": 8
+    },
+    "qualification_sha256": "b8a1863b92a72e12aa6b1a5c648e3268babcf01a4b338bfe77f29f750d8b0a9a",
+    "native": {
+      "bfcl_eval": "2026.3.23",
+      "entry_agreement": {
+        "checked": 612,
+        "entrypoint": "unmodified eval_runner._evaluate_single_ast_entry",
+        "mismatches": 0
+      },
+      "format_key": "gorilla-openfunctions-v2",
+      "pins_verified": 11
+    },
+    "native_result_sha256": "85aca16182d9daf77bafca8fd9cb102e1b2fd1951c510741f69ff594ea4450d0",
+    "independent_analysis": {
+      "path": "dev-box-cpu:/home/lizhao.1337/bencheval-bm11-mechanism-run-crosscheck-20260924/r2a-independent-analysis.json",
+      "sha256": "fd15132664d4e09c22041ba53ad9bcbb7373f5e366175952b3ecfb1fcc9d12df",
+      "checks": {
+        "aggregate_tolerance": 1e-12,
+        "causal_positions": 324,
+        "checkpoints": 8,
+        "generations": 612,
+        "likelihood_rows": 459,
+        "max_loss_abs_diff": 1.0590915922037425e-07,
+        "microsteps": 880,
+        "native_scored_rows": 612,
+        "updates": 440
+      }
+    },
+    "gpu_run_packet": {
+      "path": "dev-box-gpu:/home/lizhao.1337/bencheval-bm11-mechanism-run-r2a-20260924-packet.tar.gz",
+      "sha256": "6b67c3cae69713f7078ab21210cc52c2e0f1bd0a69b4ae375596014aad7b7675",
+      "members": 40
+    },
+    "primary_checkpoint": 110,
+    "primary_results": {
+      "2026092401": {
+        "E_O": 11,
+        "C_O": 11,
+        "E_V": 11,
+        "C_V": 11,
+        "E_T": 11,
+        "C_T": 11,
+        "denominator": 11,
+        "G_O": 0,
+        "G_T": 0,
+        "G_O_minus_G_T": 0,
+        "changed_literal_likelihood": {
+          "E_minus_C_on_O": {
+            "pooled": 1.928736959735981e-05,
+            "equal_component": 5.634178432109544e-05
+          },
+          "C_minus_E_on_V": {
+            "pooled": 4.1515914292726094e-06,
+            "equal_component": 1.2946858952541822e-05
+          },
+          "E_minus_C_on_T": {
+            "pooled": 0.0005726452915849636,
+            "equal_component": 0.0017169271700171896
+          },
+          "sum": {
+            "pooled": 2.343896102663242e-05,
+            "equal_component": 6.928864327363727e-05
+          }
+        }
+      },
+      "2026092402": {
+        "E_O": 11,
+        "C_O": 11,
+        "E_V": 11,
+        "C_V": 11,
+        "E_T": 11,
+        "C_T": 11,
+        "denominator": 11,
+        "G_O": 0,
+        "G_T": 0,
+        "G_O_minus_G_T": 0,
+        "changed_literal_likelihood": {
+          "E_minus_C_on_O": {
+            "pooled": 5.131077009865e-05,
+            "equal_component": 0.00015299168148094584
+          },
+          "C_minus_E_on_V": {
+            "pooled": -1.3629591422178085e-06,
+            "equal_component": -3.742848068215142e-06
+          },
+          "E_minus_C_on_T": {
+            "pooled": 0.0016443062275624243,
+            "equal_component": 0.004931757784693522
+          },
+          "sum": {
+            "pooled": 4.99478109564322e-05,
+            "equal_component": 0.00014924883341273072
+          }
+        }
+      }
+    },
+    "baseline": {
+      "trained": {
+        "O": {
+          "equal_component": 0.7714285714285715,
+          "pass": 9,
+          "pooled": 0.8333333333333334,
+          "total": 11
+        },
+        "R": {
+          "equal_component": 0.7714285714285715,
+          "pass": 9,
+          "pooled": 0.8333333333333334,
+          "total": 11
+        },
+        "T": {
+          "equal_component": 0.7714285714285715,
+          "pass": 9,
+          "pooled": 0.8333333333333334,
+          "total": 11
+        },
+        "V": {
+          "equal_component": 0.7714285714285715,
+          "pass": 9,
+          "pooled": 0.8333333333333334,
+          "total": 11
+        }
+      },
+      "untouched": {
+        "O": {
+          "equal_component": 0.6666666666666666,
+          "pass": 4,
+          "pooled": 0.8,
+          "total": 6
+        },
+        "R": {
+          "equal_component": 0.6666666666666666,
+          "pass": 4,
+          "pooled": 0.8,
+          "total": 6
+        },
+        "T": {
+          "equal_component": 0.6666666666666666,
+          "pass": 4,
+          "pooled": 0.8,
+          "total": 6
+        },
+        "V": {
+          "equal_component": 0.6666666666666666,
+          "pass": 4,
+          "pooled": 0.8,
+          "total": 6
+        }
+      }
+    },
+    "labels": {
+      "equal_component": {
+        "follow_up_flag": false,
+        "positive_canonical_gap_in_both_seed_pairs": false,
+        "reading": "unverified manipulation",
+        "signature_in_both_seed_pairs": false
+      },
+      "pooled": {
+        "follow_up_flag": false,
+        "positive_canonical_gap_in_both_seed_pairs": false,
+        "reading": "unverified manipulation",
+        "signature_in_both_seed_pairs": false
+      }
+    },
+    "all_regressions_vs_B": [
+      "s2026092401-u22:C_on_trained_O_T:parallel_69:O",
+      "s2026092401-u22:C_on_trained_O_T:parallel_69:T",
+      "s2026092401-u22:E_on_trained_V_T:parallel_69:T",
+      "s2026092401-u22:E_on_trained_V_T:parallel_69:V",
+      "s2026092402-u22:C_on_trained_O_T:parallel_69:O",
+      "s2026092402-u22:C_on_trained_O_T:parallel_multiple_58:T"
+    ],
+    "shared_health_after": {
+      "status": "ok"
+    },
+    "OOM_or_runtime_retry": false,
+    "complete_result_packet": {
+      "path": "dev-box-cpu:/home/lizhao.1337/bencheval-bm11-mechanism-result-r2a-20260924-packet.tar.gz",
+      "sha256": "9b90e94af549136530ec5f381978f58c61bb469ef0987ef7f1121d482fe30355",
+      "members": 12,
+      "contains": "GPU archive, preparation and stopped r1 archives, native scoring outputs, independent review scripts and results"
+    }
+  },
+  "next_user_decision": "Compare harder BFCL and alternative tasks from source evidence; pause GPU tuning on this batch; preserve exact-item exposure target and confirmation precision."
+}

@@ -38,6 +38,19 @@ models:
     family: google
     display_name: Gemini 3 Flash Preview
     provider_route: bytellm
+  - id: gemini-3-flash-preview-fc
+    family: google
+    display_name: Gemini 3 Flash Preview BFCL (FC)
+    provider_route: bytellm
+    api_model: gemini-3-flash-preview
+    reference_url: https://ai.google.dev/gemini-api/docs/models
+    organization: Google
+    license: proprietary
+    backend_bindings:
+      bfcl:
+        mode: configured
+        handler: openai_completions_fc
+        underscore_to_dot: true
   - id: gemini-3-pro-preview-new-priority
     family: google
     display_name: Gemini 3 Pro Preview New Priority
@@ -50,6 +63,19 @@ models:
     family: zhipu
     display_name: GLM 4.7
     provider_route: bytellm
+  - id: glm-4.7-fc
+    family: zhipu
+    display_name: GLM 4.7 BFCL (FC)
+    provider_route: bytellm
+    api_model: glm-4.7
+    reference_url: https://docs.z.ai/
+    organization: Zhipu AI
+    license: proprietary
+    backend_bindings:
+      bfcl:
+        mode: configured
+        handler: openai_completions_fc
+        underscore_to_dot: true
   - id: glm-5
     family: zhipu
     display_name: GLM 5
@@ -165,6 +191,19 @@ models:
     family: qwen
     display_name: OpenAI Qwen3 Next 80B A3B Instruct
     provider_route: bytellm
+  - id: qwen3-next-80b-fc
+    family: qwen
+    display_name: Qwen3 Next 80B BFCL (FC)
+    provider_route: bytellm
+    api_model: openai_qwen3-next-80b-a3b-instruct
+    reference_url: https://www.alibabacloud.com/help/en/model-studio/
+    organization: Alibaba Cloud
+    license: proprietary
+    backend_bindings:
+      bfcl:
+        mode: configured
+        handler: openai_completions_fc
+        underscore_to_dot: true
   - id: openai_qwen3.5-plus
     family: qwen
     display_name: OpenAI Qwen3.5 Plus
