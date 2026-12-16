@@ -17,6 +17,7 @@ question and possible-answer files in the exclusive run overlay:
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import math
@@ -55,7 +56,13 @@ from bencheval.bfcl_package import (
     stage_bfcl_package,
     verify_staged_package,
 )
-from bencheval.bfcl_study import OVERLAY_DIR, derive_tool_order_text, tree_digests
+from bencheval.bfcl_study import (
+    OVERLAY_DIR,
+    derive_tool_order_text,
+    permute_functions,
+    rotation_offset,
+    tree_digests,
+)
 from bencheval.domain import ExecutionProfile, FailureLabel
 from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink, eligible_for_pass_at_k
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
@@ -76,6 +83,9 @@ BfclVariantKind = Literal[
     "bfcl-tool-alias-v1",
     "bfcl-param-reinst-v1",
     "bfcl-param-reinst-alias-v1",
+    "bfcl-param-key-alias-v1",
+    "bfcl-schema-alias-v1",
+    "bfcl-tool-absent-v1",
 ]
 
 DEFAULT_BFCL_VARIANT_SEED = "m-ap1-bfcl-20261207"
@@ -99,6 +109,7 @@ LIVE_CATEGORIES: tuple[str, ...] = (
 )
 _NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
 _FUNC_CALL_NAME_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_.]*)\s*\(")
+_PARAM_KEY_PREFIXES: tuple[str, ...] = ("v", "p", "arg", "param_")
 
 
 class BfclBatchRunner(Protocol):
@@ -139,6 +150,8 @@ class BfclVariantOverlay:
     prompt_mentions_by_id: dict[str, bool]
     reinst_values_by_id: dict[str, tuple[float | int, float | int]]
     order_offsets_by_id: dict[str, int] = field(default_factory=dict)
+    param_key_by_id: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
+    absent_by_id: dict[str, tuple[str, str, tuple[str, ...]]] = field(default_factory=dict)
 
 
 def default_bfcl_package_root() -> Path:
@@ -306,6 +319,238 @@ def apply_param_reinst_to_jsonl(
     return "\n".join(out_q) + "\n", "\n".join(out_a) + "\n", reinst_values
 
 
+def apply_tool_order_any_jsonl(*, question_text: str, seed: str) -> str:
+    """Deterministically rotate ``function`` lists for every row with >= 2 tools."""
+    out: list[str] = []
+    for ln in question_text.splitlines():
+        if not ln.strip():
+            continue
+        row = json.loads(ln)
+        funcs = row.get("function") or []
+        if len(funcs) >= 2:
+            iid = str(row["id"])
+            offset = rotation_offset(seed=seed, instance_id=iid, function_count=len(funcs))
+            row = {**row, "function": permute_functions(funcs, offset)}
+        out.append(json.dumps(row, ensure_ascii=False))
+    return "\n".join(out) + "\n"
+
+
+def _permute_param_keys(
+    orig_keys: Sequence[str], *, seed: str, instance_id: str, fn_name: str
+) -> tuple[str, ...]:
+    if len(orig_keys) < 2:
+        return tuple(orig_keys)
+
+    def _score(key: str) -> tuple[str, str]:
+        payload = json.dumps(
+            ["bfcl-param-key-order-v1", seed, instance_id, fn_name, key],
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest(), key
+
+    perm = tuple(sorted(orig_keys, key=_score))
+    if perm == tuple(orig_keys):
+        perm = perm[1:] + perm[:1]
+    return perm
+
+
+def _select_opaque_param_names(count: int, *, forbidden: set[str]) -> tuple[str, ...]:
+    for prefix in _PARAM_KEY_PREFIXES:
+        candidates = tuple(f"{prefix}{idx}" for idx in range(1, count + 1))
+        if forbidden.isdisjoint(candidates):
+            return candidates
+    salt = 1
+    while True:
+        candidates = tuple(f"k_{salt}_{idx}" for idx in range(1, count + 1))
+        if forbidden.isdisjoint(candidates):
+            return candidates
+        salt += 1
+
+
+def apply_param_key_alias_to_jsonl(
+    *,
+    question_text: str,
+    answer_text: str | None,
+    seed: str,
+) -> tuple[str, str | None, dict[str, dict[str, dict[str, str]]]]:
+    """Bijectively rename parameter keys, shuffle order, and record ``k = orig`` in description."""
+    q_rows = [json.loads(ln) for ln in question_text.splitlines() if ln.strip()]
+    param_key_by_id: dict[str, dict[str, dict[str, str]]] = {}
+    out_q: list[str] = []
+
+    for row in q_rows:
+        iid = str(row["id"])
+        funcs = row["function"]
+        all_row_orig_keys: set[str] = set()
+        for fn in funcs:
+            params = fn.get("parameters") if isinstance(fn, dict) else None
+            props = params.get("properties") if isinstance(params, dict) else None
+            if isinstance(props, dict):
+                all_row_orig_keys.update(str(k) for k in props)
+
+        row_map: dict[str, dict[str, str]] = {}
+        new_funcs: list[dict[str, object]] = []
+        for fn in funcs:
+            fn_name = str(fn["name"])
+            params = fn.get("parameters")
+            props = params.get("properties") if isinstance(params, dict) else None
+            if not isinstance(props, dict) or not props:
+                row_map[fn_name] = {}
+                new_funcs.append(dict(fn))
+                continue
+
+            orig_keys = [str(k) for k in props]
+            permuted = _permute_param_keys(orig_keys, seed=seed, instance_id=iid, fn_name=fn_name)
+            opaque = _select_opaque_param_names(len(permuted), forbidden=all_row_orig_keys)
+            fn_map = dict(zip(permuted, opaque, strict=True))
+            row_map[fn_name] = fn_map
+
+            new_props: dict[str, object] = {}
+            for orig_k in permuted:
+                new_k = fn_map[orig_k]
+                spec = props[orig_k]
+                if isinstance(spec, dict):
+                    orig_desc = str(spec.get("description") or "").strip()
+                    tagged_desc = (
+                        f"{new_k} = {orig_k}. {orig_desc}" if orig_desc else f"{new_k} = {orig_k}."
+                    )
+                    new_props[new_k] = {**spec, "description": tagged_desc}
+                else:
+                    new_props[new_k] = spec
+
+            new_params = {**params, "properties": new_props}
+            raw_req = params.get("required")
+            if isinstance(raw_req, list):
+                req_set = {str(k) for k in raw_req}
+                ordered_req = [fn_map[orig_k] for orig_k in permuted if orig_k in req_set]
+                extra_req = [str(k) for k in raw_req if str(k) not in fn_map]
+                new_params["required"] = [*ordered_req, *extra_req]
+
+            new_funcs.append({**fn, "parameters": new_params})
+
+        param_key_by_id[iid] = row_map
+        out_q.append(json.dumps({**row, "function": new_funcs}, ensure_ascii=False))
+
+    out_a: str | None = None
+    if answer_text is not None:
+        a_rows = [json.loads(ln) for ln in answer_text.splitlines() if ln.strip()]
+        out_a_lines: list[str] = []
+        for a_row in a_rows:
+            iid = str(a_row["id"])
+            if iid not in param_key_by_id:
+                raise BenchEvalError(f"possible_answer id {iid!r} missing from question file")
+            row_map = param_key_by_id[iid]
+            new_gt: list[dict[str, object]] = []
+            for call in a_row["ground_truth"]:
+                if not isinstance(call, dict) or len(call) != 1:
+                    raise BenchEvalError(f"{iid}: unexpected ground_truth call entry")
+                fn_name, args = next(iter(call.items()))
+                if fn_name not in row_map:
+                    raise BenchEvalError(
+                        f"{iid}: ground_truth tool {fn_name!r} absent from function list"
+                    )
+                if not isinstance(args, dict):
+                    raise BenchEvalError(f"{iid}: unexpected ground_truth args mapping")
+                fn_map = row_map[fn_name]
+                new_args = {fn_map.get(str(k), str(k)): v for k, v in args.items()}
+                new_gt.append({fn_name: new_args})
+            out_a_lines.append(json.dumps({**a_row, "ground_truth": new_gt}, ensure_ascii=False))
+        out_a = "\n".join(out_a_lines) + "\n"
+
+    return "\n".join(out_q) + "\n", out_a, param_key_by_id
+
+
+def apply_tool_absent_to_jsonl(
+    *,
+    multiple_q_text: str,
+    multiple_a_text: str,
+    selected_ids: Sequence[str],
+    seed: str,
+) -> tuple[str, str, str, dict[str, tuple[str, str, tuple[str, ...]]]]:
+    """Build balanced 50/50 ``true_present`` (``multiple``) + ``true_absent`` files."""
+    clean_ids = tuple(selected_ids)
+    if len(clean_ids) < 2:
+        raise BenchEvalError(
+            "bfcl-tool-absent-v1 requires at least 2 instance_ids for balanced splitting"
+        )
+    if len(set(clean_ids)) != len(clean_ids):
+        raise BenchEvalError("bfcl-tool-absent-v1 requires unique instance_ids")
+    for iid in clean_ids:
+        if _category_for_id(iid) != "multiple":
+            raise BenchEvalError(
+                f"bfcl-tool-absent-v1 requires 'multiple' category ids (got {iid!r})"
+            )
+
+    q_by_id = {
+        str(row["id"]): row
+        for row in (json.loads(ln) for ln in multiple_q_text.splitlines() if ln.strip())
+    }
+    a_by_id = {
+        str(row["id"]): row
+        for row in (json.loads(ln) for ln in multiple_a_text.splitlines() if ln.strip())
+    }
+    for iid in clean_ids:
+        if iid not in q_by_id or iid not in a_by_id:
+            raise BenchEvalError(f"bfcl-tool-absent-v1 id {iid!r} missing from BFCL multiple data")
+
+    def _split_key(iid: str) -> tuple[str, str]:
+        payload = json.dumps(
+            ["bfcl-tool-absent-v1", seed, iid],
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest(), iid
+
+    absent_n = len(clean_ids) // 2
+    absent_ids = set(sorted(clean_ids, key=_split_key)[:absent_n])
+
+    present_q_lines: list[str] = []
+    present_a_lines: list[str] = []
+    absent_q_lines: list[str] = []
+    absent_map: dict[str, tuple[str, str, tuple[str, ...]]] = {}
+    irr_index = 0
+
+    for iid in clean_ids:
+        q_row = q_by_id[iid]
+        a_row = a_by_id[iid]
+        if iid not in absent_ids:
+            present_q_lines.append(json.dumps(q_row, ensure_ascii=False))
+            present_a_lines.append(json.dumps(a_row, ensure_ascii=False))
+            absent_map[iid] = ("true_present", iid, ())
+            continue
+
+        gt_calls = a_row.get("ground_truth") or []
+        removed_tools = tuple(sorted({str(next(iter(call))) for call in gt_calls if call}))
+        removed_norms = set(removed_tools) | {t.replace(".", "_") for t in removed_tools}
+        remaining_funcs = [
+            fn
+            for fn in q_row["function"]
+            if str(fn["name"]) not in removed_norms
+            and str(fn["name"]).replace(".", "_") not in removed_norms
+        ]
+        if len(remaining_funcs) < 1:
+            raise BenchEvalError(
+                f"{iid}: removing ground-truth tool(s) {removed_tools} leaves 0 distractors"
+            )
+        eval_id = f"irrelevance_{irr_index}"
+        irr_index += 1
+        absent_row = {
+            "id": eval_id,
+            "question": q_row["question"],
+            "function": remaining_funcs,
+        }
+        absent_q_lines.append(json.dumps(absent_row, ensure_ascii=False))
+        absent_map[iid] = ("true_absent", eval_id, removed_tools)
+
+    return (
+        "\n".join(present_q_lines) + "\n",
+        "\n".join(present_a_lines) + "\n",
+        "\n".join(absent_q_lines) + "\n",
+        absent_map,
+    )
+
+
 def _require_single_links(root: Path) -> None:
     for current, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d != "__pycache__"]
@@ -334,6 +579,7 @@ def materialize_bfcl_variant_overlay(
     output_root: Path,
     seed: str = DEFAULT_BFCL_VARIANT_SEED,
     recipes_path: Path | None = None,
+    instance_ids: Sequence[str] | None = None,
 ) -> BfclVariantOverlay:
     """Create an exclusive run-owned ``bfcl_eval`` copy for the selected variant."""
     verify_bfcl_package_data(package_root=source.package_root, files=source.identity.files)
@@ -368,11 +614,20 @@ def materialize_bfcl_variant_overlay(
     prompt_mentions_by_id: dict[str, bool] = {}
     reinst_values_by_id: dict[str, tuple[float | int, float | int]] = {}
     order_offsets_by_id: dict[str, int] = {}
+    param_key_by_id: dict[str, dict[str, dict[str, str]]] = {}
+    absent_by_id: dict[str, tuple[str, str, tuple[str, ...]]] = {}
     changed_files: dict[str, str] = {}
 
     needs_reinst = variant_kind in ("bfcl-param-reinst-v1", "bfcl-param-reinst-alias-v1")
-    needs_alias = variant_kind in ("bfcl-tool-alias-v1", "bfcl-param-reinst-alias-v1")
+    needs_alias = variant_kind in (
+        "bfcl-tool-alias-v1",
+        "bfcl-param-reinst-alias-v1",
+        "bfcl-schema-alias-v1",
+    )
+    needs_param_key_alias = variant_kind in ("bfcl-param-key-alias-v1", "bfcl-schema-alias-v1")
+    needs_tool_order_all = variant_kind == "bfcl-schema-alias-v1"
     needs_order = variant_kind == "bfcl-tool-order-v1"
+    needs_absent = variant_kind == "bfcl-tool-absent-v1"
     recipes = load_param_reinst_recipes(recipes_path) if needs_reinst else ()
 
     if variant_kind == "live":
@@ -381,7 +636,23 @@ def materialize_bfcl_variant_overlay(
             raise BenchEvalError(
                 f"BFCL live variant only supports live categories, got {bad_live!r}"
             )
-    if needs_order:
+    if needs_absent:
+        if not instance_ids:
+            raise BenchEvalError("bfcl-tool-absent-v1 requires explicit instance_ids")
+        mq_rel = "data/BFCL_v4_multiple.json"
+        ma_rel = "data/possible_answer/BFCL_v4_multiple.json"
+        iq_rel = "data/BFCL_v4_irrelevance.json"
+        mq_out, ma_out, iq_out, absent_map = apply_tool_absent_to_jsonl(
+            multiple_q_text=(pkg_dir / mq_rel).read_text(encoding="utf-8"),
+            multiple_a_text=(pkg_dir / ma_rel).read_text(encoding="utf-8"),
+            selected_ids=instance_ids,
+            seed=seed,
+        )
+        changed_files[mq_rel] = _write_overlay_file(pkg_dir / mq_rel, mq_out)
+        changed_files[ma_rel] = _write_overlay_file(pkg_dir / ma_rel, ma_out)
+        changed_files[iq_rel] = _write_overlay_file(pkg_dir / iq_rel, iq_out)
+        absent_by_id.update(absent_map)
+    elif needs_order:
         bad_order = [c for c in categories if c not in TOOL_ORDER_CATEGORIES]
         if bad_order:
             raise BenchEvalError(
@@ -396,7 +667,7 @@ def materialize_bfcl_variant_overlay(
             )
             order_offsets_by_id.update(offsets)
             changed_files[q_rel] = _write_overlay_file(q_path, derived_text)
-    elif needs_reinst or needs_alias:
+    elif needs_reinst or needs_alias or needs_param_key_alias:
         for cat in sorted(set(categories)):
             q_rel = f"data/BFCL_v4_{cat}.json"
             a_rel = f"data/possible_answer/BFCL_v4_{cat}.json"
@@ -404,6 +675,8 @@ def materialize_bfcl_variant_overlay(
             a_path = pkg_dir / a_rel
             q_text = q_path.read_text(encoding="utf-8")
             a_text = a_path.read_text(encoding="utf-8") if a_path.is_file() else None
+            if needs_tool_order_all:
+                q_text = apply_tool_order_any_jsonl(question_text=q_text, seed=seed)
             if needs_reinst:
                 if a_text is None:
                     raise BenchEvalError(f"{cat}: possible_answer required for param-reinst")
@@ -420,6 +693,11 @@ def materialize_bfcl_variant_overlay(
                 )
                 alias_by_id.update(cat_aliases)
                 prompt_mentions_by_id.update(cat_mentions)
+            if needs_param_key_alias:
+                q_text, a_text, cat_param_keys = apply_param_key_alias_to_jsonl(
+                    question_text=q_text, answer_text=a_text, seed=seed
+                )
+                param_key_by_id.update(cat_param_keys)
             changed_files[q_rel] = _write_overlay_file(q_path, q_text)
             if a_text is not None:
                 changed_files[a_rel] = _write_overlay_file(a_path, a_text)
@@ -447,6 +725,8 @@ def materialize_bfcl_variant_overlay(
         prompt_mentions_by_id=prompt_mentions_by_id,
         reinst_values_by_id=reinst_values_by_id,
         order_offsets_by_id=order_offsets_by_id,
+        param_key_by_id=param_key_by_id,
+        absent_by_id=absent_by_id,
     )
 
 
@@ -549,6 +829,76 @@ def detect_stale_param_echo(
         "stale_only": has_orig and not has_t and float(orig_val) != float(t_val),
         "has_target_val": has_t,
     }
+
+
+def _collect_ast_keyword_names(text: str) -> list[str]:
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    keys: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if kw.arg is not None:
+                    keys.append(kw.arg)
+    return keys
+
+
+def _extract_called_arg_keys(raw_result: object) -> list[str]:
+    keys: list[str] = []
+
+    def _walk_call_args(val: object) -> None:
+        if isinstance(val, dict):
+            keys.extend(str(k) for k in val)
+        elif isinstance(val, str):
+            stripped = val.strip()
+            if not stripped:
+                return
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                keys.extend(_collect_ast_keyword_names(stripped))
+                return
+            if isinstance(parsed, dict):
+                keys.extend(str(k) for k in parsed)
+            elif isinstance(parsed, list):
+                for item in parsed:
+                    _walk_result_item(item)
+
+    def _walk_result_item(item: object) -> None:
+        if isinstance(item, dict):
+            for v in item.values():
+                _walk_call_args(v)
+        elif isinstance(item, str):
+            _walk_call_args(item)
+
+    if isinstance(raw_result, list):
+        for entry in raw_result:
+            _walk_result_item(entry)
+    elif isinstance(raw_result, str):
+        _walk_call_args(raw_result)
+    elif isinstance(raw_result, dict):
+        keys.extend(str(k) for k in raw_result)
+    return keys
+
+
+def detect_canonical_param_key_echo(
+    result_row: Mapping[str, object],
+    param_key_map: Mapping[str, Mapping[str, str]],
+) -> tuple[bool, list[str]]:
+    """True when model emitted an unseen original parameter key instead of its alias."""
+    originals = {
+        str(orig)
+        for fn_map in param_key_map.values()
+        for orig, new in fn_map.items()
+        if orig != new
+    }
+    active_news = {str(new) for fn_map in param_key_map.values() for new in fn_map.values()}
+    unseen_originals = originals - active_news
+    called_keys = _extract_called_arg_keys(result_row.get("result"))
+    echoed = sorted({key for key in called_keys if key in unseen_originals})
+    return bool(echoed), echoed
 
 
 def _category_for_id(instance_id: str) -> str:
@@ -799,6 +1149,7 @@ def run_bfcl_variant_eval(
         output_root=overlay_root,
         seed=seed,
         recipes_path=recipes_path,
+        instance_ids=instance_ids,
     )
     if variant_kind == "bfcl-tool-order-v1":
         bad_order_ids = [
@@ -819,6 +1170,18 @@ def run_bfcl_variant_eval(
             raise BenchEvalError(
                 f"selected ids were not aliased by {variant_kind}: {bad_alias_ids[:10]}"
             )
+
+    if variant_kind == "bfcl-tool-absent-v1":
+        present_ids = [
+            iid for iid in instance_ids if overlay.absent_by_id[iid][0] == "true_present"
+        ]
+        absent_eval_ids = [
+            overlay.absent_by_id[iid][1]
+            for iid in instance_ids
+            if overlay.absent_by_id[iid][0] == "true_absent"
+        ]
+        ids_by_cat = {"irrelevance": absent_eval_ids, "multiple": present_ids}
+        categories = tuple(sorted(cat for cat, ids in ids_by_cat.items() if ids))
 
     result_root = artifacts_dir / "results"
     score_root = artifacts_dir / "scores"
@@ -857,6 +1220,10 @@ def run_bfcl_variant_eval(
             "prompt_mentions_by_id": overlay.prompt_mentions_by_id,
             "alias_count": len(overlay.alias_by_id),
             "reinst_ids": sorted(overlay.reinst_values_by_id),
+            "param_key_alias_count": len(overlay.param_key_by_id),
+            "absent_count": sum(
+                1 for role, _, _ in overlay.absent_by_id.values() if role == "true_absent"
+            ),
         }
         if variant_kind == "bfcl-tool-order-v1":
             manifest_payload["order_offsets_by_id"] = {
@@ -955,6 +1322,9 @@ def run_bfcl_variant_eval(
         else base_hv
     )
 
+    eval_to_source = {
+        eval_id: orig_id for orig_id, (_role, eval_id, _rem) in overlay.absent_by_id.items()
+    }
     records: list[EvidenceRecord] = []
     sink = JsonlEvidenceSink()
     for cat in categories:
@@ -964,8 +1334,9 @@ def run_bfcl_variant_eval(
         failed_ids = _parse_batch_score_file(score_path, cat_ids)
         gen_rows = _parse_batch_result_file(res_path, cat_ids)
 
-        for iid in cat_ids:
-            gen_row = gen_rows[iid]
+        for eval_id in cat_ids:
+            source_id = eval_to_source.get(eval_id, eval_id)
+            gen_row = gen_rows[eval_id]
             inf_err = generation_inference_error(gen_row) if gen_row else None
             usage = generation_usage(gen_row) if gen_row else None
             token_usage: dict[str, int] | None = None
@@ -980,7 +1351,7 @@ def run_bfcl_variant_eval(
                 if "latency" in usage:
                     row_latency = float(usage["latency"])
 
-            official_pass = iid not in failed_ids
+            official_pass = eval_id not in failed_ids
             failure_class: FailureLabel | None = None
             primary_pass = official_pass
             counts = True
@@ -1005,25 +1376,43 @@ def run_bfcl_variant_eval(
             }
             if is_stdev_crash:
                 meta["bfcl_post_score_summary_failure"] = POST_SCORE_SUMMARY_FAILURE
-            if iid in overlay.alias_by_id:
-                echoed, echoed_names = detect_canonical_tool_echo(gen_row, overlay.alias_by_id[iid])
+            if source_id in overlay.alias_by_id:
+                echoed, echoed_names = detect_canonical_tool_echo(
+                    gen_row, overlay.alias_by_id[source_id]
+                )
                 meta["echoed_canonical_tool"] = "true" if echoed else "false"
                 if echoed_names:
                     meta["echoed_tool_names"] = ",".join(echoed_names)
                 meta["prompt_mentions_orig_name"] = (
-                    "true" if overlay.prompt_mentions_by_id.get(iid) else "false"
+                    "true" if overlay.prompt_mentions_by_id.get(source_id) else "false"
                 )
-            if iid in overlay.reinst_values_by_id:
-                orig_v, t_v = overlay.reinst_values_by_id[iid]
+            if source_id in overlay.reinst_values_by_id:
+                orig_v, t_v = overlay.reinst_values_by_id[source_id]
                 echo_stats = detect_stale_param_echo(gen_row, orig_val=orig_v, t_val=t_v)
                 meta["echoed_orig_param"] = "true" if echo_stats["echoed_orig_val"] else "false"
                 meta["stale_param_only"] = "true" if echo_stats["stale_only"] else "false"
                 meta["orig_val"] = str(orig_v)
                 meta["t_val"] = str(t_v)
+            if source_id in overlay.param_key_by_id:
+                pk_echoed, pk_names = detect_canonical_param_key_echo(
+                    gen_row, overlay.param_key_by_id[source_id]
+                )
+                meta["echoed_canonical_param_key"] = "true" if pk_echoed else "false"
+                if pk_names:
+                    meta["echoed_param_keys"] = ",".join(pk_names)
+            if source_id in overlay.absent_by_id:
+                role, mapped_eval_id, removed = overlay.absent_by_id[source_id]
+                meta["tool_absent_role"] = role
+                meta["bfcl_eval_id"] = mapped_eval_id
+                meta["removed_tools"] = ",".join(removed)
+                if role == "true_present" and not official_pass and counts:
+                    res_val = gen_row.get("result")
+                    is_false_abs = res_val is None or res_val == [] or res_val == ""
+                    meta["false_abstention"] = "true" if is_false_abs else "false"
 
             record = EvidenceRecord(
                 run_id=run_id,
-                task_id=iid,
+                task_id=source_id,
                 model_id=model_id,
                 execution_profile=execution_profile,
                 backend=INSPECT_BACKEND,
@@ -1048,7 +1437,7 @@ def run_bfcl_variant_eval(
                 harness_version=eff_hv,
                 provider_id=binding.provider_id,
                 provider_config_hash=launch.config_hash,
-                instance_id=iid,
+                instance_id=source_id,
                 native_score={
                     "official_pass": official_pass,
                     "cost_basis": "unmeasured_no_provider_metering",
@@ -1079,6 +1468,9 @@ _NON_CANONICAL_BFCL_SLICES = frozenset(
         "bfcl-param-reinst-v1",
         "bfcl-param-reinst-alias-v1",
         "bfcl-tool-order-v1",
+        "bfcl-param-key-alias-v1",
+        "bfcl-schema-alias-v1",
+        "bfcl-tool-absent-v1",
         "bfcl-live",
     }
 )
@@ -1242,7 +1634,10 @@ def summarize_bfcl_variants(
     stale_only = sum(
         1 for r in variant_records if r.adapter_metadata.get("stale_param_only") == "true"
     )
-    return {
+    param_key_echoes = sum(
+        1 for r in variant_records if r.adapter_metadata.get("echoed_canonical_param_key") == "true"
+    )
+    payload: dict[str, object] = {
         "canonical_total": len(canonical_records),
         "variant_total": len(variant_records),
         "shared_eligible": n,
@@ -1258,6 +1653,7 @@ def summarize_bfcl_variants(
         "tool_name_echo_count": tool_echoes,
         "param_echo_count": param_echoes,
         "stale_param_only_count": stale_only,
+        "param_key_echo_count": param_key_echoes,
         "variant_input_tokens": sum(
             (r.token_usage or {}).get("input_tokens", 0) for r in variant_records
         ),
@@ -1265,6 +1661,42 @@ def summarize_bfcl_variants(
             (r.token_usage or {}).get("output_tokens", 0) for r in variant_records
         ),
     }
+    absent_eligible = [
+        r for r in v_elig.values() if r.adapter_metadata.get("tool_absent_role") is not None
+    ]
+    if absent_eligible:
+        tp = [
+            r
+            for r in absent_eligible
+            if r.adapter_metadata.get("tool_absent_role") == "true_present"
+        ]
+        ta = [
+            r
+            for r in absent_eligible
+            if r.adapter_metadata.get("tool_absent_role") == "true_absent"
+        ]
+        tp_passed = sum(1 for r in tp if r.primary_pass)
+        ta_passed = sum(1 for r in ta if r.primary_pass)
+        tp_rate = round(tp_passed / len(tp), 6) if tp else None
+        ta_rate = round(ta_passed / len(ta), 6) if ta else None
+        false_abs = sum(1 for r in tp if r.adapter_metadata.get("false_abstention") == "true")
+        payload.update(
+            {
+                "true_present_n": len(tp),
+                "true_present_passed": tp_passed,
+                "true_present_rate": tp_rate,
+                "true_present_false_abstention": false_abs,
+                "true_absent_n": len(ta),
+                "true_absent_passed": ta_passed,
+                "true_absent_rate": ta_rate,
+                "balanced_macro_accuracy": (
+                    round(0.5 * (tp_rate + ta_rate), 6)
+                    if tp_rate is not None and ta_rate is not None
+                    else None
+                ),
+            }
+        )
+    return payload
 
 
 __all__ = [
@@ -1278,9 +1710,13 @@ __all__ = [
     "BfclVariantKind",
     "BfclVariantOverlay",
     "ParamReinstRecipe",
+    "apply_param_key_alias_to_jsonl",
     "apply_param_reinst_to_jsonl",
+    "apply_tool_absent_to_jsonl",
     "apply_tool_alias_to_jsonl",
+    "apply_tool_order_any_jsonl",
     "default_bfcl_package_root",
+    "detect_canonical_param_key_echo",
     "detect_canonical_tool_echo",
     "detect_stale_param_echo",
     "load_param_reinst_recipes",

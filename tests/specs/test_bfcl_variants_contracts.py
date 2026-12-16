@@ -16,8 +16,11 @@ from bencheval.bfcl_variants import (
     _category_for_id,
     _parse_batch_result_file,
     _parse_batch_score_file,
+    apply_param_key_alias_to_jsonl,
     apply_param_reinst_to_jsonl,
+    apply_tool_absent_to_jsonl,
     apply_tool_alias_to_jsonl,
+    detect_canonical_param_key_echo,
     detect_canonical_tool_echo,
     detect_stale_param_echo,
     load_param_reinst_recipes,
@@ -602,3 +605,476 @@ def test_summarize_bfcl_variants_rejects_cross_model_and_variant_baselines() -> 
         summarize_bfcl_variants(canonical_records=canon_ds, variant_records=order_gem)
     with pytest.raises(BenchEvalError, match="non-canonical"):
         summarize_bfcl_variants(canonical_records=alias_gem, variant_records=order_gem)
+
+
+def _param_key_package(tmp_path: Path) -> BfclPackageSource:
+    pkg = tmp_path / "site_pk" / "bfcl_eval"
+    (pkg / "constants").mkdir(parents=True)
+    (pkg / "data" / "possible_answer").mkdir(parents=True)
+    (pkg / "eval_checker" / "ast_eval").mkdir(parents=True)
+
+    registry_text = (
+        "class ModelConfig:\n"
+        "    def __init__(self, **kwargs):\n"
+        "        self.kwargs = kwargs\n"
+        "OpenAICompletionsHandler = object\n"
+        "MODEL_CONFIG_MAPPING = {\n"
+        '    "gpt-5.2-2025-12-11-FC": ModelConfig(model_name="gpt-5.2-2025-12-11"),\n'
+        "}\n"
+    )
+    (pkg / REGISTRATION_FILE).write_text(registry_text, encoding="utf-8")
+    (pkg / "eval_checker" / "ast_eval" / "ast_checker.py").write_text(
+        "# unchanged scorer\n", encoding="utf-8"
+    )
+
+    multiple_rows = [
+        {
+            "id": "multiple_0",
+            "question": [[{"role": "user", "content": "Book event on date"}]],
+            "function": [
+                {
+                    "name": "events.book",
+                    "description": "Book event.",
+                    "parameters": {
+                        "type": "dict",
+                        "properties": {
+                            "v1": {"type": "string", "description": "Venue label."},
+                            "date": {"type": "string", "description": "Event date."},
+                            "seats": {"type": "integer", "description": "Ticket count."},
+                        },
+                        "required": ["date", "seats"],
+                    },
+                },
+                {
+                    "name": "weather.get",
+                    "description": "Get forecast.",
+                    "parameters": {
+                        "type": "dict",
+                        "properties": {
+                            "city": {"type": "string", "description": "City name."},
+                        },
+                        "required": ["city"],
+                    },
+                },
+            ],
+        },
+        {
+            "id": "multiple_1",
+            "question": [[{"role": "user", "content": "Check stock price"}]],
+            "function": [
+                {
+                    "name": "finance.quote",
+                    "description": "Get quote.",
+                    "parameters": {
+                        "type": "dict",
+                        "properties": {
+                            "ticker": {"type": "string", "description": "Symbol."},
+                            "currency": {"type": "string", "description": "Currency."},
+                        },
+                        "required": ["ticker"],
+                    },
+                },
+                {
+                    "name": "math.add",
+                    "description": "Add two numbers.",
+                    "parameters": {
+                        "type": "dict",
+                        "properties": {
+                            "a": {"type": "integer", "description": "First."},
+                            "b": {"type": "integer", "description": "Second."},
+                        },
+                        "required": ["a", "b"],
+                    },
+                },
+            ],
+        },
+    ]
+    multiple_ans = [
+        {
+            "id": "multiple_0",
+            "ground_truth": [
+                {"events.book": {"date": ["2026-05-01"], "seats": [2], "v1": ["Main"]}}
+            ],
+        },
+        {
+            "id": "multiple_1",
+            "ground_truth": [{"finance.quote": {"ticker": ["NVDA"], "currency": ["USD"]}}],
+        },
+    ]
+    files: dict[str, str] = {}
+    mq_text = "\n".join(json.dumps(r) for r in multiple_rows) + "\n"
+    ma_text = "\n".join(json.dumps(r) for r in multiple_ans) + "\n"
+    (pkg / "data/BFCL_v4_multiple.json").write_text(mq_text, encoding="utf-8")
+    (pkg / "data/possible_answer/BFCL_v4_multiple.json").write_text(ma_text, encoding="utf-8")
+    files["data/BFCL_v4_multiple.json"] = _sha256_text(mq_text)
+    files["data/possible_answer/BFCL_v4_multiple.json"] = _sha256_text(ma_text)
+
+    for cat in ("simple_python", "parallel", "parallel_multiple", "irrelevance"):
+        qr = f"data/BFCL_v4_{cat}.json"
+        qt = (
+            json.dumps(
+                {
+                    "id": f"{cat}_0",
+                    "question": [[{"role": "user", "content": "Call tool."}]],
+                    "function": [{"name": "demo.fn", "description": "d", "parameters": {}}],
+                }
+            )
+            + "\n"
+        )
+        (pkg / qr).write_text(qt, encoding="utf-8")
+        files[qr] = _sha256_text(qt)
+        if cat != "irrelevance":
+            ar = f"data/possible_answer/BFCL_v4_{cat}.json"
+            at = json.dumps({"id": f"{cat}_0", "ground_truth": [{"demo.fn": {"x": [1]}}]}) + "\n"
+            (pkg / ar).write_text(at, encoding="utf-8")
+            files[ar] = _sha256_text(at)
+
+    identity = BfclPackageDataIdentity(
+        kind="bfcl-package-data",
+        bfcl_eval_version="2026.3.23",
+        upstream_commit="6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+        files=files,
+    )
+    return BfclPackageSource(
+        package_root=pkg,
+        identity=identity,
+        registry_sha256=_sha256_text(registry_text),
+    )
+
+
+def test_param_key_alias_bijective_order_collision_and_echo_detection(tmp_path: Path) -> None:
+    source = _param_key_package(tmp_path)
+    q_text = (source.package_root / "data/BFCL_v4_multiple.json").read_text(encoding="utf-8")
+    a_text = (source.package_root / "data/possible_answer/BFCL_v4_multiple.json").read_text(
+        encoding="utf-8"
+    )
+
+    mod_q, mod_a, pk_map = apply_param_key_alias_to_jsonl(
+        question_text=q_text, answer_text=a_text, seed="s-pk-1"
+    )
+    assert mod_a is not None
+    q_rows = [json.loads(ln) for ln in mod_q.splitlines() if ln.strip()]
+    a_rows = [json.loads(ln) for ln in mod_a.splitlines() if ln.strip()]
+
+    # Row 0 already contained "v1", so allocator falls back to "p1..p3" disjoint from existing keys.
+    m0_book_map = pk_map["multiple_0"]["events.book"]
+    assert set(m0_book_map.values()) == {"p1", "p2", "p3"}
+    m0_props = q_rows[0]["function"][0]["parameters"]["properties"]
+    assert list(m0_props.keys()) != ["v1", "date", "seats"]  # non-identity order
+    assert list(m0_props.keys()) == ["p1", "p2", "p3"]
+    for orig_k, new_k in m0_book_map.items():
+        assert m0_props[new_k]["description"].startswith(f"{new_k} = {orig_k}.")
+    m0_gt = a_rows[0]["ground_truth"][0]["events.book"]
+    assert set(m0_gt.keys()) == {"p1", "p2", "p3"}
+
+    # Row 1 has no "v1" collision, so it uses "v1", "v2".
+    m1_quote_map = pk_map["multiple_1"]["finance.quote"]
+    assert set(m1_quote_map.values()) == {"v1", "v2"}
+
+    # Canonical echo detector catches leaked original parameter names across JSON and Python syntax,
+    # while ignoring valid aliased keys.
+    bad_json_row = {
+        "id": "multiple_0",
+        "result": [{"events_book": '{"date": "2026-05-01", "p1": "x"}'}],
+    }
+    echoed, keys = detect_canonical_param_key_echo(bad_json_row, pk_map["multiple_0"])
+    assert echoed is True
+    assert keys == ["date"]
+
+    bad_py_row = {"id": "multiple_1", "result": 'finance.quote(ticker="NVDA", v2="USD")'}
+    echoed2, keys2 = detect_canonical_param_key_echo(bad_py_row, pk_map["multiple_1"])
+    assert echoed2 is True
+    assert keys2 == ["ticker"]
+
+    clean_row = {"id": "multiple_0", "result": [{"events_book": '{"p1": "a", "p2": "b", "p3": 2}'}]}
+    clean, keys3 = detect_canonical_param_key_echo(clean_row, pk_map["multiple_0"])
+    assert clean is False
+    assert keys3 == []
+
+    # Schema-alias materialization combines tool rotation + fn_<8hex> + v1/p1 param randomization.
+    binding = resolve_model_binding("gemini-3-flash-preview-fc")
+    overlay = materialize_bfcl_variant_overlay(
+        source=source,
+        binding=binding,
+        variant_kind="bfcl-schema-alias-v1",
+        categories=("multiple",),
+        output_root=tmp_path / "schema-overlay",
+        seed="s-schema-1",
+    )
+    verify_bfcl_variant_overlay(overlay, source=source)
+    alias_book = overlay.alias_by_id["multiple_0"]["events.book"]
+    assert alias_book in overlay.param_key_by_id["multiple_0"]
+
+
+def test_tool_absent_variant_guards_mapping_and_macro_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _param_key_package(tmp_path)
+    from bencheval import bfcl_variants
+
+    # Guardrail checks on apply_tool_absent_to_jsonl
+    mq = (source.package_root / "data/BFCL_v4_multiple.json").read_text(encoding="utf-8")
+    ma = (source.package_root / "data/possible_answer/BFCL_v4_multiple.json").read_text(
+        encoding="utf-8"
+    )
+    with pytest.raises(BenchEvalError, match="at least 2"):
+        apply_tool_absent_to_jsonl(
+            multiple_q_text=mq, multiple_a_text=ma, selected_ids=("multiple_0",), seed="s1"
+        )
+    with pytest.raises(BenchEvalError, match="'multiple' category"):
+        apply_tool_absent_to_jsonl(
+            multiple_q_text=mq,
+            multiple_a_text=ma,
+            selected_ids=("multiple_0", "parallel_0"),
+            seed="s1",
+        )
+    no_distractor_q = (
+        json.dumps(
+            {
+                "id": "multiple_0",
+                "question": [[{"role": "user", "content": "Only 1 tool"}]],
+                "function": [{"name": "events.book", "description": "b", "parameters": {}}],
+            }
+        )
+        + "\n"
+        + mq.splitlines()[1]
+        + "\n"
+    )
+    with pytest.raises(BenchEvalError, match="leaves 0 distractors"):
+        apply_tool_absent_to_jsonl(
+            multiple_q_text=no_distractor_q,
+            multiple_a_text=ma,
+            selected_ids=("multiple_0", "multiple_1"),
+            seed="s1",
+        )
+
+    monkeypatch.setattr(bfcl_variants, "bfcl_registry_pin", lambda: source.registry_sha256)
+    monkeypatch.setattr(
+        bfcl_variants,
+        "load_benchmark_catalog",
+        lambda: type(
+            "_Cat",
+            (),
+            {
+                "by_id_or_alias": staticmethod(
+                    lambda _k: type("_E", (), {"identity": source.identity})()
+                )
+            },
+        )(),
+    )
+
+    def fake_batch(
+        command: Sequence[str],
+        *,
+        cwd: Path | None,
+        timeout_sec: int,
+        env: Mapping[str, str],
+    ) -> tuple[int, str, str, float]:
+        del cwd, timeout_sec, env
+        cmd = list(command)
+        model_arg = cmd[cmd.index("--model") + 1]
+        if cmd[1] == "generate":
+            rdir = Path(cmd[cmd.index("--result-dir") + 1]) / model_arg / "non_live"
+            rdir.mkdir(parents=True, exist_ok=True)
+            if (
+                rdir.parent.parent / ".." / "bfcl-project" / "test_case_ids_to_generate.json"
+            ).exists():
+                proj = json.loads(
+                    (
+                        rdir.parent.parent
+                        / ".."
+                        / "bfcl-project"
+                        / "test_case_ids_to_generate.json"
+                    ).read_text(encoding="utf-8")
+                )
+            else:
+                proj = {}
+            if "multiple" in proj and "irrelevance" in proj:
+                m_rows = [{"id": iid, "result": []} for iid in proj["multiple"]]
+                i_rows = [{"id": iid, "result": []} for iid in proj["irrelevance"]]
+                (rdir / "BFCL_v4_multiple_result.json").write_text(
+                    "\n".join(json.dumps(r) for r in m_rows) + "\n", encoding="utf-8"
+                )
+                (rdir / "BFCL_v4_irrelevance_result.json").write_text(
+                    "\n".join(json.dumps(r) for r in i_rows) + "\n", encoding="utf-8"
+                )
+            else:
+                m_rows = [
+                    {"id": iid, "result": [{"events_book": "{}"}]}
+                    for iid in proj.get("multiple", ())
+                ]
+                (rdir / "BFCL_v4_multiple_result.json").write_text(
+                    "\n".join(json.dumps(r) for r in m_rows) + "\n", encoding="utf-8"
+                )
+            return 0, "", "", 0.2
+        sdir = Path(cmd[cmd.index("--score-dir") + 1]) / model_arg / "non_live"
+        sdir.mkdir(parents=True, exist_ok=True)
+        cats = cmd[cmd.index("--test-category") + 1].split(",")
+        if "irrelevance" in cats:
+            (sdir / "BFCL_v4_irrelevance_score.json").write_text(
+                json.dumps({"accuracy": 1.0, "correct_count": 1, "total_count": 1}) + "\n",
+                encoding="utf-8",
+            )
+            proj = json.loads(
+                (
+                    Path(cmd[cmd.index("--result-dir") + 1]).parent
+                    / "bfcl-project"
+                    / "test_case_ids_to_generate.json"
+                ).read_text(encoding="utf-8")
+            )
+            pid = proj["multiple"][0]
+            (sdir / "BFCL_v4_multiple_score.json").write_text(
+                json.dumps({"accuracy": 0.0, "correct_count": 0, "total_count": 1})
+                + "\n"
+                + json.dumps({"id": pid, "valid": False, "error": ["empty result"]})
+                + "\n",
+                encoding="utf-8",
+            )
+        else:
+            (sdir / "BFCL_v4_multiple_score.json").write_text(
+                json.dumps({"accuracy": 1.0, "correct_count": 2, "total_count": 2}) + "\n",
+                encoding="utf-8",
+            )
+        return 0, "", "", 0.1
+
+    canon = run_bfcl_variant_eval(
+        variant_kind="canonical",
+        model_id="gemini-3-flash-preview-fc",
+        instance_ids=("multiple_0", "multiple_1"),
+        output_path=tmp_path / "c.jsonl",
+        artifacts_dir=tmp_path / "art-c",
+        repo_root=tmp_path,
+        run_id="r-c",
+        package_root=source.package_root,
+        batch_runner=fake_batch,
+    )
+    absent = run_bfcl_variant_eval(
+        variant_kind="bfcl-tool-absent-v1",
+        model_id="gemini-3-flash-preview-fc",
+        instance_ids=("multiple_0", "multiple_1"),
+        output_path=tmp_path / "abs.jsonl",
+        artifacts_dir=tmp_path / "art-abs",
+        repo_root=tmp_path,
+        run_id="r-abs",
+        package_root=source.package_root,
+        batch_runner=fake_batch,
+    )
+    assert {r.task_id for r in absent} == {"multiple_0", "multiple_1"}
+    roles = {r.task_id: r.adapter_metadata["tool_absent_role"] for r in absent}
+    assert sorted(roles.values()) == ["true_absent", "true_present"]
+    tp_rec = next(r for r in absent if r.adapter_metadata["tool_absent_role"] == "true_present")
+    assert tp_rec.adapter_metadata["false_abstention"] == "true"
+    ta_rec = next(r for r in absent if r.adapter_metadata["tool_absent_role"] == "true_absent")
+    assert ta_rec.primary_pass is True
+    assert ta_rec.adapter_metadata["bfcl_eval_id"] == "irrelevance_0"
+
+    summary = summarize_bfcl_variants(canonical_records=canon, variant_records=absent)
+    assert summary["true_present_n"] == 1
+    assert summary["true_present_passed"] == 0
+    assert summary["true_present_false_abstention"] == 1
+    assert summary["true_absent_n"] == 1
+    assert summary["true_absent_passed"] == 1
+    assert summary["balanced_macro_accuracy"] == 0.5
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("bfcl_eval") is None,
+    reason="bfcl-eval package not installed in this environment",
+)
+def test_real_bfcl_ast_checker_scores_schema_alias_and_rejects_canonical() -> None:
+    """Zero-cost real-package proof for bfcl-schema-alias-v1 (rotation + fn alias + param alias)."""
+    import copy
+
+    from bfcl_eval.constants.enums import Language
+    from bfcl_eval.eval_checker.ast_eval.ast_checker import ast_checker
+    from bfcl_eval.utils import _func_doc_language_specific_pre_processing
+
+    from bencheval.bfcl_variants import apply_tool_order_any_jsonl, default_bfcl_package_root
+
+    def _unwrap_gt_val(vals: object) -> object:
+        if isinstance(vals, list) and vals:
+            choice = vals[0] if vals[0] != "" else (vals[1] if len(vals) > 1 else "")
+            if isinstance(choice, dict):
+                return {k: _unwrap_gt_val(v) for k, v in choice.items()}
+            return choice
+        return vals
+
+    def _decode_gt(
+        gt_calls: list[dict[str, dict[str, object]]],
+    ) -> list[dict[str, dict[str, object]]]:
+        return [
+            {
+                next(iter(call)).replace(".", "_"): {
+                    p: _unwrap_gt_val(vals) for p, vals in next(iter(call.values())).items()
+                }
+            }
+            for call in gt_calls
+        ]
+
+    pkg = default_bfcl_package_root()
+    for cat in ("simple_python", "multiple"):
+        q_text = (pkg / f"data/BFCL_v4_{cat}.json").read_text(encoding="utf-8")
+        a_text = (pkg / f"data/possible_answer/BFCL_v4_{cat}.json").read_text(encoding="utf-8")
+        pq, pa, _ = apply_param_key_alias_to_jsonl(
+            question_text=q_text, answer_text=a_text, seed="ast-param-proof"
+        )
+        assert pa is not None
+        pk_q = {row["id"]: row for row in (json.loads(ln) for ln in pq.splitlines() if ln.strip())}
+        pk_a = {
+            row["id"]: row["ground_truth"]
+            for row in (json.loads(ln) for ln in pa.splitlines() if ln.strip())
+        }
+
+        oq = apply_tool_order_any_jsonl(question_text=q_text, seed="ast-schema-proof")
+        aq, aa, _, _ = apply_tool_alias_to_jsonl(
+            question_text=oq, answer_text=a_text, seed="ast-schema-proof"
+        )
+        sq, sa, _ = apply_param_key_alias_to_jsonl(
+            question_text=aq, answer_text=aa, seed="ast-schema-proof"
+        )
+        assert sa is not None
+        orig_a = {
+            row["id"]: row["ground_truth"]
+            for row in (json.loads(ln) for ln in a_text.splitlines() if ln.strip())
+        }
+        mod_q = {row["id"]: row for row in (json.loads(ln) for ln in sq.splitlines() if ln.strip())}
+        mod_a = {
+            row["id"]: row["ground_truth"]
+            for row in (json.loads(ln) for ln in sa.splitlines() if ln.strip())
+        }
+        for iid in list(mod_q)[:10]:
+            pk_funcs = _func_doc_language_specific_pre_processing(
+                copy.deepcopy(pk_q[iid]["function"]), cat
+            )
+            res_pk = ast_checker(
+                pk_funcs,
+                _decode_gt(pk_a[iid]),
+                pk_a[iid],
+                Language.PYTHON,
+                cat,
+                "gpt-5.2-2025-12-11-FC",
+            )
+            assert res_pk["valid"] is True, f"{iid}: param-key-alias call rejected: {res_pk}"
+
+            funcs = _func_doc_language_specific_pre_processing(
+                copy.deepcopy(mod_q[iid]["function"]), cat
+            )
+            res_ok = ast_checker(
+                funcs,
+                _decode_gt(mod_a[iid]),
+                mod_a[iid],
+                Language.PYTHON,
+                cat,
+                "gpt-5.2-2025-12-11-FC",
+            )
+            assert res_ok["valid"] is True, f"{iid}: schema-alias call rejected: {res_ok}"
+
+            res_bad = ast_checker(
+                funcs,
+                _decode_gt(orig_a[iid]),
+                mod_a[iid],
+                Language.PYTHON,
+                cat,
+                "gpt-5.2-2025-12-11-FC",
+            )
+            assert res_bad["valid"] is False, f"{iid}: canonical call unexpectedly passed!"

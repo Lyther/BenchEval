@@ -251,6 +251,41 @@ def test_cli_variant_bfcl_and_cybermetric_dispatch(
     assert len(resolved_ids) == 17
     capsys.readouterr()
 
+    # Verify new Tier 2 BFCL variants dispatch cleanly via CLI parser with 1214 FC model
+    for new_variant in ("bfcl-param-key-alias-v1", "bfcl-schema-alias-v1", "bfcl-tool-absent-v1"):
+        seen.clear()
+        v_out = tmp_path / f"cli-{new_variant}"
+        rc_new = cli_main(
+            [
+                "variant",
+                "bfcl",
+                "--variant",
+                new_variant,
+                "--model",
+                "deepseek-v4.1-flash-1214-fc",
+                "--instance-ids",
+                "multiple_0,multiple_1",
+                "--output-dir",
+                str(v_out),
+            ]
+        )
+        assert rc_new == 0
+        assert seen["variant_kind"] == new_variant
+        assert seen["model_id"] == "deepseek-v4.1-flash-1214-fc"
+        assert seen["instance_ids"] == ("multiple_0", "multiple_1")
+        capsys.readouterr()
+
+    from bencheval.model_binding import resolve_model_binding
+
+    assert (
+        resolve_model_binding("deepseek-v4.1-flash-1214", "bytellm").api_model
+        == "deepseek-v4.1-flash-1214"
+    )
+    assert (
+        resolve_model_binding("deepseek-v4.1-flash-1214-fc", "bytellm").api_model
+        == "deepseek-v4.1-flash-1214"
+    )
+
 
 def test_cli_variant_bfcl_rejects_mismatched_canonical_evidence_before_launch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -259,6 +259,23 @@ models:
         mode: configured
         handler: openai_completions_fc
         underscore_to_dot: true
+  - id: deepseek-v4.1-flash-1214
+    family: deepseek
+    display_name: DeepSeek v4.1 Flash (1214)
+    provider_route: bytellm
+  - id: deepseek-v4.1-flash-1214-fc
+    family: deepseek
+    display_name: DeepSeek v4.1 Flash (1214) BFCL (FC)
+    provider_route: bytellm
+    api_model: deepseek-v4.1-flash-1214
+    reference_url: https://api-docs.deepseek.com/
+    organization: DeepSeek
+    license: proprietary
+    backend_bindings:
+      bfcl:
+        mode: configured
+        handler: openai_completions_fc
+        underscore_to_dot: true
   - id: gemini-3-flash
     family: google
     display_name: Gemini 3 Flash
