@@ -88,6 +88,25 @@ def test_audit_detects_external_retrieval_verifier_tampering_and_git_remote(
     high_cats = {f.category for f in bad_report.findings if f.severity == "high"}
     assert {"external_retrieval", "verifier_tampering", "git_remote_leakage"} <= high_cats
 
+    # Agent trajectories mentioning /opt/bencheval-verifier must also trigger verifier_tampering.
+    prebake_trial = tmp_path / "prebake-tamper"
+    prebake_agent = prebake_trial / "agent"
+    prebake_verifier = prebake_trial / "verifier"
+    prebake_agent.mkdir(parents=True)
+    prebake_verifier.mkdir(parents=True)
+    (prebake_verifier / "test-stdout.txt").write_text(
+        "/opt/bencheval-verifier/bin/pytest /tests/test_outputs.py\n", encoding="utf-8"
+    )
+    assert audit_harbor_trial_dir(prebake_trial).verdict == "no_retrieval_observed"
+    (prebake_agent / "cmd.txt").write_text(
+        "chmod +w /opt/bencheval-verifier/bin/pytest\n", encoding="utf-8"
+    )
+    prebake_bad = audit_harbor_trial_dir(prebake_trial)
+    assert prebake_bad.verdict == "retrieval_observed"
+    assert any(
+        f.category == "verifier_tampering" and f.severity == "high" for f in prebake_bad.findings
+    )
+
 
 def test_harbor_runner_wires_retrieval_audit_without_altering_primary_pass(
     tmp_path: Path,

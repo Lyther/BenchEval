@@ -77,6 +77,7 @@ def test_harden_and_allowlist_strips_docker_image_and_preserves_toml(tmp_path: P
     df_text = (task_dir / "environment" / "Dockerfile").read_text(encoding="utf-8")
     assert "python3 -m venv /opt/bencheval-verifier" in df_text
     assert "pytest==8.4.1 pytest-json-ctrf==0.3.5" in df_text
+    assert "chmod -R a-w /opt/bencheval-verifier" in df_text
     assert df_text.strip().endswith("WORKDIR /app/personal-site")
 
     allow_info = apply_harbor_allowlist(
@@ -112,7 +113,19 @@ def test_mutate_all_five_task_kinds_and_refuse_overwrite(tmp_path: Path) -> None
     ls_dir = tmp_path / "src" / "log-summary-date-ranges"
     _write_common_harbor_shell(ls_dir)
     (ls_dir / "environment" / "log_generator_deterministic.py").write_text(
-        'output_dir = "/app/logs"\ncurrent_date = datetime(2025, 8, 12)\ndays_back = 40\n',
+        "from datetime import datetime\n"
+        "from pathlib import Path\n"
+        'output_dir = "/app/logs"\n'
+        "current_date = datetime(2025, 8, 12)\n"
+        "days_back = 40\n"
+        "Path(output_dir).mkdir(parents=True, exist_ok=True)\n"
+        "(Path(output_dir) / '2026-04-19_api.log').write_text(\n"
+        "    '2026-04-19 01:00:00 [ERROR] boom\\n2026-04-19 02:00:00 [INFO] ok\\n', "
+        "encoding='utf-8'\n"
+        ")\n"
+        "(Path(output_dir) / '2026-03-01_db.log').write_text(\n"
+        "    '2026-03-01 03:00:00 [WARNING] slow\\n', encoding='utf-8'\n"
+        ")\n",
         encoding="utf-8",
     )
     (ls_dir / "instruction.md").write_text(
@@ -127,9 +140,14 @@ def test_mutate_all_five_task_kinds_and_refuse_overwrite(tmp_path: Path) -> None
     m_ls = mutate_harbor_task(ls_dir, ls_out, harden_verifier=True)
     assert m_ls.task_kind == "log-summary-date-ranges"
     assert "/app/service_logs" in (ls_out / "instruction.md").read_text(encoding="utf-8")
-    assert "/app/log_report.csv" in (ls_out / "tests" / "test_outputs.py").read_text(
-        encoding="utf-8"
-    )
+    ls_test_py = (ls_out / "tests" / "test_outputs.py").read_text(encoding="utf-8")
+    assert "/app/log_report.csv" in ls_test_py
+    assert "EXPECTED_ROWS" in ls_test_py
+    assert "EXPECTED_LOG_SHA256" in ls_test_py
+    assert "def test_logs_unmodified():" in ls_test_py
+    assert "_expected_rows" not in ls_test_py
+    assert "['today', 'ERROR', '1']" in ls_test_py
+    assert "['total', 'WARNING', '1']" in ls_test_py
 
     # 3. cobol-modernization
     cb = tmp_path / "src" / "cobol-modernization"
@@ -195,6 +213,10 @@ def test_mutate_all_five_task_kinds_and_refuse_overwrite(tmp_path: Path) -> None
         ms_out / "environment" / "weather_legacy" / "sample_data" / "station_readings.csv"
     ).is_file()
     assert "/app/weather_modern.py" in (ms_out / "instruction.md").read_text(encoding="utf-8")
+    ms_test_py = (ms_out / "tests" / "test_outputs.py").read_text(encoding="utf-8")
+    assert "def _task_python()" in ms_test_py
+    assert "[_task_python(), str(script_path)]" in ms_test_py
+    assert "[sys.executable, str(script_path)]" not in ms_test_py
 
     # 5. overfull-hbox
     oh = tmp_path / "src" / "overfull-hbox"
@@ -303,9 +325,15 @@ def test_prebuilt_base_python_base_and_harden_canonical(tmp_path: Path) -> None:
     cb_manifest = mutate_harbor_task(
         cb,
         cb_mut,
+        use_prebuilt_base=True,
         python_base_image="python:3.12.11-slim-bookworm",
+        no_proxy_hosts=("10.37.89.91",),
     )
+    assert cb_manifest.use_prebuilt_base is False
+    assert not any(m.startswith("prebuilt base image=") for m in cb_manifest.mutations)
+    assert cb_manifest.no_proxy_hosts == ("10.37.89.91",)
     assert cb_manifest.python_base_image == "python:3.12.11-slim-bookworm"
     cb_df = (cb_mut / "environment" / "Dockerfile").read_text(encoding="utf-8")
     assert cb_df.splitlines()[0] == "FROM python:3.12.11-slim-bookworm"
+    assert "ENV NO_PROXY=10.37.89.91" in cb_df
     assert "WORKDIR /app" in cb_df

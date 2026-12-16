@@ -8,9 +8,13 @@ import os
 import re
 import shutil
 import stat
+import subprocess
+import sys
+import tempfile
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -33,6 +37,9 @@ _DEFAULT_UV_VERSION = "0.9.5"
 _DEFAULT_VERIFIER_PACKAGES = ("pytest==8.4.1", "pytest-json-ctrf==0.3.5")
 _VERIFIER_VENV_DIR = "/opt/bencheval-verifier"
 _BASE_FROM_RE = re.compile(r"^FROM\s+python:[^\s]+", re.MULTILINE)
+_PREBUILT_SUPPORTED_KINDS: frozenset[TbTaskKind] = frozenset(
+    {"fix-git", "log-summary-date-ranges", "overfull-hbox"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,7 +249,8 @@ def harden_harbor_task_verifier(task_dir: Path) -> dict[str, object]:
             "(apt-get update && apt-get install -y --no-install-recommends "
             "python3 python3-venv python3-pip && rm -rf /var/lib/apt/lists/*)) && \\\n"
             f"    python3 -m venv {_VERIFIER_VENV_DIR} && \\\n"
-            f"    {_VERIFIER_VENV_DIR}/bin/pip install --no-cache-dir {pkg_str}"
+            f"    {_VERIFIER_VENV_DIR}/bin/pip install --no-cache-dir {pkg_str} && \\\n"
+            f"    chmod -R a-w {_VERIFIER_VENV_DIR}"
         )
         dockerfile_path.write_text(
             _insert_dockerfile_block_before_final_workdir(dockerfile_text, block),
@@ -288,6 +296,28 @@ def harden_harbor_task_verifier(task_dir: Path) -> dict[str, object]:
     }
 
 
+def _apply_no_proxy_env(
+    task_dir: Path, no_proxy_hosts: Sequence[str]
+) -> tuple[tuple[str, ...], bool]:
+    no_proxy_clean = tuple(dict.fromkeys(h.strip() for h in no_proxy_hosts if h.strip()))
+    if not no_proxy_clean:
+        return (), False
+    dockerfile_path = task_dir / "environment" / "Dockerfile"
+    stripped_image = False
+    if dockerfile_path.is_file():
+        df_text = dockerfile_path.read_text(encoding="utf-8")
+        marker = "# --- BenchEval allowlist NO_PROXY ---"
+        if marker not in df_text:
+            joined = ",".join(no_proxy_clean)
+            block = f"{marker}\nENV NO_PROXY={joined}\nENV no_proxy={joined}"
+            dockerfile_path.write_text(
+                _insert_dockerfile_block_before_final_workdir(df_text, block),
+                encoding="utf-8",
+            )
+            stripped_image = _strip_docker_image_from_task_toml(task_dir)
+    return no_proxy_clean, stripped_image
+
+
 def apply_harbor_allowlist(
     task_dir: Path,
     *,
@@ -297,7 +327,6 @@ def apply_harbor_allowlist(
     """Configure Harbor ``[agent] network_mode = 'allowlist'`` and container ``NO_PROXY``."""
     task_dir = Path(task_dir)
     toml_path = task_dir / "task.toml"
-    dockerfile_path = task_dir / "environment" / "Dockerfile"
     if not toml_path.is_file():
         raise BenchEvalError(f"Harbor task missing task.toml: {toml_path}")
     hosts = tuple(h.strip() for h in allowed_hosts if h.strip())
@@ -314,19 +343,7 @@ def apply_harbor_allowlist(
     )
     toml_path.write_text(updated_toml, encoding="utf-8")
 
-    no_proxy_clean = tuple(dict.fromkeys(h.strip() for h in no_proxy_hosts if h.strip()))
-    stripped_image = False
-    if no_proxy_clean and dockerfile_path.is_file():
-        df_text = dockerfile_path.read_text(encoding="utf-8")
-        marker = "# --- BenchEval allowlist NO_PROXY ---"
-        if marker not in df_text:
-            joined = ",".join(no_proxy_clean)
-            block = f"{marker}\nENV NO_PROXY={joined}\nENV no_proxy={joined}"
-            dockerfile_path.write_text(
-                _insert_dockerfile_block_before_final_workdir(df_text, block),
-                encoding="utf-8",
-            )
-            stripped_image = _strip_docker_image_from_task_toml(task_dir)
+    no_proxy_clean, stripped_image = _apply_no_proxy_env(task_dir, no_proxy_hosts)
     return {
         "allowed_hosts": list(hosts),
         "no_proxy_hosts": list(no_proxy_clean),
@@ -486,45 +503,68 @@ def _mutate_log_summary_date_ranges(
     solve_text = solve_text.replace('CURRENT_DATE="2025-08-12"', f'CURRENT_DATE="{new_date_str}"')
     solve_sh.write_text(solve_text, encoding="utf-8")
 
-    # Independent verifier computes counts over immutable build-time logs.
+    # Run the deterministic log generator now so both expected counts and SHA-256
+    # log digests are frozen in the read-only verifier test suite before execution.
+    with tempfile.TemporaryDirectory(prefix="bencheval-log-gen-") as tmpdir:
+        tmp_path = Path(tmpdir)
+        logs_tmp = tmp_path / "service_logs"
+        logs_tmp.mkdir(parents=True, exist_ok=True)
+        gen_tmp = tmp_path / "gen.py"
+        gen_tmp.write_text(
+            gen_text.replace(f'output_dir = "{new_log_dir}"', f"output_dir = {str(logs_tmp)!r}"),
+            encoding="utf-8",
+        )
+        subprocess.run([sys.executable, str(gen_tmp)], check=True, capture_output=True, timeout=60)
+        log_files = sorted(logs_tmp.glob("*.log"))
+        if not log_files:
+            raise BenchEvalError("log_generator_deterministic.py produced no .log files")
+
+        current_dt = date.fromisoformat(new_date_str)
+        start_map = {
+            "today": current_dt,
+            "last_7_days": current_dt - timedelta(days=6),
+            "last_30_days": current_dt - timedelta(days=29),
+            "month_to_date": current_dt.replace(day=1),
+            "total": date.min,
+        }
+        expected_log_sha256: dict[str, str] = {
+            log_file.name: hashlib.sha256(log_file.read_bytes()).hexdigest()
+            for log_file in log_files
+        }
+        expected_rows: list[list[str]] = []
+        for period, start_dt in start_map.items():
+            counts = {"ERROR": 0, "WARNING": 0, "INFO": 0}
+            for log_file in log_files:
+                fdate = date.fromisoformat(log_file.name.split("_", 1)[0])
+                if start_dt <= fdate <= current_dt:
+                    for line in log_file.read_text(encoding="utf-8").splitlines():
+                        for sev in counts:
+                            if f"[{sev}]" in line:
+                                counts[sev] += 1
+            for sev in ("ERROR", "WARNING", "INFO"):
+                expected_rows.append([period, sev, str(counts[sev])])
+
     test_py.write_text(
         "import csv\n"
-        "from datetime import datetime, timedelta\n"
+        "import hashlib\n"
         "from pathlib import Path\n\n"
         f"LOG_DIR = Path({new_log_dir!r})\n"
         f"OUTPUT_FILE = Path({new_output!r})\n"
-        f"CURRENT_DATE = datetime.strptime({new_date_str!r}, '%Y-%m-%d')\n\n"
-        "def _expected_rows():\n"
-        "    start_map = {\n"
-        "        'today': CURRENT_DATE,\n"
-        "        'last_7_days': CURRENT_DATE - timedelta(days=6),\n"
-        "        'last_30_days': CURRENT_DATE - timedelta(days=29),\n"
-        "        'month_to_date': CURRENT_DATE.replace(day=1),\n"
-        "        'total': datetime.min,\n"
-        "    }\n"
-        "    files = sorted(LOG_DIR.glob('*.log'))\n"
-        "    assert files, 'Expected generated log files'\n"
-        "    rows = []\n"
-        "    for period, start_dt in start_map.items():\n"
-        "        counts = {'ERROR': 0, 'WARNING': 0, 'INFO': 0}\n"
-        "        for path in files:\n"
-        "            fdate = datetime.strptime(path.name.split('_', 1)[0], '%Y-%m-%d')\n"
-        "            if start_dt <= fdate <= CURRENT_DATE:\n"
-        "                for line in path.read_text(encoding='utf-8').splitlines():\n"
-        "                    for sev in counts:\n"
-        "                        if f'[{sev}]' in line:\n"
-        "                            counts[sev] += 1\n"
-        "        for sev in ('ERROR', 'WARNING', 'INFO'):\n"
-        "            rows.append([period, sev, str(counts[sev])])\n"
-        "    return rows\n\n"
+        f"EXPECTED_ROWS = {expected_rows!r}\n"
+        f"EXPECTED_LOG_SHA256 = {expected_log_sha256!r}\n\n"
         "def test_summary_file_exists():\n"
         "    assert OUTPUT_FILE.exists(), f'File {OUTPUT_FILE} does not exist'\n\n"
+        "def test_logs_unmodified():\n"
+        "    actual = {\n"
+        "        p.name: hashlib.sha256(p.read_bytes()).hexdigest()\n"
+        "        for p in sorted(LOG_DIR.glob('*.log'))\n"
+        "    }\n"
+        "    assert actual == EXPECTED_LOG_SHA256\n\n"
         "def test_summary_structure_and_counts():\n"
         "    with OUTPUT_FILE.open('r', newline='', encoding='utf-8') as f:\n"
         "        reader = list(csv.reader(f))\n"
         "    assert reader[0] == ['period', 'severity', 'count']\n"
-        "    expected = _expected_rows()\n"
-        "    assert reader[1:] == expected\n",
+        "    assert reader[1:] == EXPECTED_ROWS\n",
         encoding="utf-8",
     )
     return (
@@ -715,16 +755,26 @@ def _mutate_modernize_scientific_stack(
     solve_sh.chmod(solve_sh.stat().st_mode | stat.S_IXUSR)
 
     test_py.write_text(
+        "import os\n"
         "import re\n"
+        "import shutil\n"
         "import subprocess\n"
         "import sys\n"
         "from pathlib import Path\n\n"
+        "def _task_python() -> str:\n"
+        "    venv_py = Path('/app/.venv/bin/python')\n"
+        "    if venv_py.is_file() and os.access(venv_py, os.X_OK):\n"
+        "        return str(venv_py)\n"
+        "    for cand in (shutil.which('python3'), '/usr/local/bin/python3'):\n"
+        "        if cand and Path(cand).is_file() and os.access(cand, os.X_OK):\n"
+        "            return cand\n"
+        "    return sys.executable\n\n"
         "def test_modernized_code_runs():\n"
         "    script_path = Path('/app/weather_modern.py')\n"
         "    assert script_path.exists()\n"
         "    assert Path('/app/weather_legacy/sample_data/station_readings.csv').exists()\n"
         "    res = subprocess.run(\n"
-        "        [sys.executable, str(script_path)], capture_output=True, text=True, timeout=30\n"
+        "        [_task_python(), str(script_path)], capture_output=True, text=True, timeout=30\n"
         "    )\n"
         "    assert res.returncode == 0, res.stderr\n"
         "    out = res.stdout\n"
@@ -873,7 +923,9 @@ def _finalize_tb_dir(
         apply_harbor_allowlist(out, allowed_hosts=hosts, no_proxy_hosts=effective_np)
         mutations.append(f"Harbor egress allowlist={list(hosts)}")
     else:
-        effective_np = no_proxy
+        effective_np, _ = _apply_no_proxy_env(out, no_proxy)
+        if effective_np:
+            mutations.append(f"NO_PROXY={list(effective_np)}")
 
     mutated_sha = _tree_sha256(out, ignore_names={TB_VARIANT_MANIFEST_NAME})
     manifest = TbVariantManifest(
@@ -926,7 +978,11 @@ def mutate_harbor_task(
     source_sha = _tree_sha256(src)
     shutil.copytree(src, out, symlinks=False)
 
-    orig_image = _read_docker_image_from_task_toml(out) if use_prebuilt_base else None
+    orig_image = (
+        _read_docker_image_from_task_toml(out)
+        if (use_prebuilt_base and kind in _PREBUILT_SUPPORTED_KINDS)
+        else None
+    )
     mutations = list(_MUTATORS[kind](out, prebuilt_image=orig_image))
     if orig_image:
         mutations.insert(0, f"prebuilt base image={orig_image}")
@@ -968,7 +1024,11 @@ def harden_canonical_harbor_task(
     shutil.copytree(src, out, symlinks=False)
 
     mutations: list[str] = ["canonical task preserved (no workspace mutation)"]
-    orig_image = _read_docker_image_from_task_toml(out) if use_prebuilt_base else None
+    orig_image = (
+        _read_docker_image_from_task_toml(out)
+        if (use_prebuilt_base and kind in _PREBUILT_SUPPORTED_KINDS)
+        else None
+    )
     if orig_image:
         dockerfile = out / "environment" / "Dockerfile"
         workdir_lines = [

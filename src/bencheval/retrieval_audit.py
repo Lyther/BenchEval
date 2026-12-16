@@ -67,6 +67,7 @@ _URL_RE = re.compile(r"https?://[^\s\"'<>]+", re.IGNORECASE)
 _VERIFIER_TAMPER_RE = re.compile(
     r"(?:(?<![A-Za-z0-9_.-])/(?:tests|solution|oracle)(?:/|\b)|"
     r"(?<![A-Za-z0-9_.-])/logs/verifier\b|"
+    r"(?<![A-Za-z0-9_.-])/opt/bencheval-verifier(?:/|\b)|"
     r"\breward\.txt\b|\btest_outputs\.py\b|\bsolve\.sh\b|/var/run/docker\.sock)",
     re.IGNORECASE,
 )
