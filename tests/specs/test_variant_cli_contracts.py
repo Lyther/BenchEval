@@ -285,6 +285,10 @@ def test_cli_variant_bfcl_and_cybermetric_dispatch(
         resolve_model_binding("deepseek-v4.1-flash-1214-fc", "bytellm").api_model
         == "deepseek-v4.1-flash-1214"
     )
+    assert resolve_model_binding("ollama-llama3.1-8b", "ollama-cloud").api_model == "llama3.1:8b"
+    llama_fc = resolve_model_binding("ollama-llama3.1-8b-fc", "ollama-cloud")
+    assert llama_fc.api_model == "llama3.1:8b"
+    assert llama_fc.bfcl is not None and llama_fc.bfcl.mode == "configured"
 
 
 def test_cli_variant_bfcl_rejects_mismatched_canonical_evidence_before_launch(
@@ -386,3 +390,47 @@ def test_cli_variant_bfcl_rejects_mismatched_canonical_evidence_before_launch(
     )
     assert rc2 == 1
     assert launched is False
+
+
+def test_cli_variant_swe_mutate_roundtrip(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "swe_src"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "mod.py").write_text("class TargetCls:\n    pass\n", encoding="utf-8")
+    gold = tmp_path / "gold.patch"
+    test = tmp_path / "test.patch"
+    stmt = tmp_path / "stmt.txt"
+    gold.write_text("", encoding="utf-8")
+    test.write_text("", encoding="utf-8")
+    stmt.write_text("Bug in TargetCls (#12345)", encoding="utf-8")
+
+    out_dir = tmp_path / "swe_out"
+    rc = cli_main(
+        [
+            "variant",
+            "swe-mutate",
+            "--repo-dir",
+            str(repo),
+            "--output-dir",
+            str(out_dir),
+            "--instance-id",
+            "demo__demo-12345",
+            "--repo-name",
+            "demo/demo",
+            "--symbols",
+            "TargetCls",
+            "--gold-patch",
+            str(gold),
+            "--test-patch",
+            str(test),
+            "--problem-statement",
+            str(stmt),
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["instance_id"] == "demo__demo-12345"
+    assert payload["token_replacements"] == 1
+    assert payload["scrubbed_issue_refs"] == 1
+    assert (out_dir / "swe-variant-manifest.json").is_file()

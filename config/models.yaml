@@ -183,6 +183,27 @@ models:
         mode: configured
         handler: openai_completions_fc
         underscore_to_dot: true
+  - id: ollama-llama3.1-8b
+    family: local
+    display_name: Llama 3.1 8B Instruct (Ollama)
+    provider_route: ollama-cloud
+    api_model: llama3.1:8b
+    reference_url: https://ollama.com/library/llama3.1
+    organization: Meta
+    license: llama3.1
+  - id: ollama-llama3.1-8b-fc
+    family: local
+    display_name: Llama 3.1 8B Instruct FC (Ollama)
+    provider_route: ollama-cloud
+    api_model: llama3.1:8b
+    reference_url: https://ollama.com/library/llama3.1
+    organization: Meta
+    license: llama3.1
+    backend_bindings:
+      bfcl:
+        mode: configured
+        handler: openai_completions_fc
+        underscore_to_dot: true
   - id: openai_qwen3-max-preview
     family: qwen
     display_name: OpenAI Qwen3 Max Preview

@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -916,9 +917,18 @@ def _default_batch_runner(
     timeout_sec: int,
     env: Mapping[str, str],
 ) -> tuple[int, str, str, float]:
+    exec_cmd = list(command)
+    if (
+        exec_cmd
+        and exec_cmd[0] == BFCL_COMMAND
+        and shutil.which(exec_cmd[0], path=env.get("PATH")) is None
+    ):
+        sibling = Path(sys.executable).with_name(BFCL_COMMAND)
+        if sibling.is_file():
+            exec_cmd[0] = str(sibling)
     start = time.monotonic()
     proc = subprocess.run(
-        list(command),
+        exec_cmd,
         cwd=str(cwd) if cwd is not None else None,
         env=dict(env),
         capture_output=True,

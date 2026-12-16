@@ -1352,6 +1352,33 @@ def _variant_tb_mutate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _variant_swe_mutate(args: argparse.Namespace) -> int:
+    from bencheval.swebench_variants import materialize_swe_alpha_variant
+
+    symbols = tuple(s.strip() for s in args.symbols.split(",") if s.strip())
+    gold_patch = Path(args.gold_patch).read_text(encoding="utf-8")
+    test_patch = Path(args.test_patch).read_text(encoding="utf-8")
+    problem_statement = (
+        Path(args.problem_statement).read_text(encoding="utf-8")
+        if args.problem_statement is not None
+        else ""
+    )
+    manifest = materialize_swe_alpha_variant(
+        repo_dir=Path(args.repo_dir),
+        output_dir=Path(args.output_dir),
+        instance_id=args.instance_id,
+        repo_name=args.repo_name,
+        symbols=symbols,
+        gold_patch=gold_patch,
+        test_patch=test_patch,
+        problem_statement=problem_statement,
+        seed=args.seed,
+        squash_git_history=not args.no_squash_git,
+    )
+    sys.stdout.write(json.dumps(manifest.to_dict(), indent=2) + "\n")
+    return 0
+
+
 def _add_benchmark_list_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--category", choices=get_args(BenchmarkCategory), default=None)
@@ -1728,6 +1755,21 @@ def _build_parser() -> argparse.ArgumentParser:
     v_tb.add_argument("--use-prebuilt-base", action="store_true")
     v_tb.add_argument("--python-base-image", default=None)
     v_tb.set_defaults(handler=_variant_tb_mutate)
+
+    v_swe = variant_sub.add_parser(
+        "swe-mutate", help="Alpha-rename and scrub a SWE-bench repository snapshot"
+    )
+    v_swe.add_argument("--repo-dir", required=True)
+    v_swe.add_argument("--output-dir", required=True)
+    v_swe.add_argument("--instance-id", required=True)
+    v_swe.add_argument("--repo-name", required=True)
+    v_swe.add_argument("--symbols", required=True, help="Comma-separated Python identifiers")
+    v_swe.add_argument("--gold-patch", required=True)
+    v_swe.add_argument("--test-patch", required=True)
+    v_swe.add_argument("--problem-statement", default=None)
+    v_swe.add_argument("--seed", default="m-ap1-swe-v1")
+    v_swe.add_argument("--no-squash-git", action="store_true")
+    v_swe.set_defaults(handler=_variant_swe_mutate)
 
     return parser
 
