@@ -1659,6 +1659,10 @@ def run_bfcl_instance(
     # a failure before that point has no effective launch to describe.
     effective_num_threads: int | None = None
     generation_executed = False
+    generation_latency_sec = 0.0
+    generation_latency_included = False
+    evaluation_executed = False
+    evaluation_latency_sec = 0.0
     try:
         staging = _prepare_staged_package(
             plan=plan,
@@ -1787,6 +1791,7 @@ def run_bfcl_instance(
             env=launch_environment,
         )
         generation_executed = True
+        generation_latency_sec = generate_cli.latency_sec
         _raise_on_dir_drift(pins)
         if generate_cli.returncode != 0:
             return _finish_outcome(
@@ -1833,6 +1838,7 @@ def run_bfcl_instance(
                 )
         remaining = remaining_timeout_sec(deadline)
         if remaining <= 0:
+            generation_latency_included = True
             raise AdapterFailureError(
                 f"bfcl harness timed out after {wall}s",
                 failure_label="runtime_budget_exceeded",
@@ -1860,6 +1866,8 @@ def run_bfcl_instance(
             timeout_sec=remaining,
             env=launch_environment,
         )
+        evaluation_executed = True
+        evaluation_latency_sec = evaluate_cli.latency_sec
         _raise_on_dir_drift(pins)
         _reverify_bfcl_package_data(plan=plan, process_runner=process_runner)
         _reverify_staging(staging, derived)
@@ -1920,10 +1928,14 @@ def run_bfcl_instance(
         if effective_num_threads is not None:
             error.adapter_metadata.setdefault("bfcl_num_threads", str(effective_num_threads))
         if generation_executed:
+            if not generation_latency_included:
+                error.latency_sec += generation_latency_sec
             error.adapter_metadata["process_launched"] = "true"
             error.adapter_metadata["bfcl_generation_executed"] = "true"
         elif "process_launched" not in error.adapter_metadata:
             error.adapter_metadata["process_launched"] = "false"
+        if evaluation_executed:
+            error.latency_sec += evaluation_latency_sec
         raise
     finally:
         for fd, _path, _role in pins:

@@ -355,3 +355,81 @@ def test_executor_retains_the_variant_manifest_inside_a_complete_proof(tmp_path:
         / "data"
         / "BFCL_v4_multiple.json"
     ).is_file()
+
+
+@pytest.mark.parametrize(
+    "phase",
+    [
+        "complete",
+        "generation_timeout",
+        "evaluation_timeout",
+        "evaluation_exec",
+        "revalidation",
+        "between",
+    ],
+)
+def test_r3_03_bfcl_failure_preserves_completed_phase_latency_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+) -> None:
+    """R3-03: post-generation BFCL failures retain completed generation latency without doubling."""
+    from dataclasses import replace
+
+    from bencheval import bfcl_native_adapter as bf
+    from bencheval.exceptions import AdapterFailureError
+
+    source = _source(tmp_path)
+    plan = _plan()
+    ev = tmp_path / "evidence.jsonl"
+    durations: list[float] = []
+
+    def _after_generate(root: Path) -> None:
+        if phase == "revalidation":
+            (root / "bfcl_eval" / "data" / "BFCL_v4_multiple.json").write_text(
+                "{}\n", encoding="utf-8"
+            )
+
+    normal = _runner([], during_generate=_after_generate)
+    if phase == "between":
+        monkeypatch.setattr("bencheval.hle_adapter.remaining_timeout_sec", lambda deadline: 0)
+
+    def _phase_runner(command, *, cwd, timeout_sec, env):
+        cmd_phase = command[1]
+        if (cmd_phase == "evaluate" and phase == "evaluation_timeout") or (
+            cmd_phase == "generate" and phase == "generation_timeout"
+        ):
+            durations.append(1.0)
+            raise AdapterFailureError(
+                "local timeout",
+                failure_label="runtime_budget_exceeded",
+                latency_sec=1.0,
+                adapter_metadata={"process_launched": "true"},
+            )
+        if cmd_phase == "evaluate" and phase == "evaluation_exec":
+            try:
+                return bf._default_process_runner(
+                    (str(tmp_path / "absent-bfcl"), *command[1:]),
+                    cwd=cwd,
+                    timeout_sec=timeout_sec,
+                    env={},
+                )
+            except AdapterFailureError as exc:
+                durations.append(exc.latency_sec)
+                raise
+        dur = 0.35 if cmd_phase == "generate" else 1.0
+        res = normal(command, cwd=cwd, timeout_sec=timeout_sec, env=env)
+        durations.append(dur)
+        return replace(res, latency_sec=dur)
+
+    execute_control_plane_run(
+        plan=plan,
+        output_path=ev,
+        artifacts_dir=tmp_path / "raw",
+        bfcl_process_runner=_phase_runner,
+        bfcl_derived_source=source,
+        run_id=f"r3-03-{phase}",
+    )
+    rows = read_evidence_jsonl(ev)
+    assert len(rows) == 2
+    assert sum(r.latency_sec for r in rows) == pytest.approx(sum(durations))
