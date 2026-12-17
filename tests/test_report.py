@@ -374,3 +374,104 @@ def test_sv24_protocol_diff_and_disclosure_never_equate_unknowns_or_mask_partial
         not in disc.exposure_controls["evaluation_time_exposure"]
     )
     assert "pinned harness identity" not in disc.generation_provenance
+
+
+def test_fsv03_fsv07_physical_calls_retries_aggregate_units_and_plan_only_provenance() -> None:
+    """F-SV-03 & F-SV-07: CyberMetric retries, budget-skip zeros, GPQA unknown calls, prelaunch."""
+    from bencheval.benchmark_plan import plan_control_plane
+    from bencheval.control_plane_executor import (
+        _execution_profile_for_plan,
+        _record_budget_skip,
+    )
+    from bencheval.score_summary import (
+        build_paired_item_accounting,
+        extract_run_protocol_snapshots,
+    )
+
+    # 1. CyberMetric native_score['attempts'] counts retries accurately.
+    cm_rows = [
+        _record(
+            run_id="cm-1",
+            task_id=f"q{i}",
+            instance_id=f"q{i}",
+            benchmark_id="cybermetric-500",
+            adapter_id="cybermetric",
+            native_score={"attempts": att, "parsed": True},
+        )
+        for i, att in enumerate((5, 2, 1, 1, 1))
+    ]
+    cov, _ = build_paired_item_accounting(cm_rows, cm_rows)
+    (cm_snap,) = extract_run_protocol_snapshots(cm_rows)
+    assert cov.baseline_physical_calls == 10
+    assert cm_snap.execution_outcomes["physical_calls"] == 10
+    assert cm_snap.execution_outcomes["retries_observed"] == 5
+
+    # 2. Executor budget-skip row records 0 physical calls and prelaunch_rejected_slots=1.
+    plan = plan_control_plane(
+        benchmark_id="terminal-bench",
+        slice_id="smoke-5",
+        runtime_id="claude-code",
+        model_id="kimi-k2.7-code",
+    )
+    skip_row = _record_budget_skip(
+        plan=plan,
+        run_id="skip-run",
+        instance_id=plan.instances[0].instance_id,
+        execution_profile=_execution_profile_for_plan(plan),
+        spent_cost_usd=plan.max_cost_usd,
+        spent_wall_sec=0.0,
+    )
+    (skip_snap,) = extract_run_protocol_snapshots([skip_row])
+    assert skip_snap.execution_outcomes["physical_calls"] == 0
+    assert skip_snap.execution_outcomes["prelaunch_rejected_slots"] == 1
+
+    # 3. GPQA aggregate without request telemetry: unique_items=2, physical_calls=None (unknown).
+    gpqa_agg = _record(
+        run_id="gpqa-agg",
+        task_id="gpqa-diamond-smoke-aggregate",
+        instance_id="gpqa-diamond-smoke-aggregate",
+        benchmark_id="gpqa-diamond",
+        slice_id="smoke",
+        adapter_id="gpqa",
+        primary_pass=True,
+        partial_score=1.0,
+        verifier_integrity_label="native",
+        interpretation_label="adapter_smoke",
+        native_score={
+            "accuracy": 1.0,
+            "correct": 8,
+            "total": 8,
+            "unique_samples": 2,
+            "epochs": 4,
+            "planned_sample_slots": 2,
+        },
+        adapter_metadata={"evidence_shape": "aggregate_slice"},
+    )
+    (gpqa_snap,) = extract_run_protocol_snapshots([gpqa_agg])
+    assert gpqa_snap.execution_outcomes["unique_items"] == 2
+    assert gpqa_snap.execution_outcomes["scored_items"] == 8
+    assert gpqa_snap.execution_outcomes["physical_calls"] is None
+
+    # 4. Prelaunch drift with plan-copied provider_config_hash and provisional benchmark_version
+    # never claims "dispatched" or "observed".
+    prelaunch = _record(
+        run_id="pre-1",
+        task_id="limit-1",
+        instance_id="limit-1",
+        benchmark_id="hle",
+        benchmark_version="provisional:hle",
+        slice_id="smoke",
+        adapter_id="hle",
+        provider_config_hash="sha256:" + "1" * 64,
+        primary_pass=False,
+        partial_score=0.0,
+        failure_class="runtime_config_drift",
+        failure_labels=["runtime_config_drift"],
+        counts_toward_pass_at_k=False,
+        native_score=None,
+        adapter_metadata={"adapter_id": "hle"},
+    )
+    (pre_snap,) = extract_run_protocol_snapshots([prelaunch])
+    assert pre_snap.execution_outcomes["physical_calls"] == 0
+    assert pre_snap.fields["provider_config_hash"].source == "requested"
+    assert pre_snap.fields["benchmark_version"].source == "provisional"

@@ -17,7 +17,10 @@ from typing import Literal
 
 from bencheval.evidence import EvidenceRecord, eligible_for_pass_at_k
 from bencheval.exceptions import ComparisonError, EvidenceValidationError
-from bencheval.provenance_gates import is_captured_harness_version
+from bencheval.provenance_gates import (
+    is_captured_harness_version,
+    is_provisional_benchmark_version,
+)
 from bencheval.stats import (
     _evaluated_config_key,
     deduplicate_attempt_records,
@@ -807,35 +810,86 @@ def _side_response_annotations(rows: Sequence[EvidenceRecord]) -> dict[str, obje
     }
 
 
-def _physical_call_count(rows: Sequence[EvidenceRecord]) -> int:
-    """Count physical calls/attempts recorded across rows (distinct from unique items)."""
+def _is_prelaunch_or_unlaunched_row(row: EvidenceRecord) -> bool:
+    """True when evidence establishes the row never launched an execution/request."""
+    if eligible_for_pass_at_k(row):
+        return False
+    meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+    native = row.native_score if isinstance(row.native_score, Mapping) else {}
+    # If an explicit launch command or non-zero call count exists, it launched.
+    if (
+        meta.get("hle_prediction_command")
+        or meta.get("hle_command")
+        or meta.get("hle_judge_command")
+    ):
+        return False
+    if meta.get("hle_failed_phase") in ("predict", "judge"):
+        return False
+    for key in ("physical_calls", "attempts", "attempt_count"):
+        raw = native.get(key)
+        if isinstance(raw, int) and not isinstance(raw, bool):
+            return raw == 0
+    if row.failure_class == "runtime_config_drift" and row.native_score is None:
+        return True
+    # Executor-generated budget skip: never launched, 0s latency, no artifacts, spent_* metadata.
+    if (
+        row.failure_class == "runtime_budget_exceeded"
+        and row.native_score is None
+        and row.latency_sec == 0.0
+        and not row.artifact_paths
+        and "spent_wall_sec" in meta
+    ):
+        return True
+    return (
+        row.failure_class in ("config_failed", "materialization_failure")
+        and row.native_score is None
+        and row.latency_sec == 0.0
+        and not row.artifact_paths
+    )
+
+
+def _row_explicit_attempts(row: EvidenceRecord) -> int | None:
+    """Return an explicit non-negative integer attempt count when recorded, preserving 0."""
+    native = row.native_score if isinstance(row.native_score, Mapping) else {}
+    meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+    for key in ("attempts", "attempt_count"):
+        raw = native.get(key)
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+            return raw
+    raw_meta = meta.get("attempts_used")
+    if isinstance(raw_meta, str) and raw_meta.strip().isdigit():
+        return int(raw_meta.strip())
+    return None
+
+
+def _row_physical_calls(row: EvidenceRecord) -> int | None:
+    """Return observed physical calls for one deduplicated row, or None when unknown."""
+    native = row.native_score if isinstance(row.native_score, Mapping) else {}
+    raw_calls = native.get("physical_calls")
+    if isinstance(raw_calls, int) and not isinstance(raw_calls, bool) and raw_calls >= 0:
+        return raw_calls
+    explicit_attempts = _row_explicit_attempts(row)
+    if explicit_attempts is not None:
+        return explicit_attempts
+    if _is_prelaunch_or_unlaunched_row(row):
+        return 0
+    if is_aggregate_evidence_record(row):
+        # Whole-slice aggregate evidence without independent request telemetry cannot
+        # establish transport-level physical call counts.
+        return None
+    return 1
+
+
+def _physical_call_count(rows: Sequence[EvidenceRecord]) -> int | None:
+    """Count physical calls across deduplicated rows, returning None if any row is unknown."""
+    if not rows:
+        return 0
     total = 0
     for row in rows:
-        native = row.native_score if isinstance(row.native_score, Mapping) else {}
-        meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
-        raw_calls = native.get("physical_calls")
-        if isinstance(raw_calls, int) and not isinstance(raw_calls, bool) and raw_calls >= 0:
-            total += raw_calls
-            continue
-        raw_attempts = native.get("attempt_count") or meta.get("attempts_used")
-        if (
-            isinstance(raw_attempts, int)
-            and not isinstance(raw_attempts, bool)
-            and raw_attempts > 0
-        ):
-            total += raw_attempts
-            continue
-        if isinstance(raw_attempts, str) and raw_attempts.isdigit() and int(raw_attempts) > 0:
-            total += int(raw_attempts)
-            continue
-        if (
-            row.failure_class == "runtime_config_drift"
-            and not eligible_for_pass_at_k(row)
-            and row.native_score is None
-        ):
-            # Prelaunch drift: 0 physical calls executed.
-            continue
-        total += 1
+        count = _row_physical_calls(row)
+        if count is None:
+            return None
+        total += count
     return total
 
 
@@ -846,8 +900,8 @@ class PairedCoverageSummary:
     universe_kind: Literal["declared_plan", "observed_union"]
     planned_total: int | None
     observed_union_items: int
-    baseline_physical_calls: int
-    current_physical_calls: int
+    baseline_physical_calls: int | None
+    current_physical_calls: int | None
     baseline_unique_items: int
     current_unique_items: int
     baseline_eligible_items: int
@@ -1192,14 +1246,24 @@ def render_paired_accounting_markdown(
         planned_str = (
             str(coverage.planned_total) if coverage.planned_total is not None else "unknown"
         )
+        base_calls_str = (
+            str(coverage.baseline_physical_calls)
+            if coverage.baseline_physical_calls is not None
+            else "unknown"
+        )
+        cur_calls_str = (
+            str(coverage.current_physical_calls)
+            if coverage.current_physical_calls is not None
+            else "unknown"
+        )
         lines.extend(
             [
                 f"- Universe: `{coverage.universe_kind}` (planned: {planned_str}, "
                 f"observed union: {coverage.observed_union_items})",
-                f"- Physical calls vs unique items: baseline {coverage.baseline_physical_calls} "
+                f"- Physical calls vs unique items: baseline {base_calls_str} "
                 f"calls / {coverage.baseline_unique_items} unique items "
                 f"({coverage.baseline_eligible_items} eligible); "
-                f"current {coverage.current_physical_calls} calls / "
+                f"current {cur_calls_str} calls / "
                 f"{coverage.current_unique_items} unique items "
                 f"({coverage.current_eligible_items} eligible)",
                 f"- Eligibility partition: both={coverage.eligible_both}, "
@@ -1220,13 +1284,9 @@ def render_paired_accounting_markdown(
             )
         elif outcomes.paired_items == 0:
             lines.append("- Paired binary transitions: undefined (0 paired eligible items)")
-            if outcomes.horowitz_manski_bounds is not None:
-                hm = outcomes.horowitz_manski_bounds
-                d_lo, d_hi = hm["diff_bounds"]  # type: ignore[misc]
-                lines.append(
-                    f"- Horowitz-Manski worst-case bounds (N={hm['planned_total']}): "
-                    f"[{float(d_lo):+.2%}, {float(d_hi):+.2%}]",
-                )
+            hm_line = _format_hm_bounds_line(outcomes.horowitz_manski_bounds)
+            if hm_line is not None:
+                lines.append(hm_line)
         else:
             assert outcomes.success_rate_delta is not None
             assert outcomes.disagreement_rate is not None
@@ -1241,21 +1301,33 @@ def render_paired_accounting_markdown(
                 f"{outcomes.exact_sign_test} (discordant={outcomes.exact_sign_denominator}): "
                 f"p={outcomes.exact_sign_p_display}",
             )
-            if outcomes.horowitz_manski_bounds is not None:
-                hm = outcomes.horowitz_manski_bounds
-                d_lo, d_hi = hm["diff_bounds"]  # type: ignore[misc]
-                lines.append(
-                    f"- Horowitz-Manski worst-case bounds (N={hm['planned_total']}): "
-                    f"[{float(d_lo):+.2%}, {float(d_hi):+.2%}]",
-                )
+            hm_line = _format_hm_bounds_line(outcomes.horowitz_manski_bounds)
+            if hm_line is not None:
+                lines.append(hm_line)
     return lines
+
+
+def _format_hm_bounds_line(hm: Mapping[str, object] | None) -> str | None:
+    if hm is None:
+        return None
+    raw_bounds = hm.get("diff_bounds")
+    if not isinstance(raw_bounds, (list, tuple)) or len(raw_bounds) != 2:
+        return None
+    d_lo = _as_finite_float(raw_bounds[0])
+    d_hi = _as_finite_float(raw_bounds[1])
+    if d_lo is None or d_hi is None:
+        return None
+    return (
+        f"- Horowitz-Manski worst-case bounds (N={hm.get('planned_total')}): "
+        f"[{d_lo:+.2%}, {d_hi:+.2%}]"
+    )
 
 
 # ---------------------------------------------------------------------------
 # SV2.4 — Protocol field comparison and four-field disclosure (ADR-SV-05)
 # ---------------------------------------------------------------------------
 
-ProtocolSource = Literal["requested", "dispatched", "observed", "unknown"]
+ProtocolSource = Literal["requested", "dispatched", "observed", "provisional", "unknown"]
 ProtocolDiffStatus = Literal["equal", "changed", "unknown"]
 _ScalarValue = str | int | float | bool | None
 
@@ -1402,7 +1474,18 @@ def _parse_int_or_none(value: object) -> int | None:
 
 def _extract_group_execution_outcomes(group: Sequence[EvidenceRecord]) -> dict[str, int | None]:
     """Distinguish unique items, physical calls, retries, prelaunch drops, empty & parse misses."""
-    unique_items = len({_item_id_for_record(row) for row in group})
+    if len(group) == 1 and is_aggregate_evidence_record(group[0]):
+        agg_native = group[0].native_score if isinstance(group[0].native_score, Mapping) else {}
+        u_samples = _as_positive_int(agg_native.get("unique_samples"))
+        p_slots = _as_positive_int(agg_native.get("planned_sample_slots"))
+        n_tot = _as_positive_int(agg_native.get("total"))
+        unique_items = (
+            u_samples
+            if u_samples is not None
+            else (p_slots if p_slots is not None else (n_tot if n_tot is not None else 1))
+        )
+    else:
+        unique_items = len({_item_id_for_record(row) for row in group})
     physical_calls = _physical_call_count(group)
     prelaunch_rejected = 0
     scored_items = 0
@@ -1416,7 +1499,7 @@ def _extract_group_execution_outcomes(group: Sequence[EvidenceRecord]) -> dict[s
         meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
         native = row.native_score if isinstance(row.native_score, Mapping) else {}
         is_elig = eligible_for_pass_at_k(row)
-        if row.failure_class == "runtime_config_drift" and not is_elig and row.native_score is None:
+        if _is_prelaunch_or_unlaunched_row(row):
             prelaunch_rejected += 1
             continue
 
@@ -1430,9 +1513,9 @@ def _extract_group_execution_outcomes(group: Sequence[EvidenceRecord]) -> dict[s
         if row.failure_class in ("model_output_invalid", "runtime_output_unparseable"):
             parse_failures += 1
 
-        # Retries: explicit attempts_used > 1, logical_attempt_number > 1, or extra rows per item.
-        raw_attempts = native.get("attempt_count") or meta.get("attempts_used")
-        att_n = _parse_int_or_none(raw_attempts)
+        # Retries: explicit attempts > 1 (CyberMetric `attempts`, `attempt_count`, `attempts_used`),
+        # logical_attempt_number > 1, or extra rows per item.
+        att_n = _row_explicit_attempts(row)
         if att_n is not None and att_n > 1:
             retries_observed += att_n - 1
         elif row.logical_attempt_number is not None and row.logical_attempt_number > 1:
@@ -1529,17 +1612,28 @@ def extract_run_protocol_snapshots(
                 evalspec_path=_EVALSPEC_PATHS.get(name),
             )
 
+        exec_outcomes = _extract_group_execution_outcomes(group)
+        any_launched = not all(_is_prelaunch_or_unlaunched_row(r) for r in group)
+        dispatch_src: ProtocolSource = "dispatched" if any_launched else "requested"
+        observed_src: ProtocolSource = "observed" if any_launched else "requested"
+
+        bench_ver = _uniform_attr(group, "benchmark_version")
+        if bench_ver is None:
+            bench_ver_src: ProtocolSource = "unknown"
+        elif is_provisional_benchmark_version(bench_ver):
+            bench_ver_src = "provisional"
+        else:
+            bench_ver_src = observed_src
+
         fields: dict[str, ProtocolFieldValue] = {
-            "benchmark_version": _mk(
-                "benchmark_version", _uniform_attr(group, "benchmark_version"), "observed"
-            ),
+            "benchmark_version": _mk("benchmark_version", bench_ver, bench_ver_src),
             "adapter_id": _mk("adapter_id", _uniform_attr(group, "adapter_id"), "requested"),
             "harness_kind": _mk("harness_kind", _uniform_attr(group, "harness_kind"), "requested"),
             "harness_version": _mk(
-                "harness_version", _uniform_attr(group, "harness_version"), "observed"
+                "harness_version", _uniform_attr(group, "harness_version"), observed_src
             ),
             "model_id": _mk("model_id", _uniform_attr(group, "model_id"), "requested"),
-            "effective_model_id": _mk("effective_model_id", eff_model, "dispatched"),
+            "effective_model_id": _mk("effective_model_id", eff_model, dispatch_src),
             "judge_model_id": _mk(
                 "judge_model_id", _uniform_attr(group, "judge_model_id"), "requested"
             ),
@@ -1547,16 +1641,16 @@ def extract_run_protocol_snapshots(
             "provider_config_hash": _mk(
                 "provider_config_hash",
                 _uniform_attr(group, "provider_config_hash"),
-                "dispatched",
+                dispatch_src,
             ),
             "runtime_id": _mk("runtime_id", _uniform_attr(group, "runtime_id"), "requested"),
             "runtime_version": _mk(
-                "runtime_version", _uniform_attr(group, "runtime_version"), "observed"
+                "runtime_version", _uniform_attr(group, "runtime_version"), observed_src
             ),
             "agent_id": _mk("agent_id", _uniform_attr(group, "agent_id"), "requested"),
-            "max_completion_tokens": _mk("max_completion_tokens", cap_val, "dispatched"),
-            "temperature": _mk("temperature", temp_val, "dispatched"),
-            "parser_version": _mk("parser_version", parser_val, "dispatched"),
+            "max_completion_tokens": _mk("max_completion_tokens", cap_val, dispatch_src),
+            "temperature": _mk("temperature", temp_val, dispatch_src),
+            "parser_version": _mk("parser_version", parser_val, dispatch_src),
         }
         snapshots.append(
             RunProtocolSnapshot(
@@ -1564,7 +1658,7 @@ def extract_run_protocol_snapshots(
                 benchmark_id=first.benchmark_id,
                 slice_id=first.slice_id,
                 fields=fields,
-                execution_outcomes=_extract_group_execution_outcomes(group),
+                execution_outcomes=exec_outcomes,
             )
         )
     return tuple(snapshots)
@@ -1580,7 +1674,12 @@ def diff_run_protocol_snapshots(
     for name in all_fields:
         lv = left.fields.get(name, ProtocolFieldValue(None, "unknown", _EVALSPEC_PATHS.get(name)))
         rv = right.fields.get(name, ProtocolFieldValue(None, "unknown", _EVALSPEC_PATHS.get(name)))
-        if lv.source == "unknown" or rv.source == "unknown" or lv.value is None or rv.value is None:
+        if (
+            lv.source in ("unknown", "provisional")
+            or rv.source in ("unknown", "provisional")
+            or lv.value is None
+            or rv.value is None
+        ):
             status: ProtocolDiffStatus = "unknown"
         elif lv.value == rv.value:
             status = "equal"
@@ -1647,9 +1746,10 @@ def build_four_field_disclosure(
         cap = snap.fields["max_completion_tokens"].value
         cap_str = str(cap) if cap is not None else "unverifiable (not captured)"
         eo = snap.execution_outcomes
+        calls_str = str(eo["physical_calls"]) if eo["physical_calls"] is not None else "unknown"
         harness_parts.append(
             f"{snap.run_id}: harness={hv}, max_completion_tokens={cap_str}, "
-            f"items={eo['unique_items']}, physical_calls={eo['physical_calls']}, "
+            f"items={eo['unique_items']}, physical_calls={calls_str}, "
             f"scoring_authority={summ.scoring_authority}",
         )
     harness_text = "; ".join(harness_parts) if harness_parts else "unverifiable"
@@ -1798,9 +1898,10 @@ def render_protocol_and_disclosure_markdown(
                 if eo["scored_empty_responses"] is not None
                 else "unknown"
             )
+            calls_str = str(eo["physical_calls"]) if eo["physical_calls"] is not None else "unknown"
             lines.append(
                 f"  - Execution outcomes: unique_items={eo['unique_items']}, "
-                f"physical_calls={eo['physical_calls']}, scored_items={eo['scored_items']}, "
+                f"physical_calls={calls_str}, scored_items={eo['scored_items']}, "
                 f"prelaunch_rejected={eo['prelaunch_rejected_slots']}, "
                 f"scored_empty={scored_empty_str}, "
                 f"parse_failures={eo['parse_failures']}, retries={eo['retries_observed']}, "
@@ -1816,9 +1917,10 @@ def render_protocol_and_disclosure_markdown(
                 if eo["scored_empty_responses"] is not None
                 else "unknown"
             )
+            calls_str = str(eo["physical_calls"]) if eo["physical_calls"] is not None else "unknown"
             lines.append(
                 f"- Execution outcomes (`{_md_cell(snap.run_id)}`): "
-                f"unique_items={eo['unique_items']}, physical_calls={eo['physical_calls']}, "
+                f"unique_items={eo['unique_items']}, physical_calls={calls_str}, "
                 f"scored_items={eo['scored_items']}, "
                 f"prelaunch_rejected={eo['prelaunch_rejected_slots']}, "
                 f"scored_empty={scored_empty_str}, "
