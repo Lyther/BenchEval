@@ -538,3 +538,89 @@ def test_sv23_bfcl_null_or_missing_result_not_counted_as_observable_echo(
     assert "echoed_orig_param" not in null_meta
     assert empty_meta["echoed_canonical_tool"] == "false"
     assert empty_meta["echoed_orig_param"] == "false"
+
+
+@pytest.mark.parametrize("case", ["positive", "failed_id", "generation_id", "header"])
+def test_fsv06_bfcl_batch_rejects_foreign_ids_and_inconsistent_score_headers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """F-SV-06: batch variant runner enforces exact generation/failure IDs and header accuracy."""
+    from bencheval import bfcl_variants
+
+    source, _ = _fake_bfcl_package(tmp_path / "fixture")
+    monkeypatch.setattr(bfcl_variants, "bfcl_registry_pin", lambda: source.registry_sha256)
+    monkeypatch.setattr(
+        bfcl_variants,
+        "load_benchmark_catalog",
+        lambda: type(
+            "_Cat",
+            (),
+            {
+                "by_id_or_alias": staticmethod(
+                    lambda _k: type("_E", (), {"identity": source.identity})()
+                )
+            },
+        )(),
+    )
+    iid = "simple_python_134"
+    gen = {"id": "simple_python_999" if case == "generation_id" else iid, "result": []}
+    scores: list[dict[str, object]] = [
+        {
+            "accuracy": 0.0 if case in ("failed_id", "header") else 1.0,
+            "correct_count": 0 if case == "failed_id" else 1,
+            "total_count": 1,
+        }
+    ]
+    if case == "failed_id":
+        scores.append({"id": "simple_python_999", "valid": False})
+
+    def fake_batch(
+        command: Sequence[str],
+        *,
+        cwd: Path | None,
+        timeout_sec: int,
+        env: Mapping[str, str],
+    ) -> tuple[int, str, str, float]:
+        del cwd, timeout_sec, env
+        cmd = list(command)
+        model_arg = cmd[cmd.index("--model") + 1]
+        kind = "result" if cmd[1] == "generate" else "score"
+        root = Path(cmd[cmd.index(f"--{kind}-dir") + 1]) / model_arg / "non_live"
+        root.mkdir(parents=True)
+        payload = [gen] if kind == "result" else scores
+        (root / f"BFCL_v4_simple_python_{kind}.json").write_text(
+            "".join(json.dumps(row) + "\n" for row in payload), encoding="utf-8"
+        )
+        return 0, "", "", 0.01
+
+    out_path = tmp_path / f"{case}.jsonl"
+    if case == "positive":
+        rows = run_bfcl_variant_eval(
+            variant_kind="bfcl-param-reinst-alias-v1",
+            model_id="gemini-3-flash-preview-fc",
+            instance_ids=(iid,),
+            output_path=out_path,
+            artifacts_dir=tmp_path / f"art-{case}",
+            repo_root=tmp_path,
+            run_id=f"run-{case}",
+            package_root=source.package_root,
+            batch_runner=fake_batch,
+        )
+        assert len(rows) == 1
+        assert rows[0].primary_pass is True
+    else:
+        with pytest.raises(BenchEvalError):
+            run_bfcl_variant_eval(
+                variant_kind="bfcl-param-reinst-alias-v1",
+                model_id="gemini-3-flash-preview-fc",
+                instance_ids=(iid,),
+                output_path=out_path,
+                artifacts_dir=tmp_path / f"art-{case}",
+                repo_root=tmp_path,
+                run_id=f"run-{case}",
+                package_root=source.package_root,
+                batch_runner=fake_batch,
+            )
+        assert not out_path.exists()

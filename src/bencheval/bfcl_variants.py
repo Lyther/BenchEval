@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -569,25 +570,107 @@ def _default_batch_runner(
 
 
 def _parse_batch_score_file(score_path: Path, expected_ids: Sequence[str]) -> set[str]:
-    """Return set of FAILED instance ids from an official ``BFCL_v4_<cat>_score.json``."""
+    """Return set of FAILED instance ids from an official ``BFCL_v4_<cat>_score.json``.
+
+    Enforces native BFCL score-header and failure-row population invariants:
+    finite accuracy reconciled against ``correct_count / total_count``, exact
+    ``total_count == len(expected_ids)``, no duplicate failure rows, and every
+    failure id belonging to ``expected_ids``.
+    """
+    expected_set = set(expected_ids)
+    if len(expected_set) != len(expected_ids):
+        raise BenchEvalError(f"{score_path}: duplicate expected_ids supplied")
     lines = [ln for ln in score_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if not lines:
         raise BenchEvalError(f"empty score file: {score_path}")
-    header = json.loads(lines[0])
-    total = int(header["total_count"])
-    correct = int(header["correct_count"])
+    try:
+        header = json.loads(lines[0])
+    except json.JSONDecodeError as exc:
+        raise BenchEvalError(f"{score_path}: invalid score header JSON: {exc}") from exc
+    if not isinstance(header, dict):
+        raise BenchEvalError(f"{score_path}: score header must be a JSON object")
+    raw_total = header.get("total_count")
+    raw_correct = header.get("correct_count")
+    raw_acc = header.get("accuracy")
+    if (
+        isinstance(raw_total, bool)
+        or not isinstance(raw_total, int)
+        or isinstance(raw_correct, bool)
+        or not isinstance(raw_correct, int)
+        or isinstance(raw_acc, bool)
+        or not isinstance(raw_acc, (int, float))
+        or not math.isfinite(float(raw_acc))
+    ):
+        raise BenchEvalError(f"{score_path}: invalid score header counts or accuracy")
+    total = raw_total
+    correct = raw_correct
+    accuracy = float(raw_acc)
+    if total <= 0 or total != len(expected_ids) or correct < 0 or correct > total:
+        raise BenchEvalError(
+            f"{score_path}: count mismatch total={total} expected={len(expected_ids)} "
+            f"correct={correct}"
+        )
+    if not math.isclose(accuracy, correct / total, rel_tol=0.0, abs_tol=1e-6):
+        raise BenchEvalError(
+            f"{score_path}: header accuracy {accuracy!r} disagrees with "
+            f"correct/total ({correct}/{total})"
+        )
     failed_ids: set[str] = set()
     for ln in lines[1:]:
-        row = json.loads(ln)
-        if row.get("valid") is not False:
+        try:
+            row = json.loads(ln)
+        except json.JSONDecodeError as exc:
+            raise BenchEvalError(f"{score_path}: invalid failure row JSON: {exc}") from exc
+        if not isinstance(row, dict) or row.get("valid") is not False:
             raise BenchEvalError(f"unexpected non-failure row in {score_path}")
-        failed_ids.add(str(row["id"]))
-    if total != len(expected_ids) or len(failed_ids) != total - correct:
+        raw_id = row.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise BenchEvalError(f"{score_path}: failure row missing string id")
+        if raw_id not in expected_set:
+            raise BenchEvalError(
+                f"{score_path}: failure row id {raw_id!r} is outside selected population"
+            )
+        if raw_id in failed_ids:
+            raise BenchEvalError(f"{score_path}: duplicate failure row id {raw_id!r}")
+        failed_ids.add(raw_id)
+    if len(failed_ids) != total - correct:
         raise BenchEvalError(
             f"{score_path}: count mismatch total={total} expected={len(expected_ids)} "
             f"correct={correct} failed_rows={len(failed_ids)}"
         )
     return failed_ids
+
+
+def _parse_batch_generation_file(
+    res_path: Path,
+    expected_ids: Sequence[str],
+) -> dict[str, dict[str, object]]:
+    """Parse ``BFCL_v4_<cat>_result.json`` and require exact population match."""
+    expected_set = set(expected_ids)
+    gen_rows: dict[str, dict[str, object]] = {}
+    for ln in res_path.read_text(encoding="utf-8").splitlines():
+        if not ln.strip():
+            continue
+        try:
+            obj = json.loads(ln)
+        except json.JSONDecodeError as exc:
+            raise BenchEvalError(f"{res_path}: invalid generation row JSON: {exc}") from exc
+        if not isinstance(obj, dict):
+            raise BenchEvalError(f"{res_path}: generation row must be a JSON object")
+        raw_id = obj.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise BenchEvalError(f"{res_path}: generation row missing string id")
+        if raw_id in gen_rows:
+            raise BenchEvalError(f"{res_path}: duplicate generation id {raw_id!r}")
+        gen_rows[raw_id] = obj
+    observed_set = set(gen_rows)
+    if observed_set != expected_set:
+        missing = sorted(expected_set - observed_set)
+        extra = sorted(observed_set - expected_set)
+        raise BenchEvalError(
+            f"{res_path}: generation population mismatch missing={missing} extra={extra}"
+        )
+    return gen_rows
 
 
 def _locate_category_file(root: Path, filename: str) -> Path:
@@ -619,6 +702,8 @@ def run_bfcl_variant_eval(
     """Run official ``bfcl generate`` + ``bfcl evaluate`` on a staged variant overlay."""
     if not instance_ids:
         raise BenchEvalError("instance_ids must be non-empty")
+    if len(set(instance_ids)) != len(instance_ids):
+        raise BenchEvalError("instance_ids must not contain duplicates")
     if output_path.exists():
         raise BenchEvalError(f"evidence output already exists: {output_path}")
 
@@ -792,21 +877,25 @@ def run_bfcl_variant_eval(
         else base_hv
     )
 
-    records: list[EvidenceRecord] = []
-    sink = JsonlEvidenceSink()
+    # Validate every category's score and generation artifacts completely before
+    # emitting any evidence row so corrupt artifacts never leave partial output.
+    parsed_by_cat: dict[str, tuple[Path, Path, set[str], dict[str, dict[str, object]]]] = {}
     for cat in categories:
         cat_ids = ids_by_cat[cat]
         res_path = _locate_category_file(result_root, f"BFCL_v4_{cat}_result.json")
         score_path = _locate_category_file(score_root, f"BFCL_v4_{cat}_score.json")
         failed_ids = _parse_batch_score_file(score_path, cat_ids)
-        gen_rows: dict[str, dict[str, object]] = {}
-        for ln in res_path.read_text(encoding="utf-8").splitlines():
-            if ln.strip():
-                obj = json.loads(ln)
-                gen_rows[str(obj["id"])] = obj
+        gen_rows = _parse_batch_generation_file(res_path, cat_ids)
+        parsed_by_cat[cat] = (res_path, score_path, failed_ids, gen_rows)
+
+    records: list[EvidenceRecord] = []
+    sink = JsonlEvidenceSink()
+    for cat in categories:
+        cat_ids = ids_by_cat[cat]
+        res_path, score_path, failed_ids, gen_rows = parsed_by_cat[cat]
 
         for iid in cat_ids:
-            gen_row = gen_rows.get(iid, {})
+            gen_row = gen_rows[iid]
             inf_err = generation_inference_error(gen_row) if gen_row else None
             usage = generation_usage(gen_row) if gen_row else None
             token_usage: dict[str, int] | None = None
