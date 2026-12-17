@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -1008,3 +1009,13 @@ def test_lock_retains_the_selected_study_and_verifies_without_its_source(
         != 0
     )
     assert reproduced.read_bytes() == report.read_bytes()
+
+
+def test_exact_binomial_two_sided_preserves_precision_without_overflow() -> None:
+    p_small = exact_binomial_two_sided(98, 8)
+    assert p_small > 0.0
+    assert math.isclose(p_small, 8.079958819833451e-21, rel_tol=1e-12)
+
+    p_large = exact_binomial_two_sided(600, 500)
+    assert math.isfinite(p_large)
+    assert 0.0 < p_large < 1.0

@@ -750,6 +750,12 @@ def _qualify_passed_registration(
     if not qualification.ok:
         reasons = "; ".join(qualification.reasons)
         return f"error: passed registration evidence is not live-proof qualified: {reasons}"
+    if len(qualification.eligible_rows) < qualification.row_count:
+        rejected = qualification.row_count - len(qualification.eligible_rows)
+        return (
+            f"error: passed registration evidence is not live-proof qualified: "
+            f"{rejected}/{qualification.row_count} rows failed qualification"
+        )
     mismatch = registration_identity_mismatch(
         qualification.eligible_rows,
         run_id=run_id,

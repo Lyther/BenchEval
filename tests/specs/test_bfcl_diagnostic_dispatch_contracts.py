@@ -30,7 +30,6 @@ SUBSTITUTE_JUSTIFICATION
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -42,6 +41,7 @@ from bencheval.cli import main
 from bencheval.control_plane_executor import execute_control_plane_run
 from bencheval.evidence import read_evidence_jsonl
 from bencheval.exceptions import BenchEvalError
+from tests.factories import write_stub_bfcl_category_artifacts
 
 _SUPPORTED_MODEL = "gpt-5.2-2025-12-11"
 _UNSUPPORTED_MODEL = "kimi-k2.7-code"
@@ -81,17 +81,7 @@ class _OfficialLifecycleRunner:
         del cwd, timeout_sec, env
         call = tuple(command)
         self.calls.append(call)
-        if call[1] == "evaluate":
-            category = _option_value(call, "--test-category")
-            score_root = Path(_option_value(call, "--score-dir"))
-            score_file = (
-                score_root / _SUPPORTED_MODEL / "non_live" / f"BFCL_v4_{category}_score.json"
-            )
-            score_file.parent.mkdir(parents=True, exist_ok=True)
-            score_file.write_text(
-                json.dumps({"accuracy": 1.0, "correct_count": 1, "total_count": 1}) + "\n",
-                encoding="utf-8",
-            )
+        write_stub_bfcl_category_artifacts(call, model_dir=_SUPPORTED_MODEL)
         return BfclCliResult(0, "", "", 0.1, call)
 
 

@@ -359,6 +359,17 @@ def extract_record_token_usage(
     return harbor_usage, native_cost
 
 
+def _reported_cost_is_missing(record: EvidenceRecord) -> bool:
+    raw = record.adapter_metadata.get("reported_cost_usd")
+    if raw is None:
+        return True
+    try:
+        parsed = float(raw)
+    except (TypeError, ValueError):
+        return True
+    return not math.isfinite(parsed)
+
+
 def extract_record_measured_cost_usd(record: EvidenceRecord) -> float | None:
     """Return measured provider cost in USD, ``None`` if unmetered, or ``0.0`` if plain."""
     if record.adapter_metadata.get("reported_cost_usd") == "unavailable":
@@ -392,6 +403,11 @@ def extract_record_measured_cost_usd(record: EvidenceRecord) -> float | None:
             and native["agent_result"]["cost_usd"] is None
         )
         or has_unmetered_step_cost
+        or (
+            record.adapter_id is not None
+            and not eligible_for_pass_at_k(record)
+            and _reported_cost_is_missing(record)
+        )
     ):
         return None
     return 0.0

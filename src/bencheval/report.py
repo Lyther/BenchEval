@@ -9,6 +9,7 @@ from decimal import Decimal
 from bencheval.evidence import (
     EvidenceRecord,
     aggregate_phase_timings,
+    eligible_for_pass_at_k,
     extract_record_diagnostics,
     extract_record_measured_cost_usd,
     extract_record_token_usage,
@@ -205,9 +206,11 @@ def generate_evidence_report(
 
     run_ids = {r.run_id for r in records}
     task_ids = {r.task_id for r in records}
-    pass_count = sum(1 for r in records if r.primary_pass)
-    pass_rate = pass_count / len(records)
-    avg_partial = sum(r.partial_score for r in records) / len(records)
+    eligible_records = [r for r in records if eligible_for_pass_at_k(r)]
+    excluded_count = len(records) - len(eligible_records)
+    eligible_pass_count = sum(1 for r in eligible_records if r.primary_pass)
+    raw_pass_count = sum(1 for r in records if r.primary_pass)
+    raw_yield = raw_pass_count / len(records)
     measured_costs = [extract_record_measured_cost_usd(r) for r in records]
     total_cost = sum(
         (Decimal(str(cost)) for cost in measured_costs if cost is not None),
@@ -232,7 +235,21 @@ def generate_evidence_report(
     else:
         total_cost_line = f"- Total cost (USD): {total_cost:.4f}"
 
-    lines = [
+    if eligible_records:
+        eligible_pass_rate = eligible_pass_count / len(eligible_records)
+        avg_partial = sum(r.partial_score for r in eligible_records) / len(eligible_records)
+        pass_rate_line = (
+            f"- Pass rate: {eligible_pass_rate:.2%} "
+            f"({eligible_pass_count}/{len(eligible_records)} eligible)"
+        )
+        avg_partial_line = f"- Average partial score: {avg_partial:.4f}"
+    else:
+        pass_rate_line = (
+            f"- Pass rate: unavailable (0 eligible; {excluded_count}/{len(records)} excluded)"
+        )
+        avg_partial_line = "- Average partial score: unavailable (0 eligible)"
+
+    summary_lines = [
         "# BenchEval Evidence Report",
         "",
         "## Summary",
@@ -240,13 +257,24 @@ def generate_evidence_report(
         f"- Runs: {len(run_ids)}",
         f"- Tasks (attempts): {len(records)}",
         f"- Unique tasks: {len(task_ids)}",
-        f"- Pass rate: {pass_rate:.2%} ({pass_count}/{len(records)})",
-        f"- Average partial score: {avg_partial:.4f}",
-        total_cost_line,
-        f"- Total latency (sec): {total_latency:.2f}",
-        *_summary_extensions(records, pricing_sheet),
-        "",
+        f"- Eligible attempts: {len(eligible_records)} (excluded: {excluded_count})",
+        pass_rate_line,
     ]
+    if excluded_count > 0 or not eligible_records:
+        summary_lines.append(
+            f"- Execution yield (passed/attempted): {raw_yield:.2%} "
+            f"({raw_pass_count}/{len(records)})"
+        )
+    summary_lines.extend(
+        [
+            avg_partial_line,
+            total_cost_line,
+            f"- Total latency (sec): {total_latency:.2f}",
+            *_summary_extensions(records, pricing_sheet),
+            "",
+        ]
+    )
+    lines = summary_lines
     lines.extend(_control_plane_axes_section(records))
     lines.extend(
         [

@@ -110,7 +110,9 @@ def exact_binomial_two_sided(b: int, c: int) -> float:
     if n == 0:
         return 1.0
     k = min(b, c)
-    tail = sum(math.comb(n, i) for i in range(k + 1)) / 2**n
+    tail_int = sum(math.comb(n, i) for i in range(k + 1))
+    shift = max(0, tail_int.bit_length() - 53)
+    tail = math.ldexp(float(tail_int >> shift), shift - n)
     return min(1.0, 2.0 * tail)
 
 

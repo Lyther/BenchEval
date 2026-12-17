@@ -23,13 +23,24 @@ SUBSTITUTE_JUSTIFICATION
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
 
 from bencheval.benchmark_plan import plan_control_plane
 from bencheval.bfcl_native_adapter import BfclCliResult
 from bencheval.control_plane_executor import execute_control_plane_run
-from bencheval.evidence import read_evidence_jsonl
+from bencheval.evidence import (
+    EvidenceRecord,
+    JsonlEvidenceSink,
+    extract_record_measured_cost_usd,
+    read_evidence_jsonl,
+)
+from bencheval.export import export_evidence
+from bencheval.report import generate_evidence_report
 from bencheval.run_bundle import export_run_bundle
+from tests.factories import write_stub_bfcl_category_artifacts
 
 _MODEL = "gpt-5.2-2025-12-11"
 _BFCL_IDENTITY = "bfcl-v4@bfcl-eval-2026.3.23+data-79bb46df7e8c7d7b"
@@ -44,14 +55,7 @@ def _runner(
 ) -> BfclCliResult:
     del cwd, timeout_sec, env
     call = tuple(command)
-    if call[1] == "evaluate":
-        score_root = Path(call[list(call).index("--score-dir") + 1])
-        score_file = score_root / _MODEL / "non_live" / "BFCL_v4_simple_python_score.json"
-        score_file.parent.mkdir(parents=True, exist_ok=True)
-        score_file.write_text(
-            '{"accuracy": 1.0, "correct_count": 1, "total_count": 1}\n',
-            encoding="utf-8",
-        )
+    write_stub_bfcl_category_artifacts(call, model_dir=_MODEL)
     return BfclCliResult(0, "", "", 0.1, call)
 
 
@@ -117,3 +121,85 @@ def test_public_bundle_redaction_still_strips_native_score(tmp_path: Path) -> No
     assert "cost_basis" not in (tmp_path / "bundle-public" / "evidence.jsonl").read_text(
         encoding="utf-8",
     )
+
+
+def test_public_bundle_export_preserves_unmetered_cost_status(tmp_path: Path) -> None:
+    """Fresh BFCL evidence keeps unmetered status after public native_score stripping."""
+    evidence = _bfcl_evidence(tmp_path)
+    bundle_dir = tmp_path / "bundle-public"
+
+    export_run_bundle(
+        evidence_path=evidence,
+        output_dir=bundle_dir,
+        redaction="public",
+    )
+
+    public_jsonl = (bundle_dir / "evidence.jsonl").read_text(encoding="utf-8")
+    exported = read_evidence_jsonl(bundle_dir / "evidence.jsonl")
+    assert len(exported) == 1
+    assert exported[0].native_score == {}
+    assert "cost_basis" not in public_jsonl
+    assert extract_record_measured_cost_usd(exported[0]) is None
+    report = generate_evidence_report(exported)
+    assert "Total cost (USD): unavailable (unmetered)" in report
+    assert "Total cost (USD): 0.0000" not in report
+
+
+def test_legacy_bfcl_public_bundle_preserves_unmetered_cost_in_report_and_warehouse(
+    tmp_path: Path,
+) -> None:
+    """Legacy BFCL rows with cost_basis only in native_score must stay unmetered after export."""
+    try:
+        import pyarrow.parquet as pq
+    except ImportError:
+        pytest.skip("analytics extra not installed")
+
+    legacy_row = EvidenceRecord(
+        run_id="bfcl-legacy-run",
+        task_id="simple_python",
+        model_id=_MODEL,
+        execution_profile="E3",
+        backend="local",
+        primary_pass=True,
+        partial_score=1.0,
+        cost_usd=0.0,
+        latency_sec=0.5,
+        adapter_metadata={},
+        native_score={"cost_basis": "unmeasured_no_provider_metering"},
+        created_at=datetime(2026, 8, 24, tzinfo=UTC),
+        benchmark_id="bfcl-v4",
+        benchmark_version=_BFCL_IDENTITY,
+        slice_id="smoke-5",
+        adapter_id="bfcl",
+        harness_kind="bfcl-native",
+        harness_version="bfcl-eval@2026.3.23",
+        provider_id="bytellm",
+        instance_id="simple_python",
+        interpretation_label="adapter_smoke",
+        attempt_validity="valid",
+        counts_toward_pass_at_k=True,
+    )
+    evidence = tmp_path / "legacy-evidence.jsonl"
+    JsonlEvidenceSink().append_jsonl(evidence, legacy_row)
+
+    bundle_dir = tmp_path / "bundle-public"
+    export_run_bundle(
+        evidence_path=evidence,
+        output_dir=bundle_dir,
+        redaction="public",
+    )
+
+    public_evidence = bundle_dir / "evidence.jsonl"
+    assert "cost_basis" not in public_evidence.read_text(encoding="utf-8")
+    exported = read_evidence_jsonl(public_evidence)
+    assert len(exported) == 1
+    assert exported[0].native_score == {}
+    assert extract_record_measured_cost_usd(exported[0]) is None
+    report = generate_evidence_report(exported)
+    assert "Total cost (USD): unavailable (unmetered)" in report
+
+    warehouse_dir = export_evidence(public_evidence, fmt="parquet", output_dir=tmp_path / "wh")
+    attempts_rows = pq.read_table(warehouse_dir / "attempts.parquet").to_pylist()
+    assert len(attempts_rows) == 1
+    assert attempts_rows[0]["cost_metered"] is False
+    assert attempts_rows[0]["cost_usd"] is None
