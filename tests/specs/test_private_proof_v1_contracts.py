@@ -1643,3 +1643,71 @@ def test_fsv02_hle_proof_explain_and_registration_reconcile_judge_and_budget(
         assert ok is (change == "aligned")
         if not ok:
             assert not manifest.exists() or not manifest.read_bytes()
+
+
+@pytest.mark.parametrize("conflict", ["none", "native_score", "adapter_metadata", "both"])
+def test_r2_03_effective_judge_bound_across_proof_registration_and_protocol_diff(
+    tmp_path: Path,
+    conflict: str,
+) -> None:
+    """R2-03: effective_judge_model_id is reconciled on proof explain, registration, and diff."""
+    from bencheval.application import OperatorOperations
+    from bencheval.hle_adapter import hle_effective_model_ids
+
+    plan = plan_control_plane(
+        benchmark_id="hle",
+        slice_id="smoke",
+        runtime_id=None,
+        model_id="gpt-5.2-2025-12-11",
+    )
+    actual_judge = hle_effective_model_ids(plan)[1]
+    judged = json.dumps(
+        {
+            "q0": {"response": "ok", "judge_response": {"correct": "yes"}},
+            "q1": {"response": "ok", "judge_response": {"correct": "yes"}},
+        }
+    ).encode("utf-8")
+    p, _ = _export_hle_scored_proof(
+        tmp_path / "proof-src",
+        run_id="run-r2-03",
+        judged_raw=judged,
+        correct=2,
+        total=2,
+        returncode=0,
+        stderr_text="",
+        judge_exit_interpretation=None,
+        historical_unknown_cap=False,
+    )
+    ev_path = p / "evidence.jsonl"
+    row = json.loads(ev_path.read_text(encoding="utf-8"))
+    row["native_score"]["effective_judge_model_id"] = actual_judge
+    row["adapter_metadata"]["effective_judge_model_id"] = actual_judge
+    for bucket in ("native_score", "adapter_metadata"):
+        if conflict in (bucket, "both"):
+            row[bucket]["effective_judge_model_id"] = "rebound-judge-api"
+    ev_path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    digest = _write_inventory(p)
+    assert verify_private_proof(p, expected_proof_id=digest) == digest
+
+    if conflict == "none":
+        explained = explain_private_proof(p, expected_proof_id=digest)
+        assert explained.score_status == "verified"
+        assert explained.effective_judge_model_id == actual_judge
+    else:
+        with pytest.raises(BenchEvalError, match="disagrees"):
+            explain_private_proof(p, expected_proof_id=digest)
+
+    # Protocol diff surfaces effective_judge_model_id changes even when logical judge matches.
+    if conflict == "both":
+        ev_orig = tmp_path / "orig.jsonl"
+        orig_row = json.loads(ev_path.read_text(encoding="utf-8"))
+        orig_row["run_id"] = "run-r2-03-orig"
+        orig_row["native_score"]["effective_judge_model_id"] = actual_judge
+        orig_row["adapter_metadata"]["effective_judge_model_id"] = actual_judge
+        ev_orig.write_text(json.dumps(orig_row) + "\n", encoding="utf-8")
+        diff_dto = OperatorOperations().protocol_diff(ev_orig, ev_path)
+        by_field = {d["field"]: d for d in diff_dto.diffs}
+        assert by_field["judge_model_id"]["status"] == "equal"
+        assert by_field["effective_judge_model_id"]["status"] == "changed"
+        assert by_field["effective_judge_model_id"]["left_value"] == actual_judge
+        assert by_field["effective_judge_model_id"]["right_value"] == "rebound-judge-api"

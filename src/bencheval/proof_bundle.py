@@ -33,6 +33,7 @@ from bencheval.hle_adapter import (
     HLE_ADAPTER_ID,
     HleDecodedJudgments,
     decode_hle_judged_bytes,
+    hle_effective_model_ids,
     validate_hle_calibration_exception_replay,
 )
 from bencheval.live_run_manifest import (
@@ -454,6 +455,8 @@ def _parse_positive_budget_int(value: object, *, label: str) -> int:
 def planned_identity_mismatch(
     plan: RunPlan,
     records: Sequence[EvidenceRecord],
+    *,
+    check_effective_judge: bool = True,
 ) -> str | None:
     """Return a deterministic reason when any record disagrees with ``plan`` axes.
 
@@ -489,8 +492,15 @@ def planned_identity_mismatch(
         meta = record.adapter_metadata if isinstance(record.adapter_metadata, Mapping) else {}
         native = record.native_score if isinstance(record.native_score, Mapping) else {}
 
-        # Reconcile secondary judge_model_id stamps when present.
+        # Reconcile secondary judge_model_id and effective_judge_model_id stamps when present.
+        expected_effective_judge: str | None = None
         if plan.judge_model_id is not None:
+            if plan.adapter_id == HLE_ADAPTER_ID:
+                _, expected_effective_judge = hle_effective_model_ids(plan)
+            elif plan.judge_binding_snapshot is not None:
+                expected_effective_judge = plan.judge_binding_snapshot.api_model
+            else:
+                expected_effective_judge = plan.judge_model_id
             for source_name, recorded_judge in (
                 ("adapter_metadata.judge_model_id", meta.get("judge_model_id")),
                 ("native_score.judge_model_id", native.get("judge_model_id")),
@@ -500,6 +510,44 @@ def planned_identity_mismatch(
                         f"{source_name} disagrees with plan.judge_model_id: "
                         f"{recorded_judge!r} != {plan.judge_model_id!r}"
                     )
+
+        if check_effective_judge:
+            raw_meta_eff_judge = meta.get("effective_judge_model_id")
+            raw_native_eff_judge = native.get("effective_judge_model_id")
+            for source_name, raw_val in (
+                ("adapter_metadata.effective_judge_model_id", raw_meta_eff_judge),
+                ("native_score.effective_judge_model_id", raw_native_eff_judge),
+            ):
+                if raw_val is not None and (not isinstance(raw_val, str) or not raw_val.strip()):
+                    return f"{source_name} must be a non-empty string, got {raw_val!r}"
+            meta_eff_judge = (
+                raw_meta_eff_judge.strip() if isinstance(raw_meta_eff_judge, str) else None
+            )
+            native_eff_judge = (
+                raw_native_eff_judge.strip() if isinstance(raw_native_eff_judge, str) else None
+            )
+            if (
+                meta_eff_judge is not None
+                and native_eff_judge is not None
+                and meta_eff_judge != native_eff_judge
+            ):
+                return (
+                    f"adapter_metadata.effective_judge_model_id ({meta_eff_judge!r}) "
+                    f"disagrees with native_score.effective_judge_model_id ({native_eff_judge!r})"
+                )
+            if expected_effective_judge is None:
+                if meta_eff_judge is not None or native_eff_judge is not None:
+                    return "effective_judge_model_id is present but plan.judge_model_id is None"
+            else:
+                for source_name, eff_val in (
+                    ("adapter_metadata.effective_judge_model_id", meta_eff_judge),
+                    ("native_score.effective_judge_model_id", native_eff_judge),
+                ):
+                    if eff_val is not None and eff_val != expected_effective_judge:
+                        return (
+                            f"{source_name} disagrees with planned effective judge: "
+                            f"{eff_val!r} != {expected_effective_judge!r}"
+                        )
 
         # Reconcile every present HLE prediction budget representation against the plan.
         meta_raw = meta.get("hle_requested_max_completion_tokens")
@@ -553,7 +601,7 @@ def _assert_complete_identity(
         raise BenchEvalError("complete proof plan contains duplicate instance ids")
     if not records:
         raise BenchEvalError("complete proof is missing required axis evidence")
-    identity_err = planned_identity_mismatch(plan, records)
+    identity_err = planned_identity_mismatch(plan, records, check_effective_judge=False)
     if identity_err is not None:
         raise BenchEvalError(f"complete proof {identity_err}")
     observed_ids = [record.instance_id for record in records]
@@ -1245,7 +1293,7 @@ def explain_private_proof(
         if not records:
             raise BenchEvalError("proof evidence.jsonl contains no records")
 
-        identity_err = planned_identity_mismatch(plan, records)
+        identity_err = planned_identity_mismatch(plan, records, check_effective_judge=True)
         if identity_err is not None:
             raise BenchEvalError(f"proof evidence disagrees with captured run plan: {identity_err}")
 
@@ -1348,8 +1396,9 @@ def explain_private_proof(
                 model_id=plan.model_id,
                 effective_model_id=_optional_str_val(first_meta.get("effective_model_id")),
                 judge_model_id=plan.judge_model_id,
-                effective_judge_model_id=_optional_str_val(
-                    first_meta.get("effective_judge_model_id"),
+                effective_judge_model_id=(
+                    _optional_str_val(first_meta.get("effective_judge_model_id"))
+                    or _optional_str_val(first_native.get("effective_judge_model_id"))
                 ),
                 interpretation_label=summary.interpretation_label,
                 scoring_authority=summary.scoring_authority,
@@ -1549,8 +1598,9 @@ def explain_private_proof(
             model_id=plan.model_id,
             effective_model_id=_optional_str_val(rec_meta.get("effective_model_id")),
             judge_model_id=plan.judge_model_id,
-            effective_judge_model_id=_optional_str_val(
-                rec_meta.get("effective_judge_model_id"),
+            effective_judge_model_id=(
+                _optional_str_val(rec_meta.get("effective_judge_model_id"))
+                or _optional_str_val(native.get("effective_judge_model_id"))
             ),
             interpretation_label=summary.interpretation_label,
             scoring_authority=summary.scoring_authority,

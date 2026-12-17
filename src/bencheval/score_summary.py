@@ -1509,6 +1509,24 @@ def _uniform_meta(rows: Sequence[EvidenceRecord], key: str) -> str | None:
     return next(iter(vals)) if len(vals) == 1 else None
 
 
+def _uniform_effective_judge(rows: Sequence[EvidenceRecord]) -> str | None:
+    if not rows:
+        return None
+    vals: set[str] = set()
+    for row in rows:
+        meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+        native = row.native_score if isinstance(row.native_score, Mapping) else {}
+        m_val = _is_known_protocol_text(meta.get("effective_judge_model_id"))
+        n_val = _is_known_protocol_text(native.get("effective_judge_model_id"))
+        if m_val is not None and n_val is not None and m_val != n_val:
+            return None
+        chosen = m_val if m_val is not None else n_val
+        if chosen is None:
+            return None
+        vals.add(chosen)
+    return next(iter(vals)) if len(vals) == 1 else None
+
+
 def _parse_int_or_none(value: object) -> int | None:
     if isinstance(value, bool):
         return None
@@ -1645,6 +1663,7 @@ def extract_run_protocol_snapshots(
                 cap_val = next(iter(native_caps))
 
         eff_model = _uniform_meta(group, "effective_model_id") or _uniform_meta(group, "api_model")
+        eff_judge = _uniform_effective_judge(group)
         temp_val = _uniform_meta(group, "temperature")
         parser_val = _uniform_meta(group, "parser_version")
 
@@ -1684,6 +1703,7 @@ def extract_run_protocol_snapshots(
             "judge_model_id": _mk(
                 "judge_model_id", _uniform_attr(group, "judge_model_id"), "requested"
             ),
+            "effective_judge_model_id": _mk("effective_judge_model_id", eff_judge, dispatch_src),
             "provider_id": _mk("provider_id", _uniform_attr(group, "provider_id"), "requested"),
             "provider_config_hash": _mk(
                 "provider_config_hash",
