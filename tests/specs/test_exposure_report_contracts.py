@@ -1016,6 +1016,9 @@ def test_exact_binomial_two_sided_preserves_precision_without_overflow() -> None
     assert p_small > 0.0
     assert math.isclose(p_small, 8.079958819833451e-21, rel_tol=1e-12)
 
+    assert exact_binomial_two_sided(34, 24) == 0.2370471147627195
+    assert exact_binomial_two_sided(2000, 2000) == 1.0
+
     p_large = exact_binomial_two_sided(600, 500)
     assert math.isfinite(p_large)
     assert 0.0 < p_large < 1.0

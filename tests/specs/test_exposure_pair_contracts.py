@@ -484,3 +484,76 @@ def test_asymmetric_pair_is_rejected_even_with_a_valid_variant(tmp_path: Path) -
             selection=selection,
         )
     assert not (tmp_path / "r.json").exists()
+
+
+def test_paired_study_lock_preserves_exact_34_vs_24_p_value_and_digest(tmp_path: Path) -> None:
+    """F012: exact integer division keeps historical 34 vs 24 paired study locks verifiable."""
+    study, selection = _study_and_selection()
+    files = _variant(tmp_path, study, selection)
+    version = json.loads(files[_VARIANT_REL])["benchmark_version"]
+    ids = list(selection.canonical.selected_ids)
+    assert len(ids) == 200
+    canonical_rows = _rows(
+        selection,
+        "canonical",
+        version=_benchmark_version("bfcl-v4"),
+        passes=set(ids[:134]),
+        run_id="run-canonical",
+    )
+    candidate_rows = _rows(
+        selection,
+        "candidate",
+        version=version,
+        passes=set(ids[34:158]),
+        run_id="run-candidate",
+    )
+    canonical_proof = _proof_from_rows(tmp_path / "canonical", canonical_rows)
+    candidate_proof = _proof_from_rows(tmp_path / "candidate", candidate_rows, extra_raw=files)
+    proof_args = [
+        "--canonical-proof",
+        str(canonical_proof),
+        "--candidate-proof",
+        str(candidate_proof),
+    ]
+    report_path = tmp_path / "report.json"
+    lock_path = tmp_path / "report.lock.json"
+    assert (
+        main(
+            [
+                "study",
+                "report",
+                study.id,
+                *proof_args,
+                "--analysis",
+                "declared",
+                "--selection",
+                str(default_studies_dir() / f"{study.id}.selection.json"),
+                "--output",
+                str(report_path),
+                "--lock-output",
+                str(lock_path),
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    assert payload["pairs"]["canonical_only_pass"] == 34
+    assert payload["pairs"]["candidate_only_pass"] == 24
+    assert payload["paired_test"]["p_value"] == 0.2370471147627195
+
+    replayed = tmp_path / "replayed.json"
+    assert (
+        main(
+            [
+                "study",
+                "verify",
+                *proof_args,
+                "--lock",
+                str(lock_path),
+                "--output",
+                str(replayed),
+            ]
+        )
+        == 0
+    )
+    assert replayed.read_bytes() == report_path.read_bytes()

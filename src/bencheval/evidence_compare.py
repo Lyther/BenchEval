@@ -44,6 +44,10 @@ _VARIANT_PROVENANCE_META_KEYS: tuple[str, ...] = (
     "parser_version",
     "protocol_id",
 )
+_MODEL_BINDING_META_KEYS: tuple[str, ...] = (
+    "model_binding_sha256",
+    "api_model",
+)
 
 
 def _has_modern_provenance(record: EvidenceRecord) -> bool:
@@ -116,6 +120,23 @@ def _modern_provenance_validity_reasons(
                 reasons.append(
                     f"variant provenance {meta_key!r} differs across baseline and current: "
                     f"{sorted(str(v) for v in mvals)}"
+                )
+
+    for meta_key in _MODEL_BINDING_META_KEYS:
+        if any(meta_key in row.adapter_metadata for row in all_rows):
+            mvals = {
+                raw.strip() if isinstance(raw, str) and is_captured_axis(raw) else None
+                for row in all_rows
+                for raw in (row.adapter_metadata.get(meta_key),)
+            }
+            if None in mvals:
+                reasons.append(
+                    f"effective model provenance {meta_key!r} must be captured across all rows",
+                )
+            elif len(mvals) != 1:
+                reasons.append(
+                    f"effective model provenance {meta_key!r} differs across baseline and current: "
+                    f"{sorted(str(v) for v in mvals)}",
                 )
 
     interp_labels = {row.interpretation_label for row in all_rows}
