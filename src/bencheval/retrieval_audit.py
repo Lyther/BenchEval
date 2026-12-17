@@ -267,6 +267,24 @@ def _check_official_result_anomaly(trial_dir: Path) -> list[AuditFinding]:
     return []
 
 
+_AGENT_PAYLOAD_TYPES = frozenset(
+    {
+        "function_call",
+        "custom_tool_call",
+        "local_shell_call",
+        "web_search_call",
+        "computer_call",
+        "mcp_call",
+        "tool_call",
+        "tool_use",
+        "reasoning",
+        "agent_message",
+        "agent_reasoning",
+    }
+)
+_STRUCTURED_EVENT_KEYS = frozenset({"source", "role", "type", "payload", "message"})
+
+
 def _step_has_agent_activity(entry: object) -> bool:
     if not isinstance(entry, dict):
         return False
@@ -280,6 +298,29 @@ def _step_has_agent_activity(entry: object) -> bool:
     return isinstance(tool_calls, list) and len(tool_calls) > 0
 
 
+def _jsonl_event_has_agent_activity(entry: object) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if _step_has_agent_activity(entry):
+        return True
+    entry_type = entry.get("type")
+    if isinstance(entry_type, str) and entry_type.strip().lower() in (
+        "agent",
+        "assistant",
+        *_AGENT_PAYLOAD_TYPES,
+    ):
+        return True
+    payload = entry.get("payload")
+    if isinstance(payload, dict):
+        if _step_has_agent_activity(payload):
+            return True
+        payload_type = payload.get("type")
+        if isinstance(payload_type, str) and payload_type.strip().lower() in _AGENT_PAYLOAD_TYPES:
+            return True
+    message = entry.get("message")
+    return isinstance(message, dict) and _step_has_agent_activity(message)
+
+
 def _classify_agent_file_activity(
     rel_posix: str,
     text: str,
@@ -289,6 +330,26 @@ def _classify_agent_file_activity(
     if not stripped:
         return "empty"
     lower_name = Path(rel_posix).name.lower()
+    if lower_name.endswith(".jsonl"):
+        parsed_rows: list[object] = []
+        for line in stripped.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                parsed_rows.append(json.loads(s))
+            except json.JSONDecodeError:
+                return "usable"
+        if parsed_rows and all(
+            isinstance(item, dict) and bool(set(item) & _STRUCTURED_EVENT_KEYS)
+            for item in parsed_rows
+        ):
+            return (
+                "usable"
+                if any(_jsonl_event_has_agent_activity(item) for item in parsed_rows)
+                else "no_agent_steps"
+            )
+        return "usable"
     if lower_name.endswith(".json") or stripped.startswith("{"):
         try:
             parsed = json.loads(stripped)
@@ -315,32 +376,15 @@ def _classify_agent_file_activity(
             if not parsed:
                 return "empty"
             if all(
-                isinstance(item, dict) and ("source" in item or "role" in item) for item in parsed
+                isinstance(item, dict) and bool(set(item) & _STRUCTURED_EVENT_KEYS)
+                for item in parsed
             ):
                 return (
                     "usable"
-                    if any(_step_has_agent_activity(item) for item in parsed)
+                    if any(_jsonl_event_has_agent_activity(item) for item in parsed)
                     else "no_agent_steps"
                 )
         return "usable"
-    if lower_name.endswith(".jsonl"):
-        parsed_rows: list[object] = []
-        for line in stripped.splitlines():
-            s = line.strip()
-            if not s:
-                continue
-            try:
-                parsed_rows.append(json.loads(s))
-            except json.JSONDecodeError:
-                return "usable"
-        if parsed_rows and all(
-            isinstance(item, dict) and ("source" in item or "role" in item) for item in parsed_rows
-        ):
-            return (
-                "usable"
-                if any(_step_has_agent_activity(item) for item in parsed_rows)
-                else "no_agent_steps"
-            )
     return "usable"
 
 
@@ -410,12 +454,13 @@ def audit_harbor_trial_dir(
                 except OSError:
                     unreadable.append(rel_posix)
                     continue
-                if len(raw) > _MAX_SCAN_BYTES:
+                was_truncated = len(raw) > _MAX_SCAN_BYTES
+                if was_truncated:
                     truncated.append(rel_posix)
                     raw = raw[:_MAX_SCAN_BYTES]
                 text = raw.decode("utf-8", errors="replace")
                 scanned.append(rel_posix)
-                if is_agent_file:
+                if is_agent_file and not was_truncated:
                     activity = _classify_agent_file_activity(rel_posix, text)
                     if activity == "usable":
                         agent_nonempty.append(rel_posix)
@@ -459,27 +504,25 @@ def audit_harbor_trial_dir(
             observation_status = "usable"
         else:
             observation_status = "no_agent_material"
-    elif not agent_nonempty:
-        verdict = "not_run"
-        if unreadable:
-            observation_status = "unreadable"
-            not_run_reason = "agent_material_unreadable"
-        else:
-            observation_status = "no_agent_material"
-            if agent_no_steps:
-                not_run_reason = "no_agent_steps_in_trajectory"
-            elif agent_empty:
-                not_run_reason = "agent_trajectory_empty_only"
-            else:
-                not_run_reason = "no_agent_trajectory_material"
     elif unreadable:
         verdict = "not_run"
         observation_status = "unreadable"
-        not_run_reason = "unreadable_trace_files"
+        not_run_reason = (
+            "agent_material_unreadable" if not agent_nonempty else "unreadable_trace_files"
+        )
     elif truncated:
         verdict = "not_run"
         observation_status = "partial_truncated"
         not_run_reason = "truncated_trace_exceeded_scan_limit"
+    elif not agent_nonempty:
+        verdict = "not_run"
+        observation_status = "no_agent_material"
+        if agent_no_steps:
+            not_run_reason = "no_agent_steps_in_trajectory"
+        elif agent_empty:
+            not_run_reason = "agent_trajectory_empty_only"
+        else:
+            not_run_reason = "no_agent_trajectory_material"
     else:
         verdict = "no_retrieval_observed"
         observation_status = "usable"

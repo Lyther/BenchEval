@@ -347,3 +347,79 @@ def test_fsv05_prompt_only_atif_trajectory_is_not_run_while_agent_step_is_usable
     assert rep_agent.verdict == "no_retrieval_observed"
     assert rep_agent.observation_status == "usable"
     assert rep_agent.agent_files_scanned == ("agent/trajectory.json",)
+
+
+def test_r2_06_r2_07_codex_session_jsonl_and_truncated_atif_coverage(tmp_path: Path) -> None:
+    """R2-06 & R2-07: prompt-only Codex JSONL stays not_run; truncated ATIF stays partial."""
+    from bencheval.retrieval_audit import _MAX_SCAN_BYTES
+
+    t = "2026-12-17T00:00:00Z"
+    user_events = [
+        {"timestamp": t, "type": "session_meta", "payload": {"id": "s1", "cli_version": "0.148.0"}},
+        {"timestamp": t, "type": "turn_context", "payload": {"model": "offline"}},
+        {
+            "timestamp": t,
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "Count lines."}],
+            },
+        },
+    ]
+    user_only = tmp_path / "codex-user-only"
+    raw_dir = user_only / "agent" / "sessions" / "2026" / "12" / "17"
+    raw_dir.mkdir(parents=True)
+    (raw_dir / "rollout.jsonl").write_text(
+        "".join(json.dumps(e) + "\n" for e in user_events), encoding="utf-8"
+    )
+    (user_only / "agent" / "trajectory.json").write_text(
+        json.dumps({"steps": [{"step_id": 1, "source": "user", "message": "Count lines."}]}),
+        encoding="utf-8",
+    )
+    rep_user = audit_harbor_trial_dir(user_only)
+    assert rep_user.verdict == "not_run"
+    assert rep_user.observation_status == "no_agent_material"
+    assert rep_user.not_run_reason == "no_agent_steps_in_trajectory"
+
+    # Adding an assistant message upgrades to usable / no_retrieval_observed.
+    with_asst = tmp_path / "codex-with-assistant"
+    raw_asst = with_asst / "agent" / "sessions" / "2026" / "12" / "17"
+    raw_asst.mkdir(parents=True)
+    asst_events = [
+        *user_events,
+        {
+            "timestamp": t,
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "Counted 3 lines."}],
+            },
+        },
+    ]
+    (raw_asst / "rollout.jsonl").write_text(
+        "".join(json.dumps(e) + "\n" for e in asst_events), encoding="utf-8"
+    )
+    rep_asst = audit_harbor_trial_dir(with_asst)
+    assert rep_asst.verdict == "no_retrieval_observed"
+    assert rep_asst.observation_status == "usable"
+
+    # R2-07: large (>2 MiB) ATIF trajectory preserves partial_truncated (not no_agent_material).
+    large_trial = tmp_path / "large-atif"
+    (large_trial / "agent").mkdir(parents=True)
+    (large_trial / "agent" / "trajectory.json").write_text(
+        json.dumps(
+            {
+                "steps": [
+                    {"step_id": 1, "source": "user", "message": "Count lines."},
+                    {"step_id": 2, "source": "agent", "message": "x" * (_MAX_SCAN_BYTES + 4096)},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep_large = audit_harbor_trial_dir(large_trial)
+    assert rep_large.verdict == "not_run"
+    assert rep_large.observation_status == "partial_truncated"
+    assert "agent/trajectory.json" in rep_large.truncated_files
