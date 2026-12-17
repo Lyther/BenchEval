@@ -537,3 +537,99 @@ def test_catalog_cursor_rejects_non_object_payload(decoded: str) -> None:
     cursor = base64.urlsafe_b64encode(decoded.encode()).decode()
     with pytest.raises(BenchEvalError, match="catalog cursor is invalid"):
         OperatorOperations().catalog_page(cursor=cursor)
+
+
+def test_sv1_console_run_detail_surfaces_native_units_for_hle_and_gpqa(tmp_path: Path) -> None:
+    ops = OperatorOperations()
+    manifest = tmp_path / "runs.jsonl"
+
+    hle_ev = tmp_path / "hle-a.jsonl"
+    hle_row = EvidenceRecord(
+        run_id="sv1-hle-a",
+        task_id="hle-smoke-aggregate",
+        instance_id="hle-smoke-aggregate",
+        benchmark_id="hle",
+        slice_id="smoke",
+        adapter_id="hle",
+        model_id="gpt-5.2-2025-12-11",
+        execution_profile="E3",
+        backend="inspect",
+        primary_pass=False,
+        partial_score=0.5,
+        cost_usd=0.0,
+        latency_sec=10.0,
+        failure_class="model_wrong_solution",
+        failure_labels=["model_wrong_solution"],
+        interpretation_label="adapter_smoke",
+        verifier_integrity_label="native",
+        counts_toward_pass_at_k=True,
+        artifact_paths=[],
+        verifier_log_path=None,
+        native_score={"accuracy": 0.5, "correct": 1, "total": 2, "planned_sample_slots": 2},
+        adapter_metadata={"evidence_shape": "aggregate_slice"},
+        created_at=datetime.now(tz=UTC),
+    )
+    hle_ev.write_text(hle_row.model_dump_json() + "\n", encoding="utf-8")
+    ops.register(
+        run_id="sv1-hle-a",
+        model_id="gpt-5.2-2025-12-11",
+        status="failed",
+        benchmark_id="hle",
+        slice_id="smoke",
+        evidence_path=hle_ev,
+        manifest_path=manifest,
+    )
+    detail_a = ops.run_detail("sv1-hle-a", manifest_path=manifest)
+    assert len(detail_a.native_score_summaries) == 1
+    ns_a = detail_a.native_score_summaries[0]
+    assert ns_a.score_status == "scored"
+    assert ns_a.unit == "judgments"
+    assert (ns_a.native_correct, ns_a.native_total) == (1, 2)
+    assert ns_a.whole_slice_outcome == "failed"
+    assert "1/2 judgments (50.00%)" in ns_a.summary_line
+
+    hle_c_ev = tmp_path / "hle-c.jsonl"
+    hle_c_rows = [
+        EvidenceRecord(
+            run_id="sv1-hle-c",
+            task_id=f"limit-{i}",
+            instance_id=f"limit-{i}",
+            benchmark_id="hle",
+            slice_id="smoke",
+            adapter_id="hle",
+            model_id="gpt-5.2-2025-12-11",
+            execution_profile="E3",
+            backend="inspect",
+            primary_pass=False,
+            partial_score=0.0,
+            cost_usd=0.0,
+            latency_sec=0.1,
+            failure_class="runtime_config_drift",
+            failure_labels=["runtime_config_drift"],
+            interpretation_label="adapter_smoke",
+            verifier_integrity_label="native",
+            counts_toward_pass_at_k=False,
+            artifact_paths=[],
+            verifier_log_path=None,
+            native_score=None,
+            adapter_metadata={},
+            created_at=datetime.now(tz=UTC),
+        )
+        for i in (1, 2)
+    ]
+    hle_c_ev.write_text("".join(r.model_dump_json() + "\n" for r in hle_c_rows), encoding="utf-8")
+    ops.register(
+        run_id="sv1-hle-c",
+        model_id="gpt-5.2-2025-12-11",
+        status="failed",
+        benchmark_id="hle",
+        slice_id="smoke",
+        evidence_path=hle_c_ev,
+        manifest_path=manifest,
+    )
+    detail_c = ops.run_detail("sv1-hle-c", manifest_path=manifest)
+    ns_c = detail_c.native_score_summaries[0]
+    assert ns_c.score_status == "unavailable"
+    assert ns_c.whole_slice_outcome == "no_verdict"
+    assert ns_c.planned_slots == 2
+    assert "Unavailable" in ns_c.summary_line

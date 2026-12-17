@@ -169,6 +169,34 @@ class OperationalSummaryDTO(ViewDTO):
     pricing_version: str | None = None
 
 
+class NativeScoreSummaryDTO(ViewDTO):
+    run_id: str
+    benchmark_id: str | None = None
+    slice_id: str | None = None
+    benchmark_version: str | None = None
+    adapter_id: str | None = None
+    model_id: str
+    judge_model_id: str | None = None
+    interpretation_label: str | None = None
+    scoring_authority: str
+    evidence_shape: str
+    score_status: str
+    unit: str
+    planned_slots: int | None = None
+    native_correct: int | None = None
+    native_total: int | None = None
+    native_accuracy: float | None = None
+    whole_slice_outcome: str
+    unique_samples: int | None = None
+    epochs: int | None = None
+    eligible_rows: int = 0
+    total_rows: int = 0
+    failure_classes: tuple[str, ...] = ()
+    caveats: tuple[str, ...] = ()
+    reason_codes: tuple[str, ...] = ()
+    summary_line: str = ""
+
+
 class QualificationViewDTO(ViewDTO):
     ok: bool
     eligible_count: int
@@ -184,6 +212,7 @@ class RunDetailDTO(ViewDTO):
     qualification: QualificationViewDTO | None
     actions: tuple[ActionDTO, ...]
     operational_summary: OperationalSummaryDTO | None = None
+    native_score_summaries: tuple[NativeScoreSummaryDTO, ...] = ()
 
 
 class ArtifactResultDTO(ViewDTO):

@@ -22,6 +22,7 @@ from bencheval.runtime_compare import (
     is_runtime_comparison_evidence,
     render_runtime_comparison_markdown,
 )
+from bencheval.score_summary import render_native_score_summary_markdown, summarize_native_scores
 from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
 
 
@@ -249,9 +250,11 @@ def generate_evidence_report(
         )
         avg_partial_line = "- Average partial score: unavailable (0 eligible)"
 
+    native_summaries = summarize_native_scores(records)
     summary_lines = [
         "# BenchEval Evidence Report",
         "",
+        *render_native_score_summary_markdown(native_summaries),
         "## Summary",
         "",
         f"- Runs: {len(run_ids)}",

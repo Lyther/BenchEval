@@ -23,6 +23,7 @@ from bencheval.application.dto import (
     DoctorCheckDTO,
     DoctorViewDTO,
     EvidenceSummaryDTO,
+    NativeScoreSummaryDTO,
     OperationalSummaryDTO,
     PlanPreviewDTO,
     PlanRequestDTO,
@@ -114,6 +115,7 @@ from bencheval.runtime_compare import (
     render_runtime_comparison_markdown,
 )
 from bencheval.runtime_registry import load_runtime_catalog
+from bencheval.score_summary import format_native_score_line, summarize_native_scores
 from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
 from bencheval.swebench_adapter import SWEBENCH_ADAPTER_ID, default_swebench_process_runner
 
@@ -870,6 +872,40 @@ class OperatorOperations:
             matched_records,
             pricing_sheet=pricing_sheet,
         )
+        native_score_summaries = (
+            tuple(
+                NativeScoreSummaryDTO(
+                    run_id=s.run_id,
+                    benchmark_id=s.benchmark_id,
+                    slice_id=s.slice_id,
+                    benchmark_version=s.benchmark_version,
+                    adapter_id=s.adapter_id,
+                    model_id=s.model_id,
+                    judge_model_id=s.judge_model_id,
+                    interpretation_label=s.interpretation_label,
+                    scoring_authority=s.scoring_authority,
+                    evidence_shape=s.evidence_shape,
+                    score_status=s.score_status,
+                    unit=s.unit,
+                    planned_slots=s.planned_slots,
+                    native_correct=s.native_correct,
+                    native_total=s.native_total,
+                    native_accuracy=s.native_accuracy,
+                    whole_slice_outcome=s.whole_slice_outcome,
+                    unique_samples=s.unique_samples,
+                    epochs=s.epochs,
+                    eligible_rows=s.eligible_rows,
+                    total_rows=s.total_rows,
+                    failure_classes=s.failure_classes,
+                    caveats=s.caveats,
+                    reason_codes=s.reason_codes,
+                    summary_line=format_native_score_line(s),
+                )
+                for s in summarize_native_scores(matched_records)
+            )
+            if matched_records and not conflicts
+            else ()
+        )
         qualification = self.qualify(Path(summary.evidence_path)) if summary.evidence_path else None
         if qualification is not None and foreign_run_ids:
             if not matched_records:
@@ -918,6 +954,7 @@ class OperatorOperations:
             qualification=qualification,
             actions=actions,
             operational_summary=operational_summary,
+            native_score_summaries=native_score_summaries,
         )
 
     def register(

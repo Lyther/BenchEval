@@ -71,3 +71,159 @@ def test_report_separates_eligible_pass_rate_from_execution_yield_and_zero_eligi
     zero_elig_md = generate_evidence_report([excluded])
     assert "Pass rate: unavailable (0 eligible; 1/1 excluded)" in zero_elig_md
     assert "Total cost (USD): unavailable (unmetered)" in zero_elig_md
+
+
+def test_sv1_native_score_summary_distinguishes_hle_a_b_cd_and_gpqa() -> None:
+    hle_a = _record(
+        run_id="hle-a",
+        task_id="hle-smoke-aggregate",
+        instance_id="hle-smoke-aggregate",
+        benchmark_id="hle",
+        slice_id="smoke",
+        adapter_id="hle",
+        primary_pass=False,
+        partial_score=0.5,
+        cost_usd=0.0,
+        failure_class="model_wrong_solution",
+        failure_labels=["model_wrong_solution"],
+        interpretation_label="adapter_smoke",
+        verifier_integrity_label="native",
+        counts_toward_pass_at_k=True,
+        native_score={
+            "accuracy": 0.5,
+            "correct": 1,
+            "total": 2,
+            "planned_sample_slots": 2,
+            "judge_exit_interpretation": "known_post_artifact_small_slice_calibration_failure",
+        },
+        adapter_metadata={
+            "evidence_shape": "aggregate_slice",
+            "judge_exit_interpretation": "known_post_artifact_small_slice_calibration_failure",
+        },
+    )
+    hle_b = _record(
+        run_id="hle-b",
+        task_id="hle-smoke-aggregate",
+        instance_id="hle-smoke-aggregate",
+        benchmark_id="hle",
+        slice_id="smoke",
+        adapter_id="hle",
+        primary_pass=False,
+        partial_score=0.0,
+        cost_usd=0.0,
+        failure_class="model_wrong_solution",
+        failure_labels=["model_wrong_solution"],
+        interpretation_label="adapter_smoke",
+        verifier_integrity_label="native",
+        counts_toward_pass_at_k=True,
+        native_score={"accuracy": 0.0, "correct": 0, "total": 2, "planned_sample_slots": 2},
+        adapter_metadata={"evidence_shape": "aggregate_slice"},
+    )
+    hle_c_slots = [
+        _record(
+            run_id="hle-c",
+            task_id=f"limit-{idx}",
+            instance_id=f"limit-{idx}",
+            benchmark_id="hle",
+            slice_id="smoke",
+            adapter_id="hle",
+            primary_pass=False,
+            partial_score=0.0,
+            cost_usd=0.0,
+            failure_class="runtime_config_drift",
+            failure_labels=["runtime_config_drift"],
+            interpretation_label="adapter_smoke",
+            verifier_integrity_label="native",
+            counts_toward_pass_at_k=False,
+            native_score=None,
+            adapter_metadata={},
+        )
+        for idx in (1, 2)
+    ]
+    gpqa = _record(
+        run_id="gpqa-1",
+        task_id="gpqa-diamond-smoke-aggregate",
+        instance_id="gpqa-diamond-smoke-aggregate",
+        benchmark_id="gpqa-diamond",
+        slice_id="smoke",
+        adapter_id="gpqa",
+        primary_pass=True,
+        partial_score=1.0,
+        cost_usd=0.0,
+        interpretation_label="adapter_smoke",
+        verifier_integrity_label="native",
+        counts_toward_pass_at_k=True,
+        native_score={
+            "accuracy": 1.0,
+            "correct": 8,
+            "total": 8,
+            "unique_samples": 2,
+            "epochs": 4,
+            "planned_sample_slots": 2,
+        },
+        adapter_metadata={"evidence_shape": "aggregate_slice"},
+    )
+
+    md = generate_evidence_report([hle_a, hle_b, *hle_c_slots, gpqa])
+    assert "## Native Score Summary" in md
+    assert md.index("## Native Score Summary") < md.index("## Summary")
+    assert "| hle-a | hle/smoke |" in md
+    assert "1/2 judgments (50.00%)" in md
+    assert "known_post_artifact_small_slice_calibration_failure" in md
+    assert "| hle-b | hle/smoke |" in md
+    assert "0/2 judgments (0.00%)" in md
+    assert "| hle-c | hle/smoke |" in md
+    assert "| Unavailable | No verdict |" in md
+    assert "2 planned slots" in md
+    assert "runtime_config_drift" in md
+    assert "| gpqa-1 | gpqa-diamond/smoke |" in md
+    assert "8/8 scored samples (100.00%) (2 unique x 4 epochs)" in md
+    assert "| Passed |" in md
+
+
+def test_sv1_native_score_summary_flags_conflicting_counts_and_mixed_authority() -> None:
+    bad_hle = _record(
+        run_id="hle-conflict",
+        task_id="hle-smoke-aggregate",
+        instance_id="hle-smoke-aggregate",
+        benchmark_id="hle",
+        slice_id="smoke",
+        adapter_id="hle",
+        primary_pass=False,
+        partial_score=0.5,
+        verifier_integrity_label="native",
+        counts_toward_pass_at_k=True,
+        native_score={"accuracy": 0.9, "correct": 1, "total": 2, "planned_sample_slots": 2},
+        adapter_metadata={"evidence_shape": "aggregate_slice"},
+    )
+    bad_gpqa = _record(
+        run_id="gpqa-conflict",
+        task_id="gpqa-diamond-smoke-aggregate",
+        instance_id="gpqa-diamond-smoke-aggregate",
+        benchmark_id="gpqa-diamond",
+        slice_id="smoke",
+        adapter_id="gpqa",
+        primary_pass=True,
+        partial_score=1.0,
+        verifier_integrity_label="native",
+        counts_toward_pass_at_k=True,
+        native_score={
+            "accuracy": 1.0,
+            "correct": 5,
+            "total": 5,
+            "unique_samples": 2,
+            "epochs": 4,
+            "planned_sample_slots": 2,
+        },
+        adapter_metadata={"evidence_shape": "aggregate_slice"},
+    )
+    mixed_auth = [
+        _record(run_id="mix-auth", task_id="t1", verifier_integrity_label="native"),
+        _record(run_id="mix-auth", task_id="t2", verifier_integrity_label="bencheval"),
+    ]
+
+    md = generate_evidence_report([bad_hle, bad_gpqa, *mixed_auth])
+    assert "accuracy_count_mismatch" in md
+    assert "total_unique_epochs_mismatch" in md
+    assert "mixed_scoring_authority" in md
+    assert "Invalid/conflicting" in md

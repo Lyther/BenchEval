@@ -482,6 +482,7 @@ def _detail_expansion() -> None:
         detail_run_id = ui.input("Run ID", placeholder="run-…").classes("w-full")
         with ui.row().classes("items-center gap-3 mt-2"):
             conflict_badge = ui.badge("0 outcome conflicts", color="grey")
+            native_summary_label = ui.label("").classes("be-mono text-sm font-semibold")
             op_summary_label = ui.label("").classes("be-mono text-sm")
         evidence_table = ui.table(
             columns=[
@@ -529,6 +530,11 @@ def _detail_expansion() -> None:
                     f"color={'warning' if conflicts else 'positive' if op else 'grey'}"
                 )
                 conflict_badge.update()
+                native_lines = [
+                    s.summary_line for s in detail.native_score_summaries if s.summary_line
+                ]
+                native_summary_label.text = " ; ".join(native_lines) if native_lines else ""
+                native_summary_label.update()
                 op_summary_label.text = _format_operational_summary(op)
                 op_summary_label.update()
                 evidence_table.rows = _evidence_table_rows(detail)
