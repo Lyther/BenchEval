@@ -844,7 +844,11 @@ def run_bfcl_variant_eval(
             }
             if is_stdev_crash:
                 meta["bfcl_post_score_summary_failure"] = POST_SCORE_SUMMARY_FAILURE
-            if iid in overlay.alias_by_id:
+            # ADR-SV-04: record echo observations only on eligible attempts with
+            # an actual generation row; never stamp "false" from inference errors
+            # or absent generation payloads.
+            observable_attempt = inf_err is None and bool(gen_row)
+            if observable_attempt and iid in overlay.alias_by_id:
                 echoed, echoed_names = detect_canonical_tool_echo(gen_row, overlay.alias_by_id[iid])
                 meta["echoed_canonical_tool"] = "true" if echoed else "false"
                 if echoed_names:
@@ -852,7 +856,7 @@ def run_bfcl_variant_eval(
                 meta["prompt_mentions_orig_name"] = (
                     "true" if overlay.prompt_mentions_by_id.get(iid) else "false"
                 )
-            if iid in overlay.reinst_values_by_id:
+            if observable_attempt and iid in overlay.reinst_values_by_id:
                 orig_v, t_v = overlay.reinst_values_by_id[iid]
                 echo_stats = detect_stale_param_echo(gen_row, orig_val=orig_v, t_val=t_v)
                 meta["echoed_orig_param"] = "true" if echo_stats["echoed_orig_val"] else "false"
@@ -930,18 +934,36 @@ def summarize_bfcl_variants(
     ci = newcombe_diff(c_r, c_lo, c_hi, v_r, v_lo, v_hi, delta) if n else (0.0, 0.0)
     c_only = sum(1 for tid in shared if c_elig[tid].primary_pass and not v_elig[tid].primary_pass)
     v_only = sum(1 for tid in shared if not c_elig[tid].primary_pass and v_elig[tid].primary_pass)
+    v_elig_rows = [r for r in variant_records if eligible_for_pass_at_k(r)]
+    tool_observed = [
+        r
+        for r in v_elig_rows
+        if r.adapter_metadata.get("echoed_canonical_tool") in ("true", "false")
+    ]
+    param_observed = [
+        r for r in v_elig_rows if r.adapter_metadata.get("echoed_orig_param") in ("true", "false")
+    ]
+    echo_overlap = sum(
+        1
+        for r in v_elig_rows
+        if r.adapter_metadata.get("echoed_canonical_tool") in ("true", "false")
+        and r.adapter_metadata.get("echoed_orig_param") in ("true", "false")
+    )
+    echo_any_observed = len(tool_observed) + len(param_observed) - echo_overlap
     tool_echoes = sum(
-        1 for r in variant_records if r.adapter_metadata.get("echoed_canonical_tool") == "true"
+        1 for r in tool_observed if r.adapter_metadata.get("echoed_canonical_tool") == "true"
     )
     param_echoes = sum(
-        1 for r in variant_records if r.adapter_metadata.get("echoed_orig_param") == "true"
+        1 for r in param_observed if r.adapter_metadata.get("echoed_orig_param") == "true"
     )
     stale_only = sum(
-        1 for r in variant_records if r.adapter_metadata.get("stale_param_only") == "true"
+        1 for r in param_observed if r.adapter_metadata.get("stale_param_only") == "true"
     )
+    exact_p = exact_binomial_two_sided(c_only, v_only)
     return {
         "canonical_total": len(canonical_records),
         "variant_total": len(variant_records),
+        "variant_eligible": len(v_elig_rows),
         "shared_eligible": n,
         "canonical_passed": c_pass,
         "canonical_rate": round(c_r, 6) if n else None,
@@ -951,10 +973,15 @@ def summarize_bfcl_variants(
         "newcombe_95": [round(ci[0], 6), round(ci[1], 6)] if n else None,
         "canonical_only": c_only,
         "variant_only": v_only,
-        "exact_binomial_p": round(exact_binomial_two_sided(c_only, v_only), 6),
+        "exact_binomial_p": round(exact_p, 6),
+        "exact_binomial_p_unrounded": exact_p,
         "tool_name_echo_count": tool_echoes,
+        "tool_echo_observed_count": len(tool_observed),
         "param_echo_count": param_echoes,
+        "param_echo_observed_count": len(param_observed),
         "stale_param_only_count": stale_only,
+        "echo_overlap_count": echo_overlap,
+        "echo_any_observed_count": echo_any_observed,
         "variant_input_tokens": sum(
             (r.token_usage or {}).get("input_tokens", 0) for r in variant_records
         ),

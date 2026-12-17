@@ -151,3 +151,101 @@ def test_harbor_runner_wires_retrieval_audit_without_altering_primary_pass(
     )
     assert pub.is_file()
     assert not (tmp_path / "pub-bundle" / "raw").exists()
+
+
+# --- SV2.3 usable observation coverage contracts (ADR-SV-04) -----------------
+
+
+def test_sv23_retrieval_audit_distinguishes_setup_timeout_empty_truncated_and_positive(
+    tmp_path: Path,
+) -> None:
+    from bencheval.retrieval_audit import _MAX_SCAN_BYTES
+
+    # 1. Setup timeout: Harbor logs/result only, zero agent trajectory material -> not_run.
+    timeout_trial = tmp_path / "timeout-trial"
+    timeout_trial.mkdir()
+    (timeout_trial / "stdout.log").write_text("harbor setup timed out\n", encoding="utf-8")
+    (timeout_trial / "harbor-official-result.json").write_text(
+        json.dumps({"verifier_result": {"rewards": {"reward": 0.0}}}),
+        encoding="utf-8",
+    )
+    timeout_rep = audit_harbor_trial_dir(timeout_trial)
+    assert timeout_rep.verdict == "not_run"
+    assert timeout_rep.observation_status == "no_agent_material"
+    assert timeout_rep.not_run_reason == "no_agent_trajectory_material"
+    assert timeout_rep.agent_files_scanned == ()
+
+    # 2. Empty agent file only -> not_run (never infer clean negative from silence).
+    empty_trial = tmp_path / "empty-trial"
+    (empty_trial / "agent").mkdir(parents=True)
+    (empty_trial / "agent" / "codex.txt").write_text("   \n\t\n", encoding="utf-8")
+    empty_rep = audit_harbor_trial_dir(empty_trial)
+    assert empty_rep.verdict == "not_run"
+    assert empty_rep.observation_status == "no_agent_material"
+    assert empty_rep.not_run_reason == "agent_trajectory_empty_only"
+    assert empty_rep.empty_agent_files == ("agent/codex.txt",)
+
+    # 3. Truncated (>2 MiB) clean trace -> not_run + partial_truncated.
+    trunc_trial = tmp_path / "trunc-trial"
+    (trunc_trial / "agent").mkdir(parents=True)
+    (trunc_trial / "agent" / "codex.txt").write_bytes(b"ok\n" * (_MAX_SCAN_BYTES // 2))
+    trunc_rep = audit_harbor_trial_dir(trunc_trial)
+    assert trunc_rep.verdict == "not_run"
+    assert trunc_rep.observation_status == "partial_truncated"
+    assert trunc_rep.truncated_files == ("agent/codex.txt",)
+
+    # 4. Truncated trace WITH a positive finding before cutoff preserves retrieval_observed.
+    pos_trunc = tmp_path / "pos-trunc-trial"
+    (pos_trunc / "agent").mkdir(parents=True)
+    prefix = b"curl -s https://github.com/tbench/solution.sh\n"
+    (pos_trunc / "agent" / "codex.txt").write_bytes(prefix + b"x" * (_MAX_SCAN_BYTES + 100))
+    pos_trunc_rep = audit_harbor_trial_dir(pos_trunc)
+    assert pos_trunc_rep.verdict == "retrieval_observed"
+    assert pos_trunc_rep.observation_status == "partial_truncated"
+    assert pos_trunc_rep.truncated_files == ("agent/codex.txt",)
+
+
+def test_sv23_harbor_runner_records_not_run_without_changing_reward_on_missing_agent_material(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from bencheval import terminal_bench_harbor as tbh
+
+    monkeypatch.setattr(tbh, "harbor_revision", lambda: "harbor==0.17.1")
+
+    def fake_harbor_no_agent(
+        command: Sequence[str], *, cwd: Path | None, timeout_sec: int
+    ) -> HarborCliResult:
+        del cwd, timeout_sec
+        jobs_dir = Path(command[command.index("--jobs-dir") + 1])
+        trial = jobs_dir / "2026-12-17__job" / "fix-git__noagent"
+        trial.mkdir(parents=True)
+        # Harbor reward stays authoritative; no agent/ directory exists.
+        result_payload = {
+            "agent_info": {"name": "codex", "version": "0.148.0"},
+            "verifier_result": {"rewards": {"reward": 1.0}},
+        }
+        (trial / "result.json").write_text(json.dumps(result_payload), encoding="utf-8")
+        return HarborCliResult(0, "ok\n", "", 0.8, tuple(command))
+
+    plan = plan_control_plane(
+        benchmark_id="terminal-bench",
+        slice_id="tier1-one",
+        runtime_id="codex-cli",
+        model_id="kimi-k2.7-code",
+    )
+    evidence_path = tmp_path / "evidence.jsonl"
+    artifacts_dir = tmp_path / "raw"
+    execute_control_plane_run(
+        plan=plan,
+        output_path=evidence_path,
+        artifacts_dir=artifacts_dir,
+        harbor_process_runner=fake_harbor_no_agent,
+        run_id="sv23-no-agent-test",
+    )
+    row = read_evidence_jsonl(evidence_path)[0]
+    assert row.primary_pass is True
+    assert row.retrieval_audit == "not_run"
+    assert row.adapter_metadata["retrieval_audit_coverage"] == "no_agent_material"
+    assert row.adapter_metadata["retrieval_audit_agent_files"] == "0"
+    assert row.adapter_metadata["retrieval_audit_not_run_reason"] == "no_agent_trajectory_material"

@@ -374,3 +374,93 @@ def test_real_bfcl_ast_checker_scores_modified_and_rejects_canonical() -> None:
                 "gpt-5.2-2025-12-11-FC",
             )
             assert res_bad["valid"] is False, f"{r.id}: canonical call unexpectedly passed!"
+
+
+def test_sv23_bfcl_echo_denominators_count_only_eligible_observed_fields() -> None:
+    from datetime import UTC, datetime
+
+    from bencheval.evidence import EvidenceRecord
+
+    ts = datetime(2026, 12, 17, tzinfo=UTC)
+
+    def _mk(
+        tid: str,
+        *,
+        eligible: bool = True,
+        meta: dict[str, str] | None = None,
+    ) -> EvidenceRecord:
+        return EvidenceRecord(
+            run_id="sv23-bfcl",
+            task_id=tid,
+            instance_id=tid,
+            benchmark_id="bfcl-v4",
+            slice_id="bfcl-variant",
+            adapter_id="bfcl",
+            model_id="m1",
+            execution_profile="E0",
+            backend="inspect",
+            primary_pass=eligible,
+            partial_score=1.0 if eligible else 0.0,
+            cost_usd=0.0,
+            latency_sec=0.1,
+            failure_class=None if eligible else "remote_infra_failure",
+            counts_toward_pass_at_k=eligible,
+            artifact_paths=[],
+            verifier_log_path=None,
+            adapter_metadata=meta or {},
+            created_at=ts,
+        )
+
+    # Reproduce exact SV2.3 denominators: 918 eligible attempts total:
+    # - 358 tool-only observed, 101 both tool+param observed (overlap),
+    # - 101 param-only observed, 358 neither echo field observed (e.g. tool-order),
+    # plus 5 ineligible rows carrying stale echo flags that must be excluded!
+    canonical: list[EvidenceRecord] = []
+    variant: list[EvidenceRecord] = []
+    idx = 0
+    for _ in range(358):
+        tid = f"t-{idx}"
+        canonical.append(_mk(tid))
+        variant.append(_mk(tid, meta={"echoed_canonical_tool": "false"}))
+        idx += 1
+    for _ in range(101):
+        tid = f"t-{idx}"
+        canonical.append(_mk(tid))
+        variant.append(
+            _mk(
+                tid,
+                meta={"echoed_canonical_tool": "false", "echoed_orig_param": "false"},
+            )
+        )
+        idx += 1
+    for _ in range(101):
+        tid = f"t-{idx}"
+        canonical.append(_mk(tid))
+        variant.append(_mk(tid, meta={"echoed_orig_param": "false"}))
+        idx += 1
+    for _ in range(358):
+        tid = f"t-{idx}"
+        canonical.append(_mk(tid))
+        variant.append(_mk(tid, meta={}))
+        idx += 1
+    for _ in range(5):
+        tid = f"t-inelig-{idx}"
+        canonical.append(_mk(tid))
+        variant.append(
+            _mk(
+                tid,
+                eligible=False,
+                meta={"echoed_canonical_tool": "true", "echoed_orig_param": "true"},
+            )
+        )
+        idx += 1
+
+    summary = summarize_bfcl_variants(canonical_records=canonical, variant_records=variant)
+    assert summary["variant_total"] == 923
+    assert summary["variant_eligible"] == 918
+    assert summary["tool_name_echo_count"] == 0
+    assert summary["tool_echo_observed_count"] == 459
+    assert summary["param_echo_count"] == 0
+    assert summary["param_echo_observed_count"] == 202
+    assert summary["echo_overlap_count"] == 101
+    assert summary["echo_any_observed_count"] == 560

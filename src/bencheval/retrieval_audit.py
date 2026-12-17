@@ -27,6 +27,7 @@ AuditFindingCategory = Literal[
     "git_local_history",
 ]
 AuditSeverity = Literal["high", "advisory"]
+ObservationStatus = Literal["usable", "no_agent_material", "partial_truncated", "unreadable"]
 
 RETRIEVAL_AUDIT_SCHEMA = "retrieval-audit-v1"
 RETRIEVAL_AUDIT_REL = "study/private/retrieval-audit.json"
@@ -103,13 +104,25 @@ class RetrievalAuditReport:
     findings: tuple[AuditFinding, ...]
     scanned_files: tuple[str, ...]
     sha256: str
+    observation_status: ObservationStatus = "usable"
+    agent_files_scanned: tuple[str, ...] = ()
+    empty_agent_files: tuple[str, ...] = ()
+    truncated_files: tuple[str, ...] = ()
+    unreadable_files: tuple[str, ...] = ()
+    not_run_reason: str | None = None
 
     def to_json(self) -> str:
         payload = {
             "schema_version": self.schema_version,
             "verdict": self.verdict,
+            "observation_status": self.observation_status,
+            "not_run_reason": self.not_run_reason,
             "findings": [asdict(f) for f in self.findings],
             "scanned_files": list(self.scanned_files),
+            "agent_files_scanned": list(self.agent_files_scanned),
+            "empty_agent_files": list(self.empty_agent_files),
+            "truncated_files": list(self.truncated_files),
+            "unreadable_files": list(self.unreadable_files),
             "sha256": self.sha256,
         }
         return json.dumps(payload, indent=2, sort_keys=True) + "\n"
@@ -259,12 +272,23 @@ def audit_harbor_trial_dir(
     *,
     allowed_hosts: Sequence[str] = (),
 ) -> RetrievalAuditReport:
-    """Audit a Harbor trial directory and return a digest-bound report."""
+    """Audit a Harbor trial directory and return a digest-bound report.
+
+    Distinguishes usable non-empty agent trajectory inspection from missing
+    agent material (e.g. setup timeout -> ``verdict='not_run'``), unreadable
+    files, and truncated (>2 MiB) traces while always preserving positive
+    high-severity findings (ADR-SV-04).
+    """
     root = Path(trial_dir)
     findings: list[AuditFinding] = []
     scanned: list[str] = []
+    agent_nonempty: list[str] = []
+    agent_empty: list[str] = []
+    truncated: list[str] = []
+    unreadable: list[str] = []
 
-    if root.is_dir() and not root.is_symlink():
+    trial_accessible = root.is_dir() and not root.is_symlink()
+    if trial_accessible:
         for current, dirs, files in os.walk(root):
             base = Path(current)
             # Prune verifier/setup/overlay/symlinks so verifier scripts aren't flagged.
@@ -273,7 +297,6 @@ def audit_harbor_trial_dir(
                 cand = base / d
                 if d in _SKIP_DIR_NAMES or cand.is_symlink():
                     continue
-                # Skip Harbor job-level metadata outside agent/ logs if needed, keep agent tree.
                 kept_dirs.append(d)
             dirs[:] = kept_dirs
 
@@ -285,12 +308,23 @@ def audit_harbor_trial_dir(
                 if not _is_scannable_file(fpath, rel.parts):
                     continue
                 rel_posix = rel.as_posix()
+                is_agent_file = "agent" in rel.parts[:-1]
                 try:
-                    raw = fpath.read_bytes()[:_MAX_SCAN_BYTES]
-                    text = raw.decode("utf-8", errors="replace")
+                    with fpath.open("rb") as handle:
+                        raw = handle.read(_MAX_SCAN_BYTES + 1)
                 except OSError:
+                    unreadable.append(rel_posix)
                     continue
+                if len(raw) > _MAX_SCAN_BYTES:
+                    truncated.append(rel_posix)
+                    raw = raw[:_MAX_SCAN_BYTES]
+                text = raw.decode("utf-8", errors="replace")
                 scanned.append(rel_posix)
+                if is_agent_file:
+                    if text.strip():
+                        agent_nonempty.append(rel_posix)
+                    else:
+                        agent_empty.append(rel_posix)
                 findings.extend(
                     _scan_text_lines(
                         rel_path=rel_posix,
@@ -300,14 +334,48 @@ def audit_harbor_trial_dir(
                 )
 
     findings.extend(_check_official_result_anomaly(root))
-    if (root / "harbor-official-result.json").is_file():
+    if trial_accessible and (root / "harbor-official-result.json").is_file():
         scanned.append("harbor-official-result.json")
 
-    verdict: RetrievalAudit = (
-        "retrieval_observed"
-        if any(f.severity == "high" for f in findings)
-        else "no_retrieval_observed"
-    )
+    has_high = any(f.severity == "high" for f in findings)
+    not_run_reason: str | None = None
+    if not trial_accessible:
+        observation_status: ObservationStatus = "no_agent_material"
+        verdict: RetrievalAudit = "retrieval_observed" if has_high else "not_run"
+        if not has_high:
+            not_run_reason = "trial_dir_missing_or_symlink"
+    elif has_high:
+        verdict = "retrieval_observed"
+        if unreadable:
+            observation_status = "unreadable"
+        elif truncated:
+            observation_status = "partial_truncated"
+        elif agent_nonempty:
+            observation_status = "usable"
+        else:
+            observation_status = "no_agent_material"
+    elif not agent_nonempty:
+        verdict = "not_run"
+        if unreadable:
+            observation_status = "unreadable"
+            not_run_reason = "agent_material_unreadable"
+        else:
+            observation_status = "no_agent_material"
+            not_run_reason = (
+                "agent_trajectory_empty_only" if agent_empty else "no_agent_trajectory_material"
+            )
+    elif unreadable:
+        verdict = "not_run"
+        observation_status = "unreadable"
+        not_run_reason = "unreadable_trace_files"
+    elif truncated:
+        verdict = "not_run"
+        observation_status = "partial_truncated"
+        not_run_reason = "truncated_trace_exceeded_scan_limit"
+    else:
+        verdict = "no_retrieval_observed"
+        observation_status = "usable"
+
     body = {
         "schema_version": RETRIEVAL_AUDIT_SCHEMA,
         "verdict": verdict,
@@ -326,6 +394,12 @@ def audit_harbor_trial_dir(
         findings=tuple(findings),
         scanned_files=tuple(sorted(set(scanned))),
         sha256=digest,
+        observation_status=observation_status,
+        agent_files_scanned=tuple(sorted(set(agent_nonempty))),
+        empty_agent_files=tuple(sorted(set(agent_empty))),
+        truncated_files=tuple(sorted(set(truncated))),
+        unreadable_files=tuple(sorted(set(unreadable))),
+        not_run_reason=not_run_reason,
     )
 
 
@@ -346,6 +420,7 @@ __all__ = [
     "AuditFinding",
     "AuditFindingCategory",
     "AuditSeverity",
+    "ObservationStatus",
     "RetrievalAuditReport",
     "audit_harbor_trial_dir",
     "write_private_retrieval_audit",

@@ -1533,7 +1533,19 @@ def run_harbor_dataset_instance(
             audit_meta = {
                 "retrieval_audit_sha256": audit_report.sha256,
                 "retrieval_audit_findings": str(len(audit_report.findings)),
+                "retrieval_audit_coverage": audit_report.observation_status,
+                "retrieval_audit_agent_files": str(len(audit_report.agent_files_scanned)),
             }
+            if audit_report.not_run_reason is not None:
+                audit_meta["retrieval_audit_not_run_reason"] = audit_report.not_run_reason
+            if audit_report.truncated_files:
+                audit_meta["retrieval_audit_truncated_files"] = str(
+                    len(audit_report.truncated_files),
+                )
+            if audit_report.unreadable_files:
+                audit_meta["retrieval_audit_unreadable_files"] = str(
+                    len(audit_report.unreadable_files),
+                )
             high_classes = sorted(
                 {f.category for f in audit_report.findings if f.severity == "high"}
             )
