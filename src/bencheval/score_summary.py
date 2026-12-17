@@ -1551,6 +1551,35 @@ def _parse_int_or_none(value: object) -> int | None:
     return None
 
 
+def _judge_dispatch_source(
+    rows: Sequence[EvidenceRecord],
+    *,
+    any_launched: bool,
+) -> ProtocolSource:
+    """Derive effective-judge provenance from judge-phase evidence rather than group launch."""
+    saw_explicit_false = False
+    for row in rows:
+        meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+        native = row.native_score if isinstance(row.native_score, Mapping) else {}
+        if meta.get("hle_judge_launched") == "true" or native.get("judge_launched") is True:
+            return "dispatched"
+        if meta.get("hle_judge_launched") == "false" or native.get("judge_launched") is False:
+            saw_explicit_false = True
+    if saw_explicit_false or not any_launched:
+        return "requested"
+    for row in rows:
+        meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+        if (
+            row.adapter_id != "hle"
+            or eligible_for_pass_at_k(row)
+            or bool(meta.get("hle_judge_command"))
+            or meta.get("hle_failed_phase") == "judge"
+            or "run_judge_results.py" in str(meta.get("hle_command", ""))
+        ):
+            return "dispatched"
+    return "unknown"
+
+
 def _extract_group_execution_outcomes(group: Sequence[EvidenceRecord]) -> dict[str, int | None]:
     """Distinguish unique items, physical calls, retries, prelaunch drops, empty & parse misses."""
     if len(group) == 1 and is_aggregate_evidence_record(group[0]):
@@ -1695,6 +1724,7 @@ def extract_run_protocol_snapshots(
         exec_outcomes = _extract_group_execution_outcomes(group)
         any_launched = not all(is_prelaunch_or_unlaunched_record(r) for r in group)
         dispatch_src: ProtocolSource = "dispatched" if any_launched else "requested"
+        judge_dispatch_src = _judge_dispatch_source(group, any_launched=any_launched)
         observed_src: ProtocolSource = "observed" if any_launched else "requested"
 
         bench_ver = _uniform_attr(group, "benchmark_version")
@@ -1717,7 +1747,9 @@ def extract_run_protocol_snapshots(
             "judge_model_id": _mk(
                 "judge_model_id", _uniform_attr(group, "judge_model_id"), "requested"
             ),
-            "effective_judge_model_id": _mk("effective_judge_model_id", eff_judge, dispatch_src),
+            "effective_judge_model_id": _mk(
+                "effective_judge_model_id", eff_judge, judge_dispatch_src
+            ),
             "provider_id": _mk("provider_id", _uniform_attr(group, "provider_id"), "requested"),
             "provider_config_hash": _mk(
                 "provider_config_hash",

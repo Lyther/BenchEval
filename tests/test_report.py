@@ -475,3 +475,76 @@ def test_fsv03_fsv07_physical_calls_retries_aggregate_units_and_plan_only_proven
     assert pre_snap.execution_outcomes["physical_calls"] == 0
     assert pre_snap.fields["provider_config_hash"].source == "requested"
     assert pre_snap.fields["benchmark_version"].source == "provisional"
+
+
+def test_r3_02_hle_judge_provenance_tracks_judge_phase_independently() -> None:
+    """R3-02: predictor launch without judge marks effective judge requested, not dispatched."""
+    from bencheval.score_summary import extract_run_protocol_snapshots
+
+    pred_only_fail = _record(
+        run_id="hle-pred-fail",
+        task_id="hle-smoke-aggregate",
+        instance_id="hle-smoke-aggregate",
+        benchmark_id="hle",
+        benchmark_version="hle@5a81a4c7271a2a2a+data-6d0ee0602e8aea6b",
+        slice_id="smoke",
+        adapter_id="hle",
+        model_id="gpt-5.2-2025-12-11",
+        judge_model_id="gpt-5.3-chat-2026-03-03",
+        primary_pass=False,
+        partial_score=0.0,
+        failure_class="harness_failure",
+        failure_labels=["harness_failure"],
+        counts_toward_pass_at_k=False,
+        native_score={
+            "prediction_returncode": 7,
+            "judge_launched": False,
+            "effective_judge_model_id": "gpt-5.3-chat-2026-03-03",
+            "requested_max_completion_tokens": 8192,
+        },
+        adapter_metadata={
+            "adapter_id": "hle",
+            "process_launched": "true",
+            "hle_prediction_launched": "true",
+            "hle_prediction_completed": "false",
+            "hle_judge_launched": "false",
+            "hle_failed_phase": "predict",
+            "hle_requested_max_completion_tokens": "8192",
+            "effective_model_id": "gpt-5.2-2025-12-11",
+            "effective_judge_model_id": "gpt-5.3-chat-2026-03-03",
+        },
+    )
+    (snap_fail,) = extract_run_protocol_snapshots([pred_only_fail])
+    assert snap_fail.fields["max_completion_tokens"].source == "dispatched"
+    assert snap_fail.fields["effective_model_id"].source == "dispatched"
+    assert snap_fail.fields["effective_judge_model_id"].source == "requested"
+    md = generate_evidence_report([pred_only_fail])
+    assert "effective_judge_model_id=gpt-5.3-chat-2026-03-03 (requested)" in md
+
+    # Control: when judge actually launched, effective_judge_model_id is dispatched.
+    judged_ok = pred_only_fail.model_copy(
+        update={
+            "run_id": "hle-judged-ok",
+            "primary_pass": True,
+            "partial_score": 1.0,
+            "failure_class": None,
+            "failure_labels": [],
+            "counts_toward_pass_at_k": True,
+            "native_score": {
+                "accuracy": 1.0,
+                "correct": 2,
+                "total": 2,
+                "judge_launched": True,
+                "effective_judge_model_id": "gpt-5.3-chat-2026-03-03",
+                "requested_max_completion_tokens": 8192,
+            },
+            "adapter_metadata": {
+                **pred_only_fail.adapter_metadata,
+                "evidence_shape": "aggregate_slice",
+                "hle_prediction_completed": "true",
+                "hle_judge_launched": "true",
+            },
+        }
+    )
+    (snap_ok,) = extract_run_protocol_snapshots([judged_ok])
+    assert snap_ok.fields["effective_judge_model_id"].source == "dispatched"
