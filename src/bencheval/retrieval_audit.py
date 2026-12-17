@@ -267,6 +267,83 @@ def _check_official_result_anomaly(trial_dir: Path) -> list[AuditFinding]:
     return []
 
 
+def _step_has_agent_activity(entry: object) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    source = entry.get("source")
+    role = entry.get("role")
+    if isinstance(source, str) and source.strip().lower() in ("agent", "assistant"):
+        return True
+    if isinstance(role, str) and role.strip().lower() in ("agent", "assistant"):
+        return True
+    tool_calls = entry.get("tool_calls")
+    return isinstance(tool_calls, list) and len(tool_calls) > 0
+
+
+def _classify_agent_file_activity(
+    rel_posix: str,
+    text: str,
+) -> Literal["usable", "empty", "no_agent_steps"]:
+    """Distinguish usable agent action traces from empty or prompt-only trajectories."""
+    stripped = text.strip()
+    if not stripped:
+        return "empty"
+    lower_name = Path(rel_posix).name.lower()
+    if lower_name.endswith(".json") or stripped.startswith("{"):
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            return "no_agent_steps" if lower_name == "trajectory.json" else "usable"
+        if isinstance(parsed, dict):
+            if not parsed:
+                return "empty"
+            if isinstance(parsed.get("steps"), list):
+                return (
+                    "usable"
+                    if any(_step_has_agent_activity(step) for step in parsed["steps"])
+                    else "no_agent_steps"
+                )
+            if isinstance(parsed.get("messages"), list):
+                return (
+                    "usable"
+                    if any(_step_has_agent_activity(msg) for msg in parsed["messages"])
+                    else "no_agent_steps"
+                )
+            if lower_name == "trajectory.json":
+                return "no_agent_steps"
+        elif isinstance(parsed, list):
+            if not parsed:
+                return "empty"
+            if all(
+                isinstance(item, dict) and ("source" in item or "role" in item) for item in parsed
+            ):
+                return (
+                    "usable"
+                    if any(_step_has_agent_activity(item) for item in parsed)
+                    else "no_agent_steps"
+                )
+        return "usable"
+    if lower_name.endswith(".jsonl"):
+        parsed_rows: list[object] = []
+        for line in stripped.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                parsed_rows.append(json.loads(s))
+            except json.JSONDecodeError:
+                return "usable"
+        if parsed_rows and all(
+            isinstance(item, dict) and ("source" in item or "role" in item) for item in parsed_rows
+        ):
+            return (
+                "usable"
+                if any(_step_has_agent_activity(item) for item in parsed_rows)
+                else "no_agent_steps"
+            )
+    return "usable"
+
+
 def audit_harbor_trial_dir(
     trial_dir: Path,
     *,
@@ -275,15 +352,16 @@ def audit_harbor_trial_dir(
     """Audit a Harbor trial directory and return a digest-bound report.
 
     Distinguishes usable non-empty agent trajectory inspection from missing
-    agent material (e.g. setup timeout -> ``verdict='not_run'``), unreadable
-    files, and truncated (>2 MiB) traces while always preserving positive
-    high-severity findings (ADR-SV-04).
+    agent material (e.g. setup timeout or prompt-only ATIF trajectory ->
+    ``verdict='not_run'``), unreadable files, and truncated (>2 MiB) traces
+    while always preserving positive high-severity findings (ADR-SV-04).
     """
     root = Path(trial_dir)
     findings: list[AuditFinding] = []
     scanned: list[str] = []
     agent_nonempty: list[str] = []
     agent_empty: list[str] = []
+    agent_no_steps: list[str] = []
     truncated: list[str] = []
     unreadable: list[str] = []
 
@@ -338,8 +416,11 @@ def audit_harbor_trial_dir(
                 text = raw.decode("utf-8", errors="replace")
                 scanned.append(rel_posix)
                 if is_agent_file:
-                    if text.strip():
+                    activity = _classify_agent_file_activity(rel_posix, text)
+                    if activity == "usable":
                         agent_nonempty.append(rel_posix)
+                    elif activity == "no_agent_steps":
+                        agent_no_steps.append(rel_posix)
                     else:
                         agent_empty.append(rel_posix)
                 findings.extend(
@@ -385,9 +466,12 @@ def audit_harbor_trial_dir(
             not_run_reason = "agent_material_unreadable"
         else:
             observation_status = "no_agent_material"
-            not_run_reason = (
-                "agent_trajectory_empty_only" if agent_empty else "no_agent_trajectory_material"
-            )
+            if agent_no_steps:
+                not_run_reason = "no_agent_steps_in_trajectory"
+            elif agent_empty:
+                not_run_reason = "agent_trajectory_empty_only"
+            else:
+                not_run_reason = "no_agent_trajectory_material"
     elif unreadable:
         verdict = "not_run"
         observation_status = "unreadable"

@@ -300,3 +300,50 @@ def test_sv23_unreadable_subdir_and_symlink_trial_dir_fail_closed(tmp_path: Path
     assert root_report.verdict == "not_run"
     assert root_report.observation_status == "unreadable"
     assert "." in root_report.unreadable_files
+
+
+def test_fsv05_prompt_only_atif_trajectory_is_not_run_while_agent_step_is_usable(
+    tmp_path: Path,
+) -> None:
+    """F-SV-05: prompt-only ATIF trajectories without agent steps never earn clean negatives."""
+    prompt_only_trial = tmp_path / "prompt_only"
+    (prompt_only_trial / "agent").mkdir(parents=True)
+    (prompt_only_trial / "agent" / "trajectory.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "ATIF-v1.5",
+                "session_id": "pre-answer-failure",
+                "agent": {"name": "terminus-2", "version": "2.0.0"},
+                "steps": [{"step_id": 1, "source": "user", "message": "Fix the repository issue."}],
+                "final_metrics": {"total_prompt_tokens": 0, "total_completion_tokens": 0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep_prompt = audit_harbor_trial_dir(prompt_only_trial)
+    assert rep_prompt.verdict == "not_run"
+    assert rep_prompt.observation_status == "no_agent_material"
+    assert rep_prompt.not_run_reason == "no_agent_steps_in_trajectory"
+    assert rep_prompt.agent_files_scanned == ()
+
+    # Adding a real agent step upgrades the trajectory to usable / no_retrieval_observed.
+    with_agent_trial = tmp_path / "with_agent"
+    (with_agent_trial / "agent").mkdir(parents=True)
+    (with_agent_trial / "agent" / "trajectory.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "ATIF-v1.5",
+                "session_id": "normal-run",
+                "agent": {"name": "terminus-2", "version": "2.0.0"},
+                "steps": [
+                    {"step_id": 1, "source": "user", "message": "Fix the repository issue."},
+                    {"step_id": 2, "source": "agent", "message": "Running git status."},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep_agent = audit_harbor_trial_dir(with_agent_trial)
+    assert rep_agent.verdict == "no_retrieval_observed"
+    assert rep_agent.observation_status == "usable"
+    assert rep_agent.agent_files_scanned == ("agent/trajectory.json",)
