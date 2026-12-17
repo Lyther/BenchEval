@@ -289,6 +289,130 @@ def test_qualification_uses_slice_population_not_candidate_rows(tmp_path: Path) 
         )
 
 
+@pytest.mark.parametrize(
+    ("submitted_ids", "should_pass"),
+    [
+        pytest.param(("fix-git",), False, id="one-of-five"),
+        pytest.param(
+            (
+                "fix-git",
+                "overfull-hbox",
+                "cobol-modernization",
+                "modernize-scientific-stack",
+                "log-summary-date-ranges",
+            ),
+            True,
+            id="all-five-planned",
+        ),
+        pytest.param(
+            (
+                "fix-git",
+                "overfull-hbox",
+                "cobol-modernization",
+                "modernize-scientific-stack",
+                "unplanned-substituted-task",
+            ),
+            False,
+            id="five-distinct-one-outside-plan",
+        ),
+        pytest.param(
+            (
+                "fix-git",
+                "overfull-hbox",
+                "cobol-modernization",
+                "modernize-scientific-stack",
+                "fix-git",
+            ),
+            False,
+            id="five-rows-one-duplicate",
+        ),
+    ],
+)
+def test_sv0_console_registration_checks_exact_planned_population(
+    tmp_path: Path,
+    submitted_ids: tuple[str, ...],
+    should_pass: bool,
+) -> None:
+    artifact = tmp_path / "result.json"
+    artifact.write_text("official\n", encoding="utf-8")
+    evidence = tmp_path / "evidence.jsonl"
+    rows = [
+        EvidenceRecord(
+            run_id="sv0-console-run",
+            task_id=f"terminal-bench/{iid}",
+            model_id="kimi-k2.7-code",
+            execution_profile="E2",
+            backend="harbor",
+            primary_pass=True,
+            partial_score=1.0,
+            cost_usd=0.0,
+            latency_sec=1.0,
+            artifact_paths=[str(artifact)],
+            verifier_log_path=str(artifact),
+            created_at=datetime.now(tz=UTC),
+            benchmark_id="terminal-bench",
+            benchmark_version="terminal-bench@2.1",
+            slice_id="smoke-5",
+            adapter_id="terminal-bench-harbor",
+            harness_kind="harbor",
+            harness_version="harbor@0.17.1",
+            runtime_id="codex-cli",
+            runtime_version="0.148.0",
+            runtime_config_hash="sha256:test",
+            provider_id="bytellm",
+            provider_config_hash="sha256:provider",
+            instance_id=iid,
+            interpretation_label="adapter_smoke",
+            verifier_integrity_label="native",
+            attempt_validity="valid",
+            counts_toward_pass_at_k=True,
+            adapter_metadata={"producer_content_sha256": "sha256:" + ("a" * 64)},
+        )
+        for iid in submitted_ids
+    ]
+    evidence.write_text("".join(r.model_dump_json() + "\n" for r in rows), encoding="utf-8")
+    ops = OperatorOperations()
+    qual = ops.qualify(evidence)
+    assert qual.ok is should_pass
+
+    manifest = tmp_path / "runs.jsonl"
+    ops.register(
+        run_id="sv0-console-run",
+        model_id="kimi-k2.7-code",
+        status="running",
+        benchmark_id="terminal-bench",
+        slice_id="smoke-5",
+        runtime_id="codex-cli",
+        manifest_path=manifest,
+    )
+    before_bytes = manifest.read_bytes()
+    if should_pass:
+        summary = ops.register(
+            run_id="sv0-console-run",
+            model_id="kimi-k2.7-code",
+            status="passed",
+            benchmark_id="terminal-bench",
+            slice_id="smoke-5",
+            runtime_id="codex-cli",
+            evidence_path=evidence,
+            manifest_path=manifest,
+        )
+        assert summary.status == "passed"
+    else:
+        with pytest.raises(BenchEvalError, match="not live-proof qualified"):
+            ops.register(
+                run_id="sv0-console-run",
+                model_id="kimi-k2.7-code",
+                status="passed",
+                benchmark_id="terminal-bench",
+                slice_id="smoke-5",
+                runtime_id="codex-cli",
+                evidence_path=evidence,
+                manifest_path=manifest,
+            )
+        assert manifest.read_bytes() == before_bytes
+
+
 def _asgi_scope(*, host: str, query: bytes = b"", cookie: str = "") -> dict[str, object]:
     headers = [(b"host", host.encode())]
     if cookie:

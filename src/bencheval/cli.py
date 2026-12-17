@@ -36,11 +36,7 @@ from bencheval.domain import RunPlan
 from bencheval.evidence import read_evidence_jsonl
 from bencheval.exceptions import BenchEvalError
 from bencheval.ids import new_run_id
-from bencheval.live_proof import (
-    producer_content_ok,
-    qualify_lane,
-    registration_identity_mismatch,
-)
+from bencheval.live_proof import qualify_passed_registration_evidence
 from bencheval.live_run_manifest import (
     LiveRunRecord,
     LiveRunStatus,
@@ -723,56 +719,15 @@ def _qualify_passed_registration(
         return "error: --status passed requires explicit --benchmark and --slice"
     if evidence is None:
         return "error: --status passed requires --evidence"
-    # Break circular promotion: only catalog-executable benchmarks may register
-    # proof-bearing ``passed`` runs. Diagnostic evidence from a demoted
-    # benchmark can never register passed — a human flips ``executable`` only
-    # after reviewing qualified live evidence.
-    try:
-        entry = load_benchmark_catalog().by_id_or_alias(benchmark)
-    except BenchEvalError as e:
-        return f"error: passed registration benchmark lookup failed: {e}"
-    if not entry.executable:
-        return (
-            "error: --status passed requires a catalog-executable benchmark; "
-            f"{benchmark!r} is demoted (executable: false) and diagnostic evidence "
-            "never registers passed"
-        )
-    try:
-        qualification = qualify_lane(
-            evidence,
-            expected_instances=1,
-            benchmark_id=benchmark,
-            slice_id=slice_id,
-            require_runtime=runtime_id is not None,
-        )
-    except BenchEvalError as e:
-        return f"error: passed registration evidence failed to load: {e}"
-    if not qualification.ok:
-        reasons = "; ".join(qualification.reasons)
-        return f"error: passed registration evidence is not live-proof qualified: {reasons}"
-    if len(qualification.eligible_rows) < qualification.row_count:
-        rejected = qualification.row_count - len(qualification.eligible_rows)
-        return (
-            f"error: passed registration evidence is not live-proof qualified: "
-            f"{rejected}/{qualification.row_count} rows failed qualification"
-        )
-    mismatch = registration_identity_mismatch(
-        qualification.eligible_rows,
+    err = qualify_passed_registration_evidence(
+        evidence_path=evidence,
+        benchmark_id=benchmark,
+        slice_id=slice_id,
         run_id=run_id,
         model_id=model_id,
         runtime_id=runtime_id,
     )
-    if mismatch is not None:
-        return f"error: passed registration identity mismatch: {mismatch}"
-    contents = {
-        row.adapter_metadata.get("producer_content_sha256") for row in qualification.eligible_rows
-    }
-    if any(not producer_content_ok(value) for value in contents) or len(contents) != 1:
-        return (
-            "error: passed registration requires one known producer_content_sha256 "
-            "on every eligible row"
-        )
-    return None
+    return f"error: {err}" if err is not None else None
 
 
 def _evidence_register(args: argparse.Namespace) -> int:

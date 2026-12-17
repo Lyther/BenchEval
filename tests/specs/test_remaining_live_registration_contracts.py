@@ -85,8 +85,27 @@ def _native_terminal_bench_record(
     return EvidenceRecord(**values)
 
 
-def _write_evidence(path: Path, record: EvidenceRecord) -> None:
-    path.write_text(record.model_dump_json() + "\n", encoding="utf-8")
+_TB_SMOKE5_IDS = (
+    "fix-git",
+    "overfull-hbox",
+    "cobol-modernization",
+    "modernize-scientific-stack",
+    "log-summary-date-ranges",
+)
+_BFCL_SMOKE5_IDS = (
+    "simple_python",
+    "irrelevance",
+    "parallel",
+    "multiple",
+    "parallel_multiple",
+)
+
+
+def _write_evidence(path: Path, *records: EvidenceRecord) -> None:
+    path.write_text(
+        "".join(record.model_dump_json() + "\n" for record in records),
+        encoding="utf-8",
+    )
 
 
 def _register_passed(
@@ -169,17 +188,38 @@ def test_passed_registration_binds_cli_identity_to_evidence(
     verifier = tmp_path / "native-verifier.json"
     verifier.write_text('{"resolved": true}\n', encoding="utf-8")
     valid_evidence = tmp_path / "valid-evidence.jsonl"
-    _write_evidence(valid_evidence, _native_terminal_bench_record(verifier))
+    _write_evidence(
+        valid_evidence,
+        *(
+            _native_terminal_bench_record(
+                verifier,
+                task_id=f"terminal-bench/{iid}",
+                instance_id=iid,
+            )
+            for iid in _TB_SMOKE5_IDS
+        ),
+    )
     valid_manifest = tmp_path / "valid-runs.jsonl"
 
-    # Anti-cheat control: the implementation must qualify a real native row;
-    # rejecting every passed registration cannot satisfy this RED contract.
+    # Anti-cheat control: the implementation must qualify a real native slice;
+    # rejecting every passed registration cannot satisfy this contract.
     valid_code = _register_passed(manifest=valid_manifest, evidence=valid_evidence)
     assert valid_code == 0
     assert valid_manifest.is_file()
 
     evidence = tmp_path / "evidence.jsonl"
-    _write_evidence(evidence, _native_terminal_bench_record(verifier, **record_override))
+    _write_evidence(
+        evidence,
+        *(
+            _native_terminal_bench_record(
+                verifier,
+                task_id=f"terminal-bench/{iid}",
+                instance_id=iid,
+                **record_override,
+            )
+            for iid in _TB_SMOKE5_IDS
+        ),
+    )
     manifest = tmp_path / "runs.jsonl"
 
     code = _register_passed(manifest=manifest, evidence=evidence)
@@ -270,12 +310,20 @@ def test_passed_registration_rejects_diagnostic_bfcl_row_on_executable_benchmark
     score = tmp_path / "BFCL_v4_irrelevance_score.json"
     score.write_text('{"accuracy": 1.0, "correct_count": 1, "total_count": 1}\n', encoding="utf-8")
 
-    # Anti-cheat control: the same row without the diagnostic label must
-    # qualify — rejecting every bfcl passed registration cannot satisfy this.
+    # Anti-cheat control: the same full smoke-5 slice without the diagnostic label
+    # must qualify — rejecting every bfcl passed registration cannot satisfy this.
     valid_evidence = tmp_path / "valid-evidence.jsonl"
     _write_evidence(
         valid_evidence,
-        _native_bfcl_record(score, interpretation_label="adapter_smoke"),
+        *(
+            _native_bfcl_record(
+                score,
+                task_id=cat,
+                instance_id=cat,
+                interpretation_label="adapter_smoke",
+            )
+            for cat in _BFCL_SMOKE5_IDS
+        ),
     )
     valid_manifest = tmp_path / "valid-runs.jsonl"
     valid_code = _register_passed(
@@ -291,7 +339,10 @@ def test_passed_registration_rejects_diagnostic_bfcl_row_on_executable_benchmark
     assert valid_manifest.is_file()
 
     evidence = tmp_path / "evidence.jsonl"
-    _write_evidence(evidence, _native_bfcl_record(score))
+    _write_evidence(
+        evidence,
+        *(_native_bfcl_record(score, task_id=cat, instance_id=cat) for cat in _BFCL_SMOKE5_IDS),
+    )
     manifest = tmp_path / "runs.jsonl"
 
     code = _register_passed(
@@ -307,3 +358,150 @@ def test_passed_registration_rejects_diagnostic_bfcl_row_on_executable_benchmark
     assert code == 1
     assert not manifest.exists()
     assert "diagnostic-interpretation" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("submitted_ids", "expected_code"),
+    [
+        pytest.param(("fix-git",), 1, id="one-of-five-missing"),
+        pytest.param(_TB_SMOKE5_IDS, 0, id="all-five-planned"),
+        pytest.param(
+            (*_TB_SMOKE5_IDS[:4], "unplanned-extra-task"),
+            1,
+            id="five-distinct-one-outside-plan",
+        ),
+        pytest.param(
+            (*_TB_SMOKE5_IDS[:4], "fix-git"),
+            1,
+            id="five-rows-one-duplicate",
+        ),
+    ],
+)
+def test_sv0_cli_passed_registration_checks_exact_planned_population(
+    tmp_path: Path,
+    submitted_ids: tuple[str, ...],
+    expected_code: int,
+) -> None:
+    verifier = tmp_path / "native-verifier.json"
+    verifier.write_text('{"resolved": true}\n', encoding="utf-8")
+    evidence = tmp_path / "evidence.jsonl"
+    _write_evidence(
+        evidence,
+        *(
+            _native_terminal_bench_record(
+                verifier,
+                task_id=f"terminal-bench/{iid}",
+                instance_id=iid,
+            )
+            for iid in submitted_ids
+        ),
+    )
+    manifest = tmp_path / "runs.jsonl"
+    # Seed an existing non-passed record so refusal must preserve existing bytes.
+    seed_code = main(
+        [
+            "evidence",
+            "register",
+            "--run-id",
+            "tb-live-run",
+            "--model",
+            "kimi-k2.7-code",
+            "--benchmark",
+            "terminal-bench",
+            "--slice",
+            "smoke-5",
+            "--runtime",
+            "codex-cli",
+            "--status",
+            "running",
+            "--host",
+            "dev-box",
+            "--manifest-path",
+            str(manifest),
+        ],
+    )
+    assert seed_code == 0
+    before_bytes = manifest.read_bytes()
+
+    code = _register_passed(manifest=manifest, evidence=evidence)
+    assert code == expected_code
+    if expected_code == 1:
+        assert manifest.read_bytes() == before_bytes
+    else:
+        assert manifest.read_bytes() != before_bytes
+
+
+def test_sv0_cli_passed_registration_validates_bound_aggregate_slot_count(
+    tmp_path: Path,
+) -> None:
+    log_path = tmp_path / "gpqa-official-log.json"
+    log_path.write_text('{"results": {}}\n', encoding="utf-8")
+    base_kwargs: dict[str, object] = {
+        "run_id": "gpqa-run",
+        "task_id": "gpqa-diamond-smoke-aggregate",
+        "instance_id": "gpqa-diamond-smoke-aggregate",
+        "model_id": "kimi-k2.7-code",
+        "execution_profile": "E3",
+        "backend": "inspect",
+        "primary_pass": True,
+        "partial_score": 1.0,
+        "cost_usd": 0.0,
+        "latency_sec": 10.0,
+        "artifact_paths": [str(log_path.resolve())],
+        "verifier_log_path": str(log_path.resolve()),
+        "created_at": _CREATED_AT,
+        "benchmark_id": "gpqa-diamond",
+        "benchmark_version": "gpqa-diamond@inspect-evals-0.8.0+eval-2-B+csv-41d1213cd7a49986",
+        "slice_id": "smoke",
+        "adapter_id": "gpqa",
+        "harness_kind": "inspect-evals",
+        "harness_version": "inspect-evals@0.8.0",
+        "provider_id": "bytellm",
+        "provider_config_hash": "sha256:provider-config",
+        "interpretation_label": "adapter_smoke",
+        "verifier_integrity_label": "native",
+        "attempt_validity": "valid",
+        "counts_toward_pass_at_k": True,
+        "adapter_metadata": {
+            "evidence_shape": "aggregate_slice",
+            "producer_content_sha256": "sha256:" + ("1" * 64),
+        },
+    }
+
+    valid_ev = tmp_path / "gpqa-valid.jsonl"
+    _write_evidence(
+        valid_ev,
+        EvidenceRecord(**base_kwargs, native_score={"planned_sample_slots": 2, "accuracy": 1.0}),
+    )
+    assert (
+        _register_passed(
+            manifest=tmp_path / "valid-runs.jsonl",
+            evidence=valid_ev,
+            run_id="gpqa-run",
+            model_id="kimi-k2.7-code",
+            runtime_id=None,
+            benchmark="gpqa-diamond",
+            slice_id="smoke",
+        )
+        == 0
+    )
+
+    bad_ev = tmp_path / "gpqa-bad-slots.jsonl"
+    _write_evidence(
+        bad_ev,
+        EvidenceRecord(**base_kwargs, native_score={"planned_sample_slots": 1, "accuracy": 1.0}),
+    )
+    bad_manifest = tmp_path / "bad-runs.jsonl"
+    assert (
+        _register_passed(
+            manifest=bad_manifest,
+            evidence=bad_ev,
+            run_id="gpqa-run",
+            model_id="kimi-k2.7-code",
+            runtime_id=None,
+            benchmark="gpqa-diamond",
+            slice_id="smoke",
+        )
+        == 1
+    )
+    assert not bad_manifest.exists()

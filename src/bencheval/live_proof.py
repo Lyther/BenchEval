@@ -34,6 +34,7 @@ import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from bencheval.domain import VerifierIntegrityLabel
 from bencheval.evidence import (
@@ -50,6 +51,9 @@ from bencheval.provenance_gates import (
     is_captured_harness_version,
     is_provisional_benchmark_version,
 )
+
+if TYPE_CHECKING:
+    from bencheval.domain import RunPlan
 
 # Canonical eligibility taxonomy lives in bencheval.evidence (single source of
 # truth); it is re-exported here for live-proof callers.
@@ -478,6 +482,173 @@ def registration_identity_mismatch(
     return None
 
 
+def qualify_planned_evidence(
+    evidence_path: Path | str,
+    *,
+    plan: RunPlan,
+    benchmark_id: str | None = None,
+    slice_id: str | None = None,
+    require_runtime: bool | None = None,
+    repo_root: Path | None = None,
+    artifacts_dir: Path | None = None,
+) -> Qualification:
+    """Qualify evidence against a resolved :class:`RunPlan` and exact planned population.
+
+    Unlike :func:`qualify_lane`'s minimum-count pilot check, this requires every
+    submitted row to pass native/provenance qualification AND the observed
+    instance-id multiset to match ``plan.instances`` (or a bound aggregate slice).
+    """
+    from bencheval.proof_bundle import (
+        is_bound_aggregate_population,
+        planned_population_mismatch,
+    )
+
+    evidence_file = Path(evidence_path)
+    rows = read_evidence_jsonl(evidence_file)
+    target_benchmark = benchmark_id if benchmark_id is not None else plan.benchmark_id
+    target_slice = slice_id if slice_id is not None else plan.slice_id
+    need_runtime = require_runtime if require_runtime is not None else (plan.runtime_id is not None)
+    expected = 1 if is_bound_aggregate_population(plan, rows) else len(plan.instances)
+
+    lane = qualify_lane(
+        evidence_file,
+        expected_instances=expected,
+        benchmark_id=target_benchmark,
+        slice_id=target_slice,
+        require_runtime=need_runtime,
+        repo_root=repo_root,
+        artifacts_dir=artifacts_dir,
+    )
+    reasons = list(lane.reasons)
+    if len(lane.eligible_rows) < lane.row_count:
+        rejected = lane.row_count - len(lane.eligible_rows)
+        reasons.append(f"{rejected}/{lane.row_count} rows failed qualification")
+    pop_mismatch = planned_population_mismatch(plan, list(lane.eligible_rows))
+    if pop_mismatch is not None:
+        reasons.append(pop_mismatch)
+    deduped_reasons = tuple(dict.fromkeys(reasons))
+    return Qualification(
+        ok=(lane.ok and len(lane.eligible_rows) == lane.row_count and pop_mismatch is None),
+        reasons=deduped_reasons,
+        eligible_rows=lane.eligible_rows,
+        row_count=lane.row_count,
+    )
+
+
+def qualify_passed_registration_evidence(
+    *,
+    evidence_path: Path | str,
+    benchmark_id: str,
+    slice_id: str,
+    run_id: str,
+    model_id: str,
+    runtime_id: str | None,
+    repo_root: Path | None = None,
+    artifacts_dir: Path | None = None,
+) -> str | None:
+    """Shared CLI/console gate for proof-bearing ``passed`` live-run registration.
+
+    Returns an error detail string (without ``error: `` prefix) on refusal, or
+    ``None`` when every submitted row passes qualification, planned population
+    membership, identity binding, and producer digest checks.
+    """
+    from bencheval.benchmark_plan import plan_control_plane
+    from bencheval.benchmark_registry import load_benchmark_catalog
+
+    try:
+        entry = load_benchmark_catalog().by_id_or_alias(benchmark_id)
+    except BenchEvalError as exc:
+        return f"passed registration benchmark lookup failed: {exc}"
+    if not entry.executable:
+        return (
+            "--status passed requires a catalog-executable benchmark; "
+            f"{benchmark_id!r} is demoted (executable: false) and diagnostic evidence "
+            "never registers passed"
+        )
+    try:
+        rows = read_evidence_jsonl(Path(evidence_path))
+    except BenchEvalError as exc:
+        return f"passed registration evidence failed to load: {exc}"
+    if not rows:
+        return "passed registration evidence is not live-proof qualified: empty evidence"
+
+    # Derive optional provider/agent from evidence only when uniform; declared
+    # registration axes (benchmark, slice, model, runtime) always govern the plan.
+    agent_ids = {row.agent_id for row in rows if row.agent_id is not None}
+    provider_ids = {row.provider_id for row in rows if row.provider_id is not None}
+    plan_agent_id = next(iter(agent_ids)) if len(agent_ids) == 1 and runtime_id is None else None
+    plan_provider_id = next(iter(provider_ids)) if len(provider_ids) == 1 else None
+    if len(agent_ids) > 1:
+        return (
+            "passed registration evidence is not live-proof qualified: "
+            f"multiple agent_ids found ({sorted(agent_ids)})"
+        )
+    if len(provider_ids) > 1:
+        return (
+            "passed registration evidence is not live-proof qualified: "
+            f"multiple provider_ids found ({sorted(provider_ids)})"
+        )
+
+    try:
+        plan = plan_control_plane(
+            benchmark_id=entry.id,
+            slice_id=slice_id,
+            runtime_id=runtime_id,
+            agent_id=plan_agent_id,
+            provider_id=plan_provider_id,
+            model_id=model_id,
+            diagnostic=False,
+        )
+    except BenchEvalError as exc:
+        # Preserve per-row disqualifier diagnostics (e.g. diagnostic-interpretation)
+        # alongside missing-plan refusal when registration axes cannot plan.
+        lane_fallback = qualify_lane(
+            evidence_path,
+            expected_instances=1,
+            benchmark_id=entry.id,
+            slice_id=slice_id,
+            require_runtime=runtime_id is not None,
+            repo_root=repo_root,
+            artifacts_dir=artifacts_dir,
+        )
+        extra_reasons = list(lane_fallback.reasons)
+        extra_reasons.append(f"current launch admission unavailable: {exc}")
+        return "passed registration evidence is not live-proof qualified: " + "; ".join(
+            dict.fromkeys(extra_reasons)
+        )
+
+    qualification = qualify_planned_evidence(
+        evidence_path,
+        plan=plan,
+        benchmark_id=entry.id,
+        slice_id=slice_id,
+        require_runtime=runtime_id is not None,
+        repo_root=repo_root,
+        artifacts_dir=artifacts_dir,
+    )
+    if not qualification.ok:
+        reasons = "; ".join(qualification.reasons)
+        return f"passed registration evidence is not live-proof qualified: {reasons}"
+
+    mismatch = registration_identity_mismatch(
+        qualification.eligible_rows,
+        run_id=run_id,
+        model_id=model_id,
+        runtime_id=runtime_id,
+    )
+    if mismatch is not None:
+        return f"passed registration identity mismatch: {mismatch}"
+
+    contents = {
+        row.adapter_metadata.get("producer_content_sha256") for row in qualification.eligible_rows
+    }
+    if any(not producer_content_ok(value) for value in contents) or len(contents) != 1:
+        return (
+            "passed registration requires one known producer_content_sha256 on every eligible row"
+        )
+    return None
+
+
 def eligible_native_instance_ids(
     evidence_path: Path | str,
     *,
@@ -611,6 +782,8 @@ __all__ = [
     "main",
     "producer_content_ok",
     "qualify_lane",
+    "qualify_passed_registration_evidence",
+    "qualify_planned_evidence",
     "registration_identity_mismatch",
     "shared_eligible_instances",
 ]

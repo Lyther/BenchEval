@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import unicodedata
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -375,6 +375,53 @@ def is_bound_aggregate_population(plan: RunPlan, records: list[EvidenceRecord]) 
 _is_bound_aggregate_population = is_bound_aggregate_population
 
 
+def planned_population_mismatch(
+    plan: RunPlan,
+    records: Sequence[EvidenceRecord],
+) -> str | None:
+    """Return a deterministic reason when ``records`` do not match ``plan.instances``."""
+    planned_ids = [instance.instance_id for instance in plan.instances]
+    if len(set(planned_ids)) != len(planned_ids):
+        return "plan contains duplicate instance ids"
+    record_list = list(records)
+    if not record_list:
+        return (
+            f"planned population mismatch (expected {len(planned_ids)} planned instances): "
+            "empty evidence"
+        )
+    if is_bound_aggregate_population(plan, record_list):
+        return None
+    if any(
+        isinstance(row.adapter_metadata, Mapping)
+        and row.adapter_metadata.get("evidence_shape") == "aggregate_slice"
+        for row in record_list
+    ):
+        return (
+            "aggregate evidence does not match planned slice population "
+            f"({len(plan.instances)} planned samples)"
+        )
+    observed_ids: list[str] = []
+    for record in record_list:
+        if not isinstance(record.instance_id, str) or not record.instance_id.strip():
+            return "instance is not in the planned population"
+        observed_ids.append(record.instance_id)
+    planned_counts = Counter(planned_ids)
+    observed_counts = Counter(observed_ids)
+    if observed_counts != planned_counts:
+        missing = sorted((planned_counts - observed_counts).elements())
+        extra = sorted((observed_counts - planned_counts).elements())
+        duplicates = sorted(
+            instance_id
+            for instance_id, count in observed_counts.items()
+            if count > planned_counts.get(instance_id, 0)
+        )
+        return (
+            f"planned population mismatch (expected {len(planned_ids)} planned instances) "
+            f"missing={missing} extra={extra} duplicates={duplicates}"
+        )
+    return None
+
+
 def _assert_complete_identity(
     *,
     plan: RunPlan,
@@ -399,20 +446,9 @@ def _assert_complete_identity(
     observed_ids = [record.instance_id for record in records]
     if any(instance_id is None for instance_id in observed_ids):
         raise BenchEvalError("complete proof instance is not in the planned population")
-    planned_counts = Counter(planned_ids)
-    observed_counts = Counter(observed_ids)
-    if observed_counts != planned_counts and not _is_bound_aggregate_population(plan, records):
-        missing = sorted((planned_counts - observed_counts).elements())
-        extra = sorted((observed_counts - planned_counts).elements())
-        duplicates = sorted(
-            instance_id
-            for instance_id, count in observed_counts.items()
-            if count > planned_counts.get(instance_id, 0)
-        )
-        raise BenchEvalError(
-            "complete proof planned population mismatch "
-            f"missing={missing} extra={extra} duplicates={duplicates}",
-        )
+    mismatch = planned_population_mismatch(plan, records)
+    if mismatch is not None:
+        raise BenchEvalError(f"complete proof {mismatch}")
     for row in history:
         if row.benchmark is not None:
             _require_axis(row.benchmark, plan.benchmark_id, axis="benchmark")
@@ -1332,6 +1368,7 @@ __all__ = [
     "is_bound_aggregate_population",
     "list_private_proofs",
     "load_verified_proof_inputs",
+    "planned_population_mismatch",
     "scan_private_proofs",
     "variant_derived_proof_path",
     "verify_private_proof",

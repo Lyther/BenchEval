@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import socket
-from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -63,7 +62,10 @@ from bencheval.evidence_compare import (
 from bencheval.exceptions import BenchEvalError, LiveRunManifestError
 from bencheval.export import export_evidence
 from bencheval.ids import new_run_id
-from bencheval.live_proof import producer_content_ok, qualify_lane, registration_identity_mismatch
+from bencheval.live_proof import (
+    qualify_passed_registration_evidence,
+    qualify_planned_evidence,
+)
 from bencheval.live_run_manifest import (
     LiveRunRecord,
     LiveRunStatus,
@@ -97,7 +99,6 @@ from bencheval.proof_bundle import (
     export_private_proof,
     import_private_proof,
     inspect_private_proof,
-    is_bound_aggregate_population,
     scan_private_proofs,
 )
 from bencheval.provider_registry import load_provider_catalog
@@ -779,26 +780,9 @@ class OperatorOperations:
                 eligible_count=0,
                 reasons=(f"current launch admission unavailable: {exc}",),
             )
-        if is_bound_aggregate_population(plan, records):
-            expected = 1
-        elif any(
-            isinstance(row.adapter_metadata, Mapping)
-            and row.adapter_metadata.get("evidence_shape") == "aggregate_slice"
-            for row in records
-        ):
-            return QualificationViewDTO(
-                ok=False,
-                eligible_count=0,
-                reasons=(
-                    "aggregate evidence does not match planned slice population "
-                    f"({len(plan.instances)} planned samples)",
-                ),
-            )
-        else:
-            expected = len(plan.instances)
-        result = qualify_lane(
+        result = qualify_planned_evidence(
             evidence_path,
-            expected_instances=expected,
+            plan=plan,
             benchmark_id=first.benchmark_id,
             slice_id=first.slice_id,
             require_runtime=first.runtime_id is not None,
@@ -982,41 +966,16 @@ class OperatorOperations:
         if status == "passed":
             if benchmark_id is None or slice_id is None or evidence_path is None:
                 raise BenchEvalError("passed requires benchmark, slice, and evidence")
-            entry = load_benchmark_catalog().by_id_or_alias(benchmark_id)
-            if not entry.executable:
-                raise BenchEvalError("passed requires a catalog-executable benchmark")
-            population_qualification = self.qualify(evidence_path)
-            if not population_qualification.ok:
-                raise BenchEvalError(
-                    "passed registration is not live-proof qualified: "
-                    + "; ".join(population_qualification.reasons),
-                )
-            qualification = qualify_lane(
-                evidence_path,
-                expected_instances=1,
+            err = qualify_passed_registration_evidence(
+                evidence_path=evidence_path,
                 benchmark_id=benchmark_id,
                 slice_id=slice_id,
-                require_runtime=runtime_id is not None,
-            )
-            if not qualification.ok:
-                raise BenchEvalError(
-                    "passed registration is not live-proof qualified: "
-                    + "; ".join(qualification.reasons),
-                )
-            mismatch = registration_identity_mismatch(
-                qualification.eligible_rows,
                 run_id=run_id,
                 model_id=model_id,
                 runtime_id=runtime_id,
             )
-            if mismatch is not None:
-                raise BenchEvalError(f"passed registration identity mismatch: {mismatch}")
-            contents = {
-                row.adapter_metadata.get("producer_content_sha256")
-                for row in qualification.eligible_rows
-            }
-            if len(contents) != 1 or any(not producer_content_ok(value) for value in contents):
-                raise BenchEvalError("passed requires one producer content digest on every row")
+            if err is not None:
+                raise BenchEvalError(err)
         record = LiveRunRecord(
             run_id=run_id,
             host=host or socket.gethostname(),
