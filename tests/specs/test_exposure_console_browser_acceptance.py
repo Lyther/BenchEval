@@ -102,6 +102,10 @@ _ROWS_JS = """
 return Array.from(document.querySelectorAll('.be-table tbody tr')).map(
   tr => Array.from(tr.querySelectorAll('td')).map(td => td.innerText.trim()));
 """
+_CODE_PANELS_JS = """
+return Array.from(document.querySelectorAll('.nicegui-code code, .be-mono code')).map(
+  el => (el.innerText || '').trim());
+"""
 _RESULT_JS = """
 const panels = Array.from(document.querySelectorAll('.be-mono'));
 const last = panels[panels.length - 1];
@@ -206,6 +210,23 @@ def compare(console: tuple[str, str], browser: WebDriver) -> WebDriver:
         lambda d: d.execute_script(
             "return !!document.querySelector('.be-table') && !!(window.socket "
             "&& window.socket.connected)"
+        ),
+    )
+    return browser
+
+
+@pytest.fixture
+def proofs(console: tuple[str, str], browser: WebDriver) -> WebDriver:
+    """A freshly loaded Proofs page with the console's capability cookie held."""
+    base, capability = console
+    browser.get(f"{base}/?cap={capability}")
+    _wait_until(browser, lambda d: d.execute_script("return !!(window.socket)"))
+    browser.get(f"{base}/proofs")
+    _wait_until(
+        browser,
+        lambda d: d.execute_script(
+            "return !!document.querySelector('input[aria-label=\"Proof directory or archive\"]') "
+            "&& !!(window.socket && window.socket.connected)"
         ),
     )
     return browser
@@ -418,8 +439,12 @@ def test_a_proof_backed_report_is_built_and_read_from_the_table(
 def test_a_refused_request_says_why_and_leaves_no_stale_result(
     compare: WebDriver, tmp_path: Path
 ) -> None:
-    """A half-supplied input pair is refused, and the table does not keep a result."""
+    """A half-supplied input pair is refused, and neither table nor JSON keeps a prior result."""
     _type(compare, "Study id or manifest path", "bfcl-v4-live-vs-non-live")
+    _activate(compare, "VALIDATE STUDY")
+    assert _await_rows(compare, "digest")["study"] == "bfcl-v4-live-vs-non-live"
+    assert _result(compare)["study_id"] == "bfcl-v4-live-vs-non-live"
+
     _type(compare, "Canonical proof directory", str(_X24FC / "canonical"))
     _type(compare, "Lock path (report writes it, reproduce reads it)", str(tmp_path / "lock.json"))
     _type(compare, "Exclusive report output", str(tmp_path / "report.json"))
@@ -429,9 +454,147 @@ def test_a_refused_request_says_why_and_leaves_no_stale_result(
     messages = _wait_until(compare, lambda d: d.execute_script(_NOTIFY_JS) or None)
     assert any("exactly one input pair" in message for message in messages)  # type: ignore[union-attr]
     assert _rows(compare) == {}
+    assert (compare.execute_script(_RESULT_JS) or "").strip() == "No result yet"
     assert not (tmp_path / "report.json").exists()
     assert not (tmp_path / "lock.json").exists()
     _dismiss_notifications(compare)
+
+
+def test_compare_refusal_clears_previous_protocol_diff_result(
+    compare: WebDriver, tmp_path: Path
+) -> None:
+    """F-SV-08: protocol diff JSON is cleared when a subsequent compare is refused."""
+    from datetime import UTC, datetime
+
+    from bencheval.evidence import EvidenceRecord
+
+    paths: dict[str, Path] = {}
+    for name, cap, acc, correct in (
+        ("hle-a", "8192", 0.5, 1),
+        ("hle-b", "65536", 0.0, 0),
+        ("hle-c", "8192", 0.0, 0),
+    ):
+        row = EvidenceRecord(
+            run_id=f"run-browser-{name}",
+            task_id="hle-smoke-aggregate",
+            instance_id="hle-smoke-aggregate",
+            benchmark_id="hle",
+            slice_id="smoke",
+            adapter_id="hle",
+            harness_kind="hle-native",
+            harness_version="hle@73ae974",
+            model_id="gpt-5.2-2025-12-11",
+            execution_profile="E3",
+            backend="inspect",
+            primary_pass=False,
+            partial_score=acc,
+            cost_usd=0.0,
+            latency_sec=10.0,
+            verifier_integrity_label="native",
+            counts_toward_pass_at_k=True,
+            artifact_paths=[],
+            verifier_log_path=None,
+            native_score={
+                "accuracy": acc,
+                "correct": correct,
+                "total": 2,
+                "planned_sample_slots": 2,
+            },
+            adapter_metadata={
+                "evidence_shape": "aggregate_slice",
+                "hle_requested_max_completion_tokens": cap,
+            },
+            created_at=datetime.now(tz=UTC),
+        )
+        p = tmp_path / f"{name}.jsonl"
+        p.write_text(row.model_dump_json() + "\n", encoding="utf-8")
+        paths[name] = p
+
+    _type(compare, "Baseline evidence JSONL", str(paths["hle-a"]))
+    _type(compare, "Current evidence JSONL", str(paths["hle-b"]))
+    _dismiss_notifications(compare)
+    _activate(compare, "INSPECT PROTOCOL DIFF")
+
+    def _compare_panel(driver: WebDriver) -> str:
+        panels = driver.execute_script(_CODE_PANELS_JS) or []
+        return str(panels[0]) if panels else ""
+
+    diff_text = str(
+        _wait_until(compare, lambda d: _compare_panel(d).startswith("{") and _compare_panel(d))
+    )
+    assert "run-browser-hle-a" in diff_text
+    assert "run-browser-hle-b" in diff_text
+
+    refused_out = tmp_path / "refused-compare.md"
+    _type(compare, "Current evidence JSONL", str(paths["hle-c"]))
+    _type(compare, "Exclusive output path", str(refused_out))
+    _dismiss_notifications(compare)
+    _activate(compare, "COMPARE")
+
+    messages = _wait_until(compare, lambda d: d.execute_script(_NOTIFY_JS) or None)
+    assert any("unsupported comparison unit" in message for message in messages)  # type: ignore[union-attr]
+    assert not refused_out.exists()
+    cleared = _wait_until(compare, lambda d: _compare_panel(d) == "No result yet")
+    assert cleared is True
+    assert "run-browser-hle-b" not in _compare_panel(compare)
+    _dismiss_notifications(compare)
+
+
+def test_proof_explain_refusal_clears_previous_verified_result(
+    proofs: WebDriver, tmp_path: Path
+) -> None:
+    """F-SV-08: verified HLE summary and JSON clear when an unsupported explain fails."""
+    from tests.specs.test_private_proof_v1_contracts import _export_hle_scored_proof
+
+    judged = json.dumps(
+        {
+            "q1": {"response": "ok", "judge_response": {"correct": "yes"}},
+            "q2": {"response": "", "judge_response": {"correct": "no"}},
+        },
+    ).encode("utf-8")
+    hle_proof_root, hle_proof_id = _export_hle_scored_proof(
+        tmp_path / "src",
+        run_id="run-browser-proof-hle",
+        judged_raw=judged,
+        correct=1,
+        total=2,
+    )
+
+    def _proof_panel(driver: WebDriver) -> str:
+        panels = driver.execute_script(_CODE_PANELS_JS) or []
+        return str(panels[-1]) if panels else ""
+
+    _type(proofs, "Proof directory or archive", str(hle_proof_root))
+    _type(proofs, "Expected sha256 proof ID (optional)", hle_proof_id)
+    _dismiss_notifications(proofs)
+    _activate(proofs, "EXPLAIN PROOF")
+
+    explained_text = str(
+        _wait_until(proofs, lambda d: _proof_panel(d).startswith("{") and _proof_panel(d))
+    )
+    assert "run-browser-proof-hle" in explained_text
+    assert '"score_status": "verified"' in explained_text
+    assert _wait_until(
+        proofs,
+        lambda d: (
+            "VERIFIED: Native accuracy: 1/2 judgments (50.00%)"
+            in (d.execute_script("return document.body.innerText") or "")
+        ),
+    )
+
+    _type(proofs, "Proof directory or archive", str(_X24FC / "canonical"))
+    _type(proofs, "Expected sha256 proof ID (optional)", "")
+    _dismiss_notifications(proofs)
+    _activate(proofs, "EXPLAIN PROOF")
+
+    messages = _wait_until(proofs, lambda d: d.execute_script(_NOTIFY_JS) or None)
+    assert any("hle" in message.lower() or "unsupported" in message.lower() for message in messages)  # type: ignore[union-attr]
+    assert _wait_until(proofs, lambda d: _proof_panel(d) == "No result yet") is True
+    assert "run-browser-proof-hle" not in _proof_panel(proofs)
+    assert "VERIFIED: Native accuracy: 1/2 judgments (50.00%)" not in (
+        proofs.execute_script("return document.body.innerText") or ""
+    )
+    _dismiss_notifications(proofs)
 
 
 def test_a_retained_lock_reproduces_without_upgrading_its_claim(

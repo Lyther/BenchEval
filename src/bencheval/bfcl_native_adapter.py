@@ -878,9 +878,13 @@ def _parse_official_score_details(
     accuracy = float(accuracy)
     if not math.isfinite(accuracy) or not 0.0 <= accuracy <= 1.0:
         return None
-    for count in (correct_count, total_count):
-        if isinstance(count, bool) or not isinstance(count, int):
-            return None
+    if (
+        isinstance(correct_count, bool)
+        or not isinstance(correct_count, int)
+        or isinstance(total_count, bool)
+        or not isinstance(total_count, int)
+    ):
+        return None
     if total_count < 1 or not 0 <= correct_count <= total_count:
         return None
     if abs(accuracy - correct_count / total_count) > 1e-9:

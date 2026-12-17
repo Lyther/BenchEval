@@ -92,11 +92,14 @@ def _metric(label: str, value: str, detail: str) -> None:
         ui.label(detail).classes("be-muted text-sm")
 
 
+_EMPTY_JSON_PLACEHOLDER = "No result yet"
+
+
 def _json_panel(title: str) -> tuple[ui.card, ui.code]:
     card = ui.card().classes("be-card w-full p-5")
     with card:
         ui.label(title).classes("be-kicker")
-        code = ui.code("No result yet", language="json").classes("w-full be-mono")
+        code = ui.code(_EMPTY_JSON_PLACEHOLDER, language="json").classes("w-full be-mono")
     return card, code
 
 
@@ -122,6 +125,10 @@ def _format_redacted_json(value: object, *, max_chars: int = 512_000) -> str:
 
 def _set_json(code: ui.code, value: object) -> None:
     code.set_content(_format_redacted_json(value))
+
+
+def _clear_json(code: ui.code) -> None:
+    code.set_content(_EMPTY_JSON_PLACEHOLDER)
 
 
 def _session_payload(view: RunSessionView) -> dict[str, object]:
@@ -317,6 +324,8 @@ def run_builder_page() -> None:
         )
 
     def plan_action() -> None:
+        _clear_json(result)
+        _clear_json(preflight_result)
         try:
             value = OPS.plan(request())
             preview["value"] = value
@@ -325,6 +334,9 @@ def run_builder_page() -> None:
             ui.notify("Plan is valid", type="positive")
         except (BenchEvalError, ValueError) as exc:
             preview.clear()
+            preflight.clear()
+            _clear_json(result)
+            _clear_json(preflight_result)
             _notify_error(exc)
 
     def launch_now() -> None:
@@ -357,6 +369,7 @@ def run_builder_page() -> None:
         confirmation.open()
 
     def preflight_action() -> None:
+        _clear_json(preflight_result)
         value = preview.get("value")
         if value is None:
             _notify_error(BenchEvalError("build a valid plan before preflight"))
@@ -375,6 +388,7 @@ def run_builder_page() -> None:
             )
         except (BenchEvalError, ValueError) as exc:
             preflight.clear()
+            _clear_json(preflight_result)
             _notify_error(exc)
 
     with ui.dialog() as confirmation, ui.card().classes("be-card p-6 max-w-xl"):
@@ -516,7 +530,20 @@ def _detail_expansion() -> None:
         ).classes("w-full mt-2 be-table")
         _, detail_result = _json_panel("Validated run detail")
 
+        def _clear_detail() -> None:
+            conflict_badge.text = "0 outcome conflicts"
+            conflict_badge.props("color=grey")
+            conflict_badge.update()
+            native_summary_label.text = ""
+            native_summary_label.update()
+            op_summary_label.text = ""
+            op_summary_label.update()
+            evidence_table.rows = []
+            evidence_table.update()
+            _clear_json(detail_result)
+
         def detail_action() -> None:
+            _clear_detail()
             try:
                 detail = OPS.run_detail(str(detail_run_id.value or ""))
                 op = detail.operational_summary
@@ -541,6 +568,7 @@ def _detail_expansion() -> None:
                 evidence_table.update()
                 _set_json(detail_result, detail)
             except (BenchEvalError, OSError, ValueError) as exc:
+                _clear_detail()
                 _notify_error(exc)
 
         ui.button("Load validated detail", icon="manage_search", on_click=detail_action).props(
@@ -598,12 +626,14 @@ def runs_page() -> None:
         _, qualification_result = _json_panel("Evidence qualification")
 
         def qualify_action() -> None:
+            _clear_json(qualification_result)
             if not evidence.value:
                 _notify_error(BenchEvalError("evidence path is required for qualification"))
                 return
             try:
                 _set_json(qualification_result, OPS.qualify(Path(str(evidence.value))))
             except (BenchEvalError, OSError, ValueError) as exc:
+                _clear_json(qualification_result)
                 _notify_error(exc)
 
         def register_action() -> None:
@@ -645,6 +675,7 @@ def compare_page() -> None:
         _, result = _json_panel("Comparison artifact")
 
         def action() -> None:
+            _clear_json(result)
             try:
                 value = OPS.compare(
                     Path(str(baseline.value)),
@@ -655,9 +686,11 @@ def compare_page() -> None:
                 )
                 _set_json(result, value)
             except (BenchEvalError, OSError, ValueError) as exc:
+                _clear_json(result)
                 _notify_error(exc)
 
         def protocol_diff_action() -> None:
+            _clear_json(result)
             try:
                 value = OPS.protocol_diff(
                     Path(str(baseline.value)),
@@ -665,6 +698,7 @@ def compare_page() -> None:
                 )
                 _set_json(result, value)
             except (BenchEvalError, OSError, ValueError) as exc:
+                _clear_json(result)
                 _notify_error(exc)
 
         with ui.row().classes("gap-3"):
@@ -728,11 +762,15 @@ def _study_section() -> None:
             _set_json(result, view)
 
         def invoke(callback: Callable[[], object]) -> None:
+            table.rows = []
+            table.update()
+            _clear_json(result)
             try:
                 callback()
             except (BenchEvalError, OSError, ValueError) as exc:
                 table.rows = []
                 table.update()
+                _clear_json(result)
                 _notify_error(exc)
 
         def validate_action() -> None:
@@ -789,10 +827,12 @@ def reports_page() -> None:
     _, result = _json_panel("Generated artifact")
 
     def invoke(callback: Callable[[], object]) -> None:
+        _clear_json(result)
         try:
             _set_json(result, callback())
             ui.notify("Artifact created", type="positive")
         except (BenchEvalError, OSError, ValueError) as exc:
+            _clear_json(result)
             _notify_error(exc)
 
     with ui.row().classes("gap-3 flex-wrap"):
@@ -889,9 +929,14 @@ def proofs_page() -> None:
         explain_summary = ui.label("").classes("text-sm font-medium mt-2")
         _, result = _json_panel("Proof operation")
 
+        def _clear_proof_result() -> None:
+            explain_summary.text = ""
+            explain_summary.update()
+            _clear_json(result)
+
         def verify_action() -> None:
+            _clear_proof_result()
             try:
-                explain_summary.text = ""
                 _set_json(
                     result,
                     OPS.proof_verify(
@@ -899,9 +944,11 @@ def proofs_page() -> None:
                     ),
                 )
             except (BenchEvalError, OSError, ValueError) as exc:
+                _clear_proof_result()
                 _notify_error(exc)
 
         def explain_action() -> None:
+            _clear_proof_result()
             try:
                 explained = OPS.proof_explain(
                     Path(str(source.value)), str(expected.value) if expected.value else None
@@ -910,16 +957,18 @@ def proofs_page() -> None:
                     f"{explained.score_status.upper()}: {explained.summary_line} "
                     f"(whole slice: {explained.whole_slice_outcome})"
                 )
+                explain_summary.update()
                 _set_json(result, explained)
             except (BenchEvalError, OSError, ValueError) as exc:
-                explain_summary.text = ""
+                _clear_proof_result()
                 _notify_error(exc)
 
         def import_action() -> None:
+            _clear_proof_result()
             try:
-                explain_summary.text = ""
                 _set_json(result, OPS.proof_import(Path(str(source.value)), Path(str(store.value))))
             except (BenchEvalError, OSError, ValueError) as exc:
+                _clear_proof_result()
                 _notify_error(exc)
 
         with ui.row().classes("gap-3"):
@@ -994,12 +1043,14 @@ def environment_page() -> None:
         _, result = _json_panel("Doctor report")
 
         def action() -> None:
+            _clear_json(result)
             try:
                 value = OPS.doctor(
                     backend=backend.value, profile=profile.value, model_id=model.value
                 )
                 _set_json(result, value)
             except (BenchEvalError, ValueError) as exc:
+                _clear_json(result)
                 _notify_error(exc)
 
         ui.button("Run doctor", icon="health_and_safety", on_click=action).props("color=teal")

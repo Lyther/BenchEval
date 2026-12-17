@@ -91,7 +91,8 @@ def _modern_provenance_validity_reasons(
         reasons.append("provisional benchmark_version cannot qualify comparison")
     elif len(bench_versions) != 1:
         reasons.append(
-            f"benchmark_version differs across baseline and current: {sorted(bench_versions)}"
+            "benchmark_version differs across baseline and current: "
+            f"{sorted(v for v in bench_versions if v is not None)}"
         )
 
     harness_versions = {row.harness_version for row in all_rows}
@@ -101,7 +102,8 @@ def _modern_provenance_validity_reasons(
         reasons.append("harness_version must be present and captured across all rows")
     elif len(harness_versions) != 1:
         reasons.append(
-            f"harness_version differs across baseline and current: {sorted(harness_versions)}"
+            "harness_version differs across baseline and current: "
+            f"{sorted(v for v in harness_versions if v is not None)}"
         )
 
     for optional_axis in (

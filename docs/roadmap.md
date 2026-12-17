@@ -25,7 +25,7 @@
 | HLE D | `85c59dce2e1ebcbe5decd7cd625a72216382a00a1812b07f6ecbf30e9f9b079b` | A second complete proof of a failed launch. |
 | GPQA | `a8f17d90cd44dea3f6a032f7db406ec8061f878626c8b2a7615552fe4c6da2f8` | Eight correct samples across two questions and four epochs. One successful aggregate. |
 
-Today `report` shows 0/1 passes on A and B with different average partial scores. `compare` returns success and a pass-rate delta of zero. The two native IDs match and one judgment changes. C and D display 0/2 passes with no native score. A and B both retain the recognized post-artifact calibration exception. The inventoried `stderr.log` for each contains all five markers used by the pinned adapter. These are smoke observations. They cannot rank the models or establish the generation budget retrospectively.
+At baseline `954fef4`, `report` showed 0/1 passes on A and B with different average partial scores, `compare` returned success with a pass-rate delta of zero even though the two native IDs matched and one judgment changed, and C and D displayed 0/2 passes with no native score. A and B both retain the recognized post-artifact calibration exception, and the inventoried `stderr.log` for each contains all five markers used by the pinned adapter. These are smoke observations; they cannot rank the models or establish the generation budget retrospectively.
 
 ### SV0 — Qualify the declared population
 

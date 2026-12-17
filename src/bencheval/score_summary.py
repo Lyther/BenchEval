@@ -51,14 +51,14 @@ def _as_finite_float(value: object) -> float | None:
 
 
 def _as_positive_int(value: object) -> int | None:
-    if _is_int(value) and int(value) > 0:  # type: ignore[arg-type]
-        return int(value)  # type: ignore[arg-type]
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
     return None
 
 
 def _as_non_negative_int(value: object) -> int | None:
-    if _is_int(value) and int(value) >= 0:  # type: ignore[arg-type]
-        return int(value)  # type: ignore[arg-type]
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
     return None
 
 
