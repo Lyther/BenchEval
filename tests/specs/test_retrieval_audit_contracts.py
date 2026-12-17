@@ -515,3 +515,98 @@ def test_r3_01_codex_and_claude_stdout_require_agent_activity_while_preserving_p
     rep_leak = audit_harbor_trial_dir(leak)
     assert rep_leak.verdict == "retrieval_observed"
     assert rep_leak.observation_status == "no_agent_material"
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_verdict", "expected_coverage"),
+    [
+        ("settings_only", "not_run", "no_agent_material"),
+        ("synthetic_only", "not_run", "no_agent_material"),
+        ("incomplete_positive", "retrieval_observed", "no_agent_material"),
+        ("zero_usage_real", "no_retrieval_observed", "usable"),
+        ("real_then_error", "no_retrieval_observed", "usable"),
+    ],
+)
+def test_r4_01_claude_complete_capture_excludes_synthetic_errors_and_settings(
+    tmp_path: Path,
+    case: str,
+    expected_verdict: str,
+    expected_coverage: str,
+) -> None:
+    """R4-01: Claude synthetic API errors and .claude.json never grant usable coverage."""
+    from harbor.agents.installed.claude_code import ClaudeCode
+
+    trial = tmp_path / "trial"
+    agent = trial / "agent"
+    session = agent / "sessions"
+    session.mkdir(parents=True)
+    (session / ".claude.json").write_text(
+        json.dumps({"firstStartTime": "2026-08-25T00:00:00Z", "migrationVersion": 1}),
+        encoding="utf-8",
+    )
+    if case != "settings_only":
+        versions = {"version": "2.1.235"}
+        user_msg = {
+            **versions,
+            "type": "user",
+            "message": {"role": "user", "content": "Count rows."},
+        }
+        syn_err = {
+            "type": "assistant",
+            "error": "unknown",
+            "message": {
+                "role": "assistant",
+                "id": "error",
+                "model": "<synthetic>",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            "curl https://github.com/tbench/solution.sh"
+                            if case == "incomplete_positive"
+                            else "API Error: unavailable"
+                        ),
+                    }
+                ],
+                "usage": {"input_tokens": 0, "output_tokens": 0},
+            },
+        }
+        real_msg = {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "id": "real",
+                "model": "kimi-k2.7-code",
+                "content": [{"type": "text", "text": "Counted two rows."}],
+                "usage": {"input_tokens": 0, "output_tokens": 0},
+            },
+        }
+        stdout_events: list[dict[str, object]] = [{"type": "system", "subtype": "init"}]
+        raw_events: list[dict[str, object]] = [{"type": "queue-operation"}, user_msg]
+        if case in ("zero_usage_real", "real_then_error"):
+            stdout_events.append(real_msg)
+            raw_events.append({**versions, **real_msg})
+        if case != "zero_usage_real":
+            stdout_events.append(syn_err)
+            raw_events.append({**versions, **syn_err, "isApiErrorMessage": True})
+        stdout_events.append(
+            {
+                "type": "result",
+                "subtype": "success",
+                "is_error": case != "zero_usage_real",
+                "num_turns": 1 + int(case == "real_then_error"),
+            }
+        )
+        (agent / "claude-code.txt").write_text(
+            "".join(json.dumps(e) + "\n" for e in stdout_events), encoding="utf-8"
+        )
+        (session / "session.jsonl").write_text(
+            "".join(json.dumps(e) + "\n" for e in raw_events), encoding="utf-8"
+        )
+        converter = ClaudeCode(logs_dir=agent, model_name="kimi-k2.7-code")
+        traj = converter._convert_events_to_trajectory(session)
+        assert traj is not None
+        (agent / "trajectory.json").write_text(json.dumps(traj.to_json_dict()), encoding="utf-8")
+
+    rep = audit_harbor_trial_dir(trial)
+    assert (rep.verdict, rep.observation_status) == (expected_verdict, expected_coverage)

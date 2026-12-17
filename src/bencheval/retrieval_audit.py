@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -298,8 +298,31 @@ _PREAMBLE_NOISE_RE = re.compile(
 )
 
 
+_AGENT_SETTINGS_FILENAMES = frozenset({".claude.json", "settings.json", "settings.local.json"})
+_SYNTHETIC_MODEL_MARKERS = frozenset({"<synthetic>"})
+
+
+def _is_synthetic_or_api_error_record(entry: Mapping[str, object]) -> bool:
+    """True for runtime-synthesized API error envelopes (e.g. Claude ``<synthetic>``)."""
+    if entry.get("isApiErrorMessage") is True:
+        return True
+    raw_err = entry.get("error")
+    if isinstance(raw_err, str) and raw_err.strip():
+        return True
+    for key in ("model_name", "model"):
+        raw_model = entry.get(key)
+        if isinstance(raw_model, str) and raw_model.strip().lower() in _SYNTHETIC_MODEL_MARKERS:
+            return True
+    message = entry.get("message")
+    if isinstance(message, Mapping):
+        msg_model = message.get("model")
+        if isinstance(msg_model, str) and msg_model.strip().lower() in _SYNTHETIC_MODEL_MARKERS:
+            return True
+    return False
+
+
 def _step_has_agent_activity(entry: object) -> bool:
-    if not isinstance(entry, dict):
+    if not isinstance(entry, dict) or _is_synthetic_or_api_error_record(entry):
         return False
     source = entry.get("source")
     role = entry.get("role")
@@ -312,7 +335,7 @@ def _step_has_agent_activity(entry: object) -> bool:
 
 
 def _jsonl_event_has_agent_activity(entry: object) -> bool:
-    if not isinstance(entry, dict):
+    if not isinstance(entry, dict) or _is_synthetic_or_api_error_record(entry):
         return False
     if _step_has_agent_activity(entry):
         return True
@@ -368,6 +391,8 @@ def _classify_agent_file_activity(
     if not stripped:
         return "empty"
     lower_name = Path(rel_posix).name.lower()
+    if lower_name in _AGENT_SETTINGS_FILENAMES:
+        return "no_agent_steps"
     if lower_name.endswith(".jsonl"):
         parsed_rows: list[object] = []
         for line in stripped.splitlines():
