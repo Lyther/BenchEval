@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
 
 from bencheval.evidence import EvidenceRecord
 from bencheval.report import generate_evidence_report
@@ -705,3 +708,122 @@ def test_r5_01_retrieval_disclosure_requires_explicit_usable_coverage() -> None:
     ]
     assert not inconsistent_ctrl.startswith("observed:")
     assert "inconsistent:not_run" in inconsistent_ctrl
+
+
+def test_r6_01_disclosure_deduplicates_replayed_rows_across_report_and_protocol_diff(
+    tmp_path: Path,
+) -> None:
+    """R6-01: replayed JSONL rows never inflate disclosure coverage; conflicts stay refused."""
+    from bencheval.application.operations import OperatorOperations
+    from bencheval.exceptions import EvidenceValidationError
+    from bencheval.score_summary import (
+        build_four_field_disclosure,
+        extract_run_protocol_snapshots,
+        summarize_native_scores,
+    )
+
+    cur_usable = _record(
+        run_id="run-cur",
+        task_id="fix-git",
+        instance_id="fix-git",
+        benchmark_id="terminal-bench",
+        slice_id="tier1-one",
+        adapter_id="terminal-bench-harbor",
+        primary_pass=False,
+        partial_score=0.0,
+        failure_class="model_wrong_solution",
+        counts_toward_pass_at_k=True,
+        egress_control="uncontrolled",
+        retrieval_audit="no_retrieval_observed",
+        adapter_metadata={"retrieval_audit_coverage": "usable"},
+    )
+    leg_missing = cur_usable.model_copy(
+        update={
+            "run_id": "run-leg",
+            "adapter_metadata": {},
+        }
+    )
+    cur_alert = cur_usable.model_copy(
+        update={
+            "run_id": "run-alert",
+            "retrieval_audit": "retrieval_observed",
+            "adapter_metadata": {"retrieval_audit_coverage": "usable"},
+        }
+    )
+
+    def _write_rows(path: Path, rows: list[EvidenceRecord]) -> None:
+        path.write_text("".join(r.model_dump_json() + "\n" for r in rows), encoding="utf-8")
+
+    def _extract_eval_time(markdown: str) -> str:
+        return next(
+            line.split("evaluation_time_exposure=", 1)[1]
+            for line in markdown.splitlines()
+            if "evaluation_time_exposure=" in line
+        )
+
+    ops = OperatorOperations()
+
+    # 1. Exact replay invariance: [1x, 1x], [3x, 1x], and [1x, 3x] agree across all surfaces.
+    for idx, (left_n, right_n) in enumerate(((1, 1), (3, 1), (1, 3))):
+        left_rows = [cur_usable] * left_n
+        right_rows = [leg_missing] * right_n
+        left_path = tmp_path / f"left-{idx}.jsonl"
+        right_path = tmp_path / f"right-{idx}.jsonl"
+        _write_rows(left_path, left_rows)
+        _write_rows(right_path, right_rows)
+
+        report_ctrl = _extract_eval_time(generate_evidence_report(left_rows + right_rows))
+        direct_ctrl = build_four_field_disclosure(left_rows + right_rows).exposure_controls[
+            "evaluation_time_exposure"
+        ]
+        diff_ctrl = ops.protocol_diff(left_path, right_path).disclosure["exposure_controls"][
+            "evaluation_time_exposure"
+        ]
+        assert report_ctrl.startswith("unverifiable")
+        assert "1/2 usable, 1/2 missing coverage metadata" in report_ctrl
+        assert direct_ctrl == report_ctrl
+        assert diff_ctrl == report_ctrl
+
+    # 2. Positive alert replay preserves alert and deduplicated 1/2 usable denominator.
+    alert_left = tmp_path / "alert-left.jsonl"
+    alert_right = tmp_path / "alert-right.jsonl"
+    alert_rows = [cur_alert] * 3
+    _write_rows(alert_left, alert_rows)
+    _write_rows(alert_right, [leg_missing])
+    alert_report = _extract_eval_time(generate_evidence_report([*alert_rows, leg_missing]))
+    alert_diff = ops.protocol_diff(alert_left, alert_right).disclosure["exposure_controls"][
+        "evaluation_time_exposure"
+    ]
+    assert alert_report.startswith("alert:")
+    assert "1/2 usable" in alert_report
+    assert alert_diff == alert_report
+
+    # 3. Two distinct physical launches of the same item remain independently counted (2/3 usable).
+    launch_1 = cur_usable.model_copy(
+        update={"logical_attempt_number": 1, "physical_launch_id": "trial-1"}
+    )
+    launch_2 = cur_usable.model_copy(
+        update={"logical_attempt_number": 2, "physical_launch_id": "trial-2"}
+    )
+    two_left = tmp_path / "two-launches.jsonl"
+    one_right = tmp_path / "one-legacy.jsonl"
+    _write_rows(two_left, [launch_1, launch_2])
+    _write_rows(one_right, [leg_missing])
+    two_report = _extract_eval_time(generate_evidence_report([launch_1, launch_2, leg_missing]))
+    two_diff = ops.protocol_diff(two_left, one_right).disclosure["exposure_controls"][
+        "evaluation_time_exposure"
+    ]
+    assert "2/3 usable" in two_report
+    assert two_diff == two_report
+
+    # 4. Conflicting duplicate attempt records are refused across all three entry points.
+    conflicting = cur_usable.model_copy(update={"latency_sec": cur_usable.latency_sec + 1.0})
+    conflict_left = tmp_path / "conflict-left.jsonl"
+    _write_rows(conflict_left, [cur_usable, conflicting])
+    with pytest.raises(EvidenceValidationError, match="conflicting duplicate attempt"):
+        ops.protocol_diff(conflict_left, one_right)
+    with pytest.raises(EvidenceValidationError, match="conflicting duplicate attempt"):
+        extract_run_protocol_snapshots([cur_usable, conflicting])
+    precomputed = summarize_native_scores([cur_usable])
+    with pytest.raises(EvidenceValidationError, match="conflicting duplicate attempt"):
+        build_four_field_disclosure([cur_usable, conflicting], summaries=precomputed)

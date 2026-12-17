@@ -1672,7 +1672,11 @@ def extract_run_protocol_snapshots(
     if not records:
         return ()
     deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
-    source_rows = deduped if not conflicts else list(records)
+    if conflicts:
+        raise EvidenceValidationError(
+            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
+        )
+    source_rows = deduped
     grouped: dict[tuple[str, tuple[object, ...]], list[EvidenceRecord]] = {}
     order: list[tuple[str, tuple[object, ...]]] = []
     for row in source_rows:
@@ -1874,6 +1878,12 @@ def build_four_field_disclosure(
     summaries: Sequence[RunNativeScoreSummary] | None = None,
 ) -> FourFieldDisclosure:
     """Build structured four-field disclosure (ADR-SV-05) with explicit unknowns."""
+    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+    if conflicts:
+        raise EvidenceValidationError(
+            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
+        )
+    records = deduped
     resolved_summaries = (
         tuple(summaries) if summaries is not None else summarize_native_scores(records)
     )
