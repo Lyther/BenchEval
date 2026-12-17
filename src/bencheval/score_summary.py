@@ -810,7 +810,7 @@ def _side_response_annotations(rows: Sequence[EvidenceRecord]) -> dict[str, obje
     }
 
 
-def _is_prelaunch_or_unlaunched_row(row: EvidenceRecord) -> bool:
+def is_prelaunch_or_unlaunched_record(row: EvidenceRecord) -> bool:
     """True when evidence establishes the row never launched an execution/request."""
     if eligible_for_pass_at_k(row):
         return False
@@ -871,11 +871,12 @@ def _row_physical_calls(row: EvidenceRecord) -> int | None:
     explicit_attempts = _row_explicit_attempts(row)
     if explicit_attempts is not None:
         return explicit_attempts
-    if _is_prelaunch_or_unlaunched_row(row):
+    if is_prelaunch_or_unlaunched_record(row):
         return 0
     if is_aggregate_evidence_record(row):
-        # Whole-slice aggregate evidence without independent request telemetry cannot
-        # establish transport-level physical call counts.
+        # Whole-slice aggregate evidence (including post-launch HLE/GPQA failures
+        # expanded across planned slots) without independent request telemetry
+        # cannot establish transport-level physical call counts.
         return None
     return 1
 
@@ -1499,7 +1500,7 @@ def _extract_group_execution_outcomes(group: Sequence[EvidenceRecord]) -> dict[s
         meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
         native = row.native_score if isinstance(row.native_score, Mapping) else {}
         is_elig = eligible_for_pass_at_k(row)
-        if _is_prelaunch_or_unlaunched_row(row):
+        if is_prelaunch_or_unlaunched_record(row):
             prelaunch_rejected += 1
             continue
 
@@ -1613,7 +1614,7 @@ def extract_run_protocol_snapshots(
             )
 
         exec_outcomes = _extract_group_execution_outcomes(group)
-        any_launched = not all(_is_prelaunch_or_unlaunched_row(r) for r in group)
+        any_launched = not all(is_prelaunch_or_unlaunched_record(r) for r in group)
         dispatch_src: ProtocolSource = "dispatched" if any_launched else "requested"
         observed_src: ProtocolSource = "observed" if any_launched else "requested"
 
@@ -1967,6 +1968,7 @@ __all__ = [
     "extract_run_protocol_snapshots",
     "format_native_score_line",
     "is_aggregate_evidence_record",
+    "is_prelaunch_or_unlaunched_record",
     "render_native_score_summary_markdown",
     "render_paired_accounting_markdown",
     "render_protocol_and_disclosure_markdown",

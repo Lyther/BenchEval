@@ -94,6 +94,10 @@ class HleDecodedJudgments:
     total_completion_tokens: int | None = None
     total_tokens: int | None = None
     max_completion_tokens_observed: int | None = None
+    reasoning_tokens_row_count: int = 0
+    total_reasoning_tokens: int | None = None
+    completion_tokens_at_limit_count: int | None = None
+    completion_tokens_at_limit_denominator: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -974,7 +978,12 @@ def _as_non_negative_int(value: object) -> int | None:
     return value
 
 
-def decode_hle_judged_bytes(raw: bytes, *, max_samples: int) -> HleDecodedJudgments:
+def decode_hle_judged_bytes(
+    raw: bytes,
+    *,
+    max_samples: int,
+    requested_max_completion_tokens: int | None = None,
+) -> HleDecodedJudgments:
     """Strictly decode an official HLE judged JSON artifact into safe counts.
 
     Shared between live scoring (`parse_hle_official_score`) and offline proof
@@ -1008,6 +1017,20 @@ def decode_hle_judged_bytes(raw: bytes, *, max_samples: int) -> HleDecodedJudgme
     total_tokens_sum = 0
     total_tokens_seen = 0
     max_completion_observed: int | None = None
+    reasoning_tokens_sum = 0
+    reasoning_tokens_seen = 0
+    at_limit_count = 0
+    at_limit_denom = 0
+    valid_cap = (
+        requested_max_completion_tokens
+        if (
+            requested_max_completion_tokens is not None
+            and not isinstance(requested_max_completion_tokens, bool)
+            and isinstance(requested_max_completion_tokens, int)
+            and requested_max_completion_tokens > 0
+        )
+        else None
+    )
 
     for item_id, row in parsed.items():
         if not isinstance(item_id, str) or not item_id.strip():
@@ -1048,7 +1071,14 @@ def decode_hle_judged_bytes(raw: bytes, *, max_samples: int) -> HleDecodedJudgme
             p_tok = _as_non_negative_int(usage.get("prompt_tokens"))
             c_tok = _as_non_negative_int(usage.get("completion_tokens"))
             t_tok = _as_non_negative_int(usage.get("total_tokens"))
-            if p_tok is not None or c_tok is not None or t_tok is not None:
+            details = usage.get("completion_tokens_details")
+            raw_reasoning = (
+                details.get("reasoning_tokens")
+                if isinstance(details, dict) and "reasoning_tokens" in details
+                else usage.get("reasoning_tokens")
+            )
+            r_tok = _as_non_negative_int(raw_reasoning)
+            if p_tok is not None or c_tok is not None or t_tok is not None or r_tok is not None:
                 usable_usage_rows += 1
                 if p_tok is not None:
                     prompt_tokens_sum += p_tok
@@ -1058,9 +1088,16 @@ def decode_hle_judged_bytes(raw: bytes, *, max_samples: int) -> HleDecodedJudgme
                     completion_tokens_seen += 1
                     if max_completion_observed is None or c_tok > max_completion_observed:
                         max_completion_observed = c_tok
+                    if valid_cap is not None:
+                        at_limit_denom += 1
+                        if c_tok >= valid_cap:
+                            at_limit_count += 1
                 if t_tok is not None:
                     total_tokens_sum += t_tok
                     total_tokens_seen += 1
+                if r_tok is not None:
+                    reasoning_tokens_sum += r_tok
+                    reasoning_tokens_seen += 1
 
     if total != max_samples:
         raise BenchEvalError(
@@ -1080,6 +1117,10 @@ def decode_hle_judged_bytes(raw: bytes, *, max_samples: int) -> HleDecodedJudgme
         total_completion_tokens=completion_tokens_sum if completion_tokens_seen > 0 else None,
         total_tokens=total_tokens_sum if total_tokens_seen > 0 else None,
         max_completion_tokens_observed=max_completion_observed,
+        reasoning_tokens_row_count=reasoning_tokens_seen,
+        total_reasoning_tokens=reasoning_tokens_sum if reasoning_tokens_seen > 0 else None,
+        completion_tokens_at_limit_count=at_limit_count if at_limit_denom > 0 else None,
+        completion_tokens_at_limit_denominator=at_limit_denom,
     )
 
 
@@ -1139,6 +1180,7 @@ def parse_hle_official_score(
     work_dir: Path | None = None,
     judged_path: Path | None = None,
     judged_dir_fd: int | None = None,
+    requested_max_completion_tokens: int | None = None,
 ) -> HleOfficialScore | None:
     """Parse the current run's official judged artifact into accuracy.
 
@@ -1180,7 +1222,11 @@ def parse_hle_official_score(
         except OSError:
             continue
         try:
-            decoded = decode_hle_judged_bytes(raw, max_samples=max_samples)
+            decoded = decode_hle_judged_bytes(
+                raw,
+                max_samples=max_samples,
+                requested_max_completion_tokens=requested_max_completion_tokens,
+            )
         except BenchEvalError:
             return None
         return HleOfficialScore(
@@ -1437,15 +1483,34 @@ def run_hle_slice(
         prediction_cmd_launched: tuple[str, ...] | None = None
         judge_cmd_launched: tuple[str, ...] | None = None
         launched_cap: int | None = None
+        prediction_completed = False
+        judge_launched = False
+        last_phase: str | None = None
+        prediction_returncode: int | None = None
+        judge_returncode: int | None = None
 
-        def _post_launch_meta(cmd: Sequence[str]) -> dict[str, str]:
-            out = {"hle_command": " ".join(cmd)}
+        def _post_launch_meta(
+            cmd: Sequence[str],
+            *,
+            failed_phase: str | None = None,
+        ) -> dict[str, str]:
+            out = {
+                "hle_command": " ".join(cmd),
+                "hle_prediction_completed": "true" if prediction_completed else "false",
+                "hle_judge_launched": "true" if judge_launched else "false",
+            }
             if prediction_cmd_launched is not None:
                 out["hle_prediction_command"] = " ".join(prediction_cmd_launched)
             if launched_cap is not None:
                 out["hle_requested_max_completion_tokens"] = str(launched_cap)
             if judge_cmd_launched is not None:
                 out["hle_judge_command"] = " ".join(judge_cmd_launched)
+            if prediction_returncode is not None:
+                out["hle_prediction_returncode"] = str(prediction_returncode)
+            if judge_returncode is not None:
+                out["hle_judge_returncode"] = str(judge_returncode)
+            if failed_phase is not None:
+                out["hle_failed_phase"] = failed_phase
             return out
 
         # Capture provenance before executing the harness; the post-run re-check
@@ -1455,13 +1520,14 @@ def run_hle_slice(
         cwd = paths.work_dir
 
         for index, command in enumerate(commands):
+            phase_name = "predict" if index == 0 else "judge"
             remaining = remaining_timeout_sec(deadline, now_monotonic=clock())
             if remaining <= 0:
                 raise AdapterFailureError(
                     f"hle harness timed out after {wall}s",
                     failure_label="runtime_budget_exceeded",
                     latency_sec=total_latency,
-                    adapter_metadata=_post_launch_meta(command),
+                    adapter_metadata=_post_launch_meta(command, failed_phase=phase_name),
                 )
             if index == 0:
                 prediction_cmd_launched = tuple(command)
@@ -1474,7 +1540,20 @@ def run_hle_slice(
                     )
             elif index == 1:
                 judge_cmd_launched = tuple(command)
-            cli = runner(command, cwd=cwd, timeout_sec=remaining, env=phase_envs[index])
+                judge_launched = True
+            last_phase = phase_name
+            try:
+                cli = runner(command, cwd=cwd, timeout_sec=remaining, env=phase_envs[index])
+            except AdapterFailureError as exc:
+                raise AdapterFailureError(
+                    str(exc),
+                    failure_label=exc.failure_label,
+                    latency_sec=total_latency + exc.latency_sec,
+                    adapter_metadata={
+                        **exc.adapter_metadata,
+                        **_post_launch_meta(command, failed_phase=phase_name),
+                    },
+                ) from exc
             work_identity_error = dir_identity_error(
                 work_fd,
                 paths.work_dir,
@@ -1485,7 +1564,7 @@ def run_hle_slice(
                     work_identity_error,
                     failure_label="evidence_corrupt",
                     latency_sec=total_latency + cli.latency_sec,
-                    adapter_metadata=_post_launch_meta(cli.command),
+                    adapter_metadata=_post_launch_meta(cli.command, failed_phase=phase_name),
                 )
             if datasets_cache_fd is not None:
                 cache_identity_error = dir_identity_error(
@@ -1498,14 +1577,14 @@ def run_hle_slice(
                         cache_identity_error,
                         failure_label="evidence_corrupt",
                         latency_sec=total_latency + cli.latency_sec,
-                        adapter_metadata=_post_launch_meta(cli.command),
+                        adapter_metadata=_post_launch_meta(cli.command, failed_phase=phase_name),
                     )
                 if pinned_identity is None or datasets_cache_manifest is None:
                     raise AdapterFailureError(
                         "hle datasets cache identity was not captured before launch",
                         failure_label="evidence_corrupt",
                         latency_sec=total_latency + cli.latency_sec,
-                        adapter_metadata=_post_launch_meta(cli.command),
+                        adapter_metadata=_post_launch_meta(cli.command, failed_phase=phase_name),
                     )
                 cache_content_error = _hle_materialized_cache_manifest_error(
                     datasets_cache=datasets_cache,
@@ -1518,7 +1597,7 @@ def run_hle_slice(
                         cache_content_error,
                         failure_label="evidence_corrupt",
                         latency_sec=total_latency + cli.latency_sec,
-                        adapter_metadata=_post_launch_meta(cli.command),
+                        adapter_metadata=_post_launch_meta(cli.command, failed_phase=phase_name),
                     )
             stdout_parts.append(cli.stdout)
             stderr_parts.append(cli.stderr)
@@ -1526,6 +1605,10 @@ def run_hle_slice(
             last_rc = cli.returncode
             last_cmd = cli.command
             last_cli = cli
+            if index == 0:
+                prediction_returncode = cli.returncode
+            elif index == 1:
+                judge_returncode = cli.returncode
             if cli.returncode != 0:
                 break
             if index == 0:
@@ -1538,9 +1621,10 @@ def run_hle_slice(
                         latency_sec=total_latency,
                         adapter_metadata={
                             **exc.adapter_metadata,
-                            **_post_launch_meta(cli.command),
+                            **_post_launch_meta(cli.command, failed_phase="predict"),
                         },
                     ) from exc
+                prediction_completed = True
 
         copy_error = _hle_script_copies_digest_error(copies, expected_copy_digests)
         if copy_error is not None:
@@ -1593,6 +1677,7 @@ def run_hle_slice(
             work_dir=paths.work_dir,
             judged_path=paths.judged_path,
             judged_dir_fd=work_fd,
+            requested_max_completion_tokens=launched_cap,
         )
         accepted_post_artifact_failure = _is_known_post_artifact_small_slice_calibration_failure(
             cli=last_cli,
@@ -1676,10 +1761,13 @@ def run_hle_slice(
                 latency_sec=total_latency,
                 adapter_metadata=_post_launch_meta(last_cmd),
             )
+        failed_phase_for_meta = (
+            last_phase if (last_rc != 0 and not accepted_post_artifact_failure) else None
+        )
         meta = {
             "adapter_id": HLE_ADAPTER_ID,
             "harness_kind": "hle-native",
-            **_post_launch_meta(last_cmd),
+            **_post_launch_meta(last_cmd, failed_phase=failed_phase_for_meta),
             "interpretation": "adapter_smoke",
             "score_source": "official" if official is not None else "missing",
             "evidence_shape": "aggregate_slice",
@@ -1704,12 +1792,19 @@ def run_hle_slice(
             )
         native: dict[str, object] = {
             "returncode": last_rc,
+            "last_phase": last_phase,
+            "prediction_completed": prediction_completed,
+            "judge_launched": judge_launched,
             "planned_sample_slots": len(plan.instances),
             "work_dir": str(paths.work_dir),
             "effective_model_id": hle_effective_model_ids(plan)[0],
             "judge_model_id": plan.judge_model_id,
             "effective_judge_model_id": hle_effective_model_ids(plan)[1],
         }
+        if prediction_returncode is not None:
+            native["prediction_returncode"] = prediction_returncode
+        if judge_returncode is not None:
+            native["judge_returncode"] = judge_returncode
         if launched_cap is not None:
             native["requested_max_completion_tokens"] = launched_cap
         outcome_token_usage: dict[str, int] | None = None
@@ -1730,6 +1825,14 @@ def run_hle_slice(
                 )
                 native["missing_response_count"] = dec.missing_response_count
                 native["usable_usage_row_count"] = dec.usable_usage_row_count
+                native["reasoning_tokens_row_count"] = dec.reasoning_tokens_row_count
+                native["completion_tokens_at_limit_denominator"] = (
+                    dec.completion_tokens_at_limit_denominator
+                )
+                meta["hle_response_non_empty_count"] = str(dec.non_empty_response_count)
+                meta["hle_response_empty_count"] = str(dec.empty_or_whitespace_response_count)
+                meta["hle_response_missing_count"] = str(dec.missing_response_count)
+                meta["hle_usage_rows_present"] = str(dec.usable_usage_row_count)
                 if dec.usable_usage_row_count > 0:
                     tu: dict[str, int] = {}
                     if dec.total_prompt_tokens is not None:
@@ -1737,6 +1840,7 @@ def run_hle_slice(
                         tu["input_tokens"] = dec.total_prompt_tokens
                     if dec.total_completion_tokens is not None:
                         native["total_completion_tokens"] = dec.total_completion_tokens
+                        meta["hle_completion_tokens_sum"] = str(dec.total_completion_tokens)
                         tu["output_tokens"] = dec.total_completion_tokens
                     if dec.total_tokens is not None:
                         native["total_tokens"] = dec.total_tokens
@@ -1744,6 +1848,22 @@ def run_hle_slice(
                     if dec.max_completion_tokens_observed is not None:
                         native["max_completion_tokens_observed"] = (
                             dec.max_completion_tokens_observed
+                        )
+                    if dec.total_reasoning_tokens is not None:
+                        native["total_reasoning_tokens"] = dec.total_reasoning_tokens
+                        meta["hle_reasoning_tokens_sum"] = str(dec.total_reasoning_tokens)
+                        meta["hle_reasoning_tokens_rows_present"] = str(
+                            dec.reasoning_tokens_row_count
+                        )
+                    if dec.completion_tokens_at_limit_count is not None:
+                        native["completion_tokens_at_limit_count"] = (
+                            dec.completion_tokens_at_limit_count
+                        )
+                        meta["hle_completion_tokens_at_limit_count"] = str(
+                            dec.completion_tokens_at_limit_count
+                        )
+                        meta["hle_completion_tokens_at_limit_denominator"] = str(
+                            dec.completion_tokens_at_limit_denominator
                         )
                     outcome_token_usage = tu or None
         if accepted_post_artifact_failure:

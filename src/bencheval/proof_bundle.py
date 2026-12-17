@@ -1279,11 +1279,62 @@ def explain_private_proof(
                 records[0].native_score if isinstance(records[0].native_score, Mapping) else {}
             )
             req_cap, req_cap_status = _requested_hle_budget_info(plan, first_meta, first_native)
+            failed_phase = _optional_str_val(first_meta.get("hle_failed_phase"))
+            judge_launched_flag = first_meta.get("hle_judge_launched")
+            pred_completed_flag = first_meta.get("hle_prediction_completed")
+            last_cmd_str = _optional_str_val(first_meta.get("hle_command")) or ""
+            judge_cmd_str = _optional_str_val(first_meta.get("hle_judge_command"))
+            pred_cmd_str = _optional_str_val(first_meta.get("hle_prediction_command"))
+
+            # Attribute nonzero return codes strictly to the phase that actually ran.
+            raw_judge_rc = first_native.get("judge_returncode")
+            raw_pred_rc = first_native.get("prediction_returncode")
             raw_rc = first_native.get("returncode")
-            judge_rc = raw_rc if isinstance(raw_rc, int) and not isinstance(raw_rc, bool) else None
+            int_raw_rc = (
+                raw_rc if isinstance(raw_rc, int) and not isinstance(raw_rc, bool) else None
+            )
+            judge_ran = (
+                judge_launched_flag == "true"
+                or first_native.get("judge_launched") is True
+                or judge_cmd_str is not None
+                or failed_phase == "judge"
+                or "run_judge_results.py" in last_cmd_str
+            )
+            pred_only_failure = (
+                judge_launched_flag == "false"
+                or first_native.get("judge_launched") is False
+                or failed_phase == "predict"
+                or (
+                    not judge_ran
+                    and (
+                        "run_model_predictions.py" in last_cmd_str
+                        or (pred_cmd_str is not None and judge_cmd_str is None)
+                    )
+                )
+            )
+            if isinstance(raw_judge_rc, int) and not isinstance(raw_judge_rc, bool):
+                judge_rc: int | None = raw_judge_rc
+            elif pred_only_failure:
+                judge_rc = None
+            elif judge_ran:
+                judge_rc = int_raw_rc
+            else:
+                judge_rc = int_raw_rc if int_raw_rc is not None and not pred_only_failure else None
+
+            if isinstance(raw_pred_rc, int) and not isinstance(raw_pred_rc, bool):
+                pred_rc: int | None = raw_pred_rc
+            elif pred_only_failure:
+                pred_rc = int_raw_rc
+            else:
+                pred_rc = None
+
             reasons = list(summary.reason_codes)
-            if judge_rc is not None and judge_rc != 0:
+            if pred_rc is not None and pred_rc != 0:
+                reasons.append("nonzero_prediction_exit_unscored")
+            elif judge_rc is not None and judge_rc != 0:
                 reasons.append("nonzero_judge_exit_unscored")
+            elif failed_phase is not None:
+                reasons.append(f"{failed_phase}_phase_failed_unscored")
             elif len(records) == planned_slots and not is_bound_aggregate_population(plan, records):
                 reasons.append("prelaunch_or_launch_failure")
             return ProofExplanation(
@@ -1329,6 +1380,18 @@ def explain_private_proof(
                     "hle_dataset": _optional_str_val(first_meta.get("hle_dataset")),
                     "requested_max_completion_tokens": req_cap,
                     "requested_max_completion_tokens_status": req_cap_status,
+                    "failed_phase": failed_phase,
+                    "prediction_completed": (
+                        True
+                        if pred_completed_flag == "true"
+                        else (False if pred_completed_flag == "false" else None)
+                    ),
+                    "judge_launched": (
+                        True
+                        if judge_launched_flag == "true"
+                        else (False if judge_launched_flag == "false" else None)
+                    ),
+                    "prediction_returncode": pred_rc,
                     "judge_returncode": judge_rc,
                     "judge_exit_interpretation": None,
                     "calibration_exception_verified": False,
@@ -1380,11 +1443,13 @@ def explain_private_proof(
             raise BenchEvalError(
                 f"referenced HLE judged artifact is not in verified inventory: {vpath}",
             )
+        req_cap, req_cap_status = _requested_hle_budget_info(plan, rec_meta, native)
         judged_entry = entries[vpath]
         judged_bytes = _read_verified_nested(dir_fd, vpath, judged_entry)
         decoded: HleDecodedJudgments = decode_hle_judged_bytes(
             judged_bytes,
             max_samples=planned_slots,
+            requested_max_completion_tokens=req_cap,
         )
 
         # Reconcile decoded native authority against recorded evidence fields.
@@ -1466,7 +1531,6 @@ def explain_private_proof(
             stderr_sha256 = f"{PROOF_ID_PREFIX}{stderr_entry.sha256}"
             stderr_scope_note = _STDERR_COMBINED_SCOPE_NOTE
 
-        req_cap, req_cap_status = _requested_hle_budget_info(plan, rec_meta, native)
         whole_outcome: Literal["passed", "failed", "no_verdict"] = (
             "passed" if record.primary_pass else "failed"
         )
@@ -1511,6 +1575,12 @@ def explain_private_proof(
                 "total_completion_tokens": decoded.total_completion_tokens,
                 "total_tokens": decoded.total_tokens,
                 "max_completion_tokens_observed": decoded.max_completion_tokens_observed,
+                "reasoning_tokens_row_count": decoded.reasoning_tokens_row_count,
+                "total_reasoning_tokens": decoded.total_reasoning_tokens,
+                "completion_tokens_at_limit_count": decoded.completion_tokens_at_limit_count,
+                "completion_tokens_at_limit_denominator": (
+                    decoded.completion_tokens_at_limit_denominator
+                ),
             },
             protocol_capture={
                 "harness_version": _optional_str_val(rec_meta.get("harness_version")),

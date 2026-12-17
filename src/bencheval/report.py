@@ -24,6 +24,7 @@ from bencheval.runtime_compare import (
 )
 from bencheval.score_summary import (
     is_aggregate_evidence_record,
+    is_prelaunch_or_unlaunched_record,
     render_native_score_summary_markdown,
     render_protocol_and_disclosure_markdown,
     summarize_native_scores,
@@ -262,7 +263,15 @@ def generate_evidence_report(
         s.evidence_shape == "prelaunch_or_unscored" for s in native_summaries
     )
 
+    all_unlaunched = bool(records) and all(is_prelaunch_or_unlaunched_record(r) for r in records)
+
     if all_aggregate and all_prelaunch_or_unscored:
+        slots_line = (
+            f"- Planned slots (prelaunch / unscored): {len(records)} (0 executed attempts)"
+            if all_unlaunched
+            else f"- Planned slots (launched / unscored): {len(records)} "
+            "(execution failed before scoring)"
+        )
         summary_lines = [
             "# BenchEval Evidence Report",
             "",
@@ -270,7 +279,7 @@ def generate_evidence_report(
             "## Summary",
             "",
             f"- Runs: {len(run_ids)}",
-            f"- Planned slots (prelaunch / unscored): {len(records)} (0 executed attempts)",
+            slots_line,
             f"- Eligible attempts: 0 (excluded: {excluded_count})",
             pass_rate_line,
             avg_partial_line,
