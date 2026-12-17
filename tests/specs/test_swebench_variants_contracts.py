@@ -214,3 +214,96 @@ def test_materialize_and_verify_swe_three_way_oracle_local(tmp_path: Path) -> No
     assert proof.canonical_gold_on_mutated_failed is True
     assert proof.mutated_gold_on_mutated is True
     assert proof.all_passed is True
+
+
+def test_swe_patch_derivation_preserves_docstring_context_and_static_all_exports(
+    tmp_path: Path,
+) -> None:
+    """T2-F001: patch derivation matches AST-renamed trees and rewrites static __all__."""
+    # Case 1: Docstring mention of renamed class inside patch hunk context + static __all__
+    repo = tmp_path / "canon_t2"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "tests").mkdir(parents=True)
+
+    (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pkg" / "mod.py").write_text(
+        "__all__ = ['ExportedValidator', 'check_val']\n"
+        "\n"
+        "class ExportedValidator:\n"
+        '    """Use ExportedValidator to validate tokens."""\n'
+        "    suffix_ok = False\n"
+        "\n"
+        "def check_val(s: str) -> bool:\n"
+        "    return ExportedValidator.suffix_ok or s.isalpha()\n",
+        encoding="utf-8",
+    )
+    (repo / "tests" / "test_mod.py").write_text(
+        "from pkg.mod import *\n"
+        "\n"
+        "def test_wildcard_and_behavior():\n"
+        "    assert check_val('abc') is True\n",
+        encoding="utf-8",
+    )
+
+    _git_exec(repo, "init")
+    _git_exec(repo, "config", "user.name", "Test")
+    _git_exec(repo, "config", "user.email", "test@local")
+    _git_exec(repo, "add", "-A")
+    _git_exec(repo, "commit", "-m", "init")
+
+    # Derive real git unified diffs (docstring mentioning ExportedValidator sits in hunk context).
+    mod_file = repo / "pkg" / "mod.py"
+    orig_mod = mod_file.read_text(encoding="utf-8")
+    mod_file.write_text(orig_mod.replace("suffix_ok = False", "suffix_ok = True"), encoding="utf-8")
+    gold_patch = _git_exec(repo, "diff")
+    mod_file.write_text(orig_mod, encoding="utf-8")
+
+    test_file = repo / "tests" / "test_mod.py"
+    orig_test = test_file.read_text(encoding="utf-8")
+    test_file.write_text(
+        orig_test + "    assert ExportedValidator.suffix_ok is True\n", encoding="utf-8"
+    )
+    test_patch = _git_exec(repo, "diff")
+    test_file.write_text(orig_test, encoding="utf-8")
+
+    mut_dir = tmp_path / "mut_t2"
+    manifest = materialize_swe_alpha_variant(
+        repo_dir=repo,
+        output_dir=mut_dir,
+        instance_id="demo__t2-1",
+        repo_name="demo/t2",
+        symbols=["ExportedValidator", "check_val"],
+        gold_patch=gold_patch,
+        test_patch=test_patch,
+        problem_statement="Fix ExportedValidator",
+        seed="t2-f001-seed",
+    )
+    renamed_cls = manifest.symbol_map["ExportedValidator"]
+    renamed_fn = manifest.symbol_map["check_val"]
+    mod_src = (mut_dir / "repo" / "pkg" / "mod.py").read_text(encoding="utf-8")
+    assert f"__all__ = ['{renamed_cls}', '{renamed_fn}']" in mod_src
+    assert '"""Use ExportedValidator to validate tokens."""' in mod_src
+
+    _git_exec(
+        mut_dir / "repo",
+        "apply",
+        "--check",
+        "--whitespace=nowarn",
+        str((mut_dir / "mutated_gold.patch").resolve()),
+    )
+
+    proof = verify_swe_three_way_oracle_local(
+        canonical_repo=repo,
+        mutated_dir=mut_dir,
+        test_cmd=[sys.executable, "-m", "pytest", "-q", "tests/test_mod.py"],
+    )
+    assert proof.all_passed is True
+
+    # Case 2: Dynamic __all__ is refused when target symbols are renamed.
+    dynamic_src = (
+        "class ExportedValidator:\n"
+        "    pass\n"
+        "__all__ = [name for name in globals() if not name.startswith('_')]\n"
+    )
+    with pytest.raises(BenchEvalError, match="dynamic __all__"):
+        rename_python_source_tokens(dynamic_src, {"ExportedValidator": "Sym_123456"})
