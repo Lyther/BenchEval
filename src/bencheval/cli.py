@@ -498,8 +498,16 @@ def _compare_run(args: argparse.Namespace) -> int:
     )
 
     try:
+        from bencheval.score_summary import require_per_instance_comparison_unit
+
         baseline = read_evidence_jsonl(Path(args.baseline))
         current = read_evidence_jsonl(Path(args.current))
+        require_per_instance_comparison_unit(
+            baseline,
+            current,
+            baseline_label=str(args.baseline),
+            current_label=str(args.current),
+        )
         output_path = Path(args.output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         mode = getattr(args, "mode", "auto")

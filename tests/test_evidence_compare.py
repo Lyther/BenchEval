@@ -440,3 +440,122 @@ def test_modern_same_model_compare_rejects_rebound_model_binding_or_api_model(
         )
         == 1
     )
+
+
+def test_sv1_adr_sv02_refuses_whole_slice_aggregate_comparisons_everywhere(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from bencheval.application import OperatorOperations
+    from bencheval.cli import main
+    from bencheval.model_compare import compare_model_evidence
+    from bencheval.product_compare import compare_product_evidence
+    from bencheval.runtime_compare import compare_runtime_evidence
+
+    hle_a = EvidenceRecord(
+        run_id="hle-a",
+        task_id="hle-smoke-aggregate",
+        instance_id="hle-smoke-aggregate",
+        model_id="gpt-5.2-2025-12-11",
+        execution_profile="E3",
+        backend="inspect",
+        primary_pass=False,
+        partial_score=0.5,
+        cost_usd=0.0,
+        latency_sec=10.0,
+        artifact_paths=[],
+        verifier_log_path=None,
+        created_at=datetime(2026, 8, 26, tzinfo=UTC),
+        benchmark_id="hle",
+        benchmark_version="hle@5a81a4c7271a2a2a+data-6d0ee0602e8aea6b",
+        slice_id="smoke",
+        adapter_id="hle",
+        harness_kind="hle-native",
+        harness_version="hle@73ae974",
+        provider_id="bytellm",
+        provider_config_hash="sha256:p",
+        judge_model_id="gpt-5.3-chat-2026-03-03",
+        interpretation_label="adapter_smoke",
+        verifier_integrity_label="native",
+        counts_toward_pass_at_k=True,
+        native_score={"accuracy": 0.5, "correct": 1, "total": 2, "planned_sample_slots": 2},
+        adapter_metadata={"evidence_shape": "aggregate_slice"},
+    )
+    hle_b = hle_a.model_copy(
+        update={
+            "run_id": "hle-b",
+            "partial_score": 0.0,
+            "native_score": {"accuracy": 0.0, "correct": 0, "total": 2, "planned_sample_slots": 2},
+        }
+    )
+    hle_missing_shape = hle_b.model_copy(update={"adapter_metadata": {}})
+    per_instance_row = EvidenceRecord(
+        run_id="tb-1",
+        task_id="fix-git",
+        instance_id="fix-git",
+        model_id="kimi-k2.7-code",
+        execution_profile="E2",
+        backend="harbor",
+        primary_pass=True,
+        partial_score=1.0,
+        cost_usd=0.0,
+        latency_sec=1.0,
+        artifact_paths=[],
+        verifier_log_path=None,
+        created_at=datetime(2026, 8, 26, tzinfo=UTC),
+        benchmark_id="terminal-bench",
+        slice_id="tier1-one",
+        adapter_id="terminal-bench-harbor",
+    )
+
+    for left, right in [
+        ([hle_a], [hle_b]),
+        ([hle_a], [hle_missing_shape]),
+        ([hle_a], [per_instance_row]),
+    ]:
+        with pytest.raises(ComparisonError, match="unsupported comparison unit"):
+            compare_evidence_runs(left, right)
+        with pytest.raises(ComparisonError, match="unsupported comparison unit"):
+            compare_model_evidence(left, right)
+        with pytest.raises(ComparisonError, match="unsupported comparison unit"):
+            compare_runtime_evidence(left, right)
+        with pytest.raises(ComparisonError, match="unsupported comparison unit"):
+            compare_product_evidence(left, right)
+
+    sink = JsonlEvidenceSink()
+    p_a = tmp_path / "hle-a.jsonl"
+    p_b = tmp_path / "hle-b.jsonl"
+    sink.append_jsonl(p_a, hle_a)
+    sink.append_jsonl(p_b, hle_b)
+
+    for mode in ("auto", "product"):
+        out_path = tmp_path / f"out-{mode}.json"
+        code = main(
+            [
+                "compare",
+                str(p_a),
+                str(p_b),
+                "--mode",
+                mode,
+                "--format",
+                "json",
+                "--output",
+                str(out_path),
+            ]
+        )
+        assert code == 1
+        assert not out_path.exists()
+        err = capsys.readouterr().err
+        assert "unsupported comparison unit" in err
+        assert "bencheval report" in err
+
+    console_out = tmp_path / "console-cmp.json"
+    with pytest.raises(ComparisonError, match="unsupported comparison unit"):
+        OperatorOperations().compare(
+            p_a,
+            p_b,
+            console_out,
+            output_format="json",
+            mode="auto",
+        )
+    assert not console_out.exists()

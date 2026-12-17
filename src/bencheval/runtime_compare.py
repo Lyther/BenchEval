@@ -20,6 +20,7 @@ from bencheval.provenance_gates import (
     is_provisional_benchmark_version,
     is_uncaptured_harness_version,
 )
+from bencheval.score_summary import require_per_instance_comparison_unit
 from bencheval.stats import paired_diff_ci, wilson
 
 
@@ -230,6 +231,7 @@ def assess_runtime_comparison_validity(
 ) -> ComparisonValidityVerdict:
     if not baseline or not current:
         raise ComparisonError("baseline and current evidence must be non-empty")
+    require_per_instance_comparison_unit(baseline, current)
 
     reasons: list[str] = []
     caveats: list[str] = []

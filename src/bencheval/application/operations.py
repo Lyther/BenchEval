@@ -115,7 +115,11 @@ from bencheval.runtime_compare import (
     render_runtime_comparison_markdown,
 )
 from bencheval.runtime_registry import load_runtime_catalog
-from bencheval.score_summary import format_native_score_line, summarize_native_scores
+from bencheval.score_summary import (
+    format_native_score_line,
+    require_per_instance_comparison_unit,
+    summarize_native_scores,
+)
 from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
 from bencheval.swebench_adapter import SWEBENCH_ADAPTER_ID, default_swebench_process_runner
 
@@ -1081,6 +1085,12 @@ class OperatorOperations:
             pricing_sheet = _parse_pricing_text(pricing_text, source=str(pricing_path))
         baseline = _read_console_evidence(baseline_path, role="baseline evidence")
         current = _read_console_evidence(current_path, role="current evidence")
+        require_per_instance_comparison_unit(
+            baseline,
+            current,
+            baseline_label=str(baseline_path),
+            current_label=str(current_path),
+        )
         if mode == "product":
             result = compare_product_evidence(
                 baseline,

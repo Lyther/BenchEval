@@ -18,6 +18,7 @@ from bencheval.provenance_gates import (
     is_provisional_benchmark_version,
     is_uncaptured_harness_version,
 )
+from bencheval.score_summary import require_per_instance_comparison_unit
 
 EvidenceKey = tuple[str, str, str]
 
@@ -281,6 +282,8 @@ def compare_evidence_runs(
 ) -> EvidenceComparisonReport:
     if mode not in ("auto", "legacy", "runtime", "model"):
         raise ComparisonError(f"unknown compare mode: {mode!r}")
+    if baseline and current:
+        require_per_instance_comparison_unit(baseline, current)
     from bencheval.model_compare import is_model_comparison_evidence
     from bencheval.runtime_compare import (
         is_dual_axis_comparison_drift,
@@ -306,6 +309,7 @@ def compare_evidence_runs(
         raise ComparisonError("baseline evidence must be non-empty")
     if not current:
         raise ComparisonError("current evidence must be non-empty")
+    require_per_instance_comparison_unit(baseline, current)
 
     base_index = _index_records(baseline)
     cur_index = _index_records(current)

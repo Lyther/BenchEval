@@ -30,6 +30,7 @@ from bencheval.provenance_gates import (
     is_uncaptured_harness_version,
 )
 from bencheval.runtime_compare import _axis_values, _instance_key
+from bencheval.score_summary import require_per_instance_comparison_unit
 from bencheval.stats import (
     aggregate_pass_hat_k,
     deduplicate_attempt_records,
@@ -250,6 +251,7 @@ def assess_product_comparison_validity(
     """Validate paired provenance and constant per-side stacks for product comparison."""
     if not baseline or not current:
         raise ComparisonError("baseline and current evidence must be non-empty")
+    require_per_instance_comparison_unit(baseline, current)
 
     reasons: list[str] = []
     caveats: list[str] = []

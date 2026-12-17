@@ -25,6 +25,7 @@ from bencheval.runtime_compare import (
     _instance_key,
     _pass_rate_ci_on_shared_instances,
 )
+from bencheval.score_summary import require_per_instance_comparison_unit
 from bencheval.stats import paired_diff_ci
 
 
@@ -144,6 +145,7 @@ def assess_model_comparison_validity(
     baseline: list[EvidenceRecord],
     current: list[EvidenceRecord],
 ) -> ModelComparisonValidityVerdict:
+    require_per_instance_comparison_unit(baseline, current)
     reasons: list[str] = []
     caveats: list[str] = []
 
