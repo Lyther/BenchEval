@@ -112,6 +112,7 @@ def test_review_and_readiness_residue_is_gitignored() -> None:
             "check-ignore",
             "-v",
             ".agent-surface/readiness/example/readiness.json",
+            ".archify/explainer-example/index.html",
             ".review_state_r2.md",
         ],
         cwd=REPO,
@@ -121,6 +122,7 @@ def test_review_and_readiness_residue_is_gitignored() -> None:
     )
     assert probe.returncode == 0
     assert ".agent-surface/" in probe.stdout
+    assert ".archify/" in probe.stdout
     assert ".review_state*.md" in probe.stdout
 
 
