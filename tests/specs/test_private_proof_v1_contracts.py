@@ -1551,3 +1551,95 @@ def test_sv13_proof_explain_rejects_legacy_proof_without_run_plan(tmp_path: Path
     assert verify_private_proof(exported.root) == exported.proof_id
     with pytest.raises(BenchEvalError, match=r"legacy_unverifiable|complete proof"):
         explain_private_proof(exported.root)
+
+
+@pytest.mark.parametrize("change", ["aligned", "judge", "cap"])
+def test_fsv02_hle_proof_explain_and_registration_reconcile_judge_and_budget(
+    tmp_path: Path,
+    change: str,
+) -> None:
+    """F-SV-02: contradictory HLE judge or requested budget fails proof explain and registration."""
+    from bencheval.application import OperatorOperations
+    from bencheval.proof_bundle import _write_inventory
+    from tests.specs.test_remaining_live_registration_contracts import _register_passed
+
+    judged = {f"q{i}": {"response": "ans", "judge_response": {"correct": "yes"}} for i in (1, 2)}
+    p, _ = _export_hle_scored_proof(
+        tmp_path / "proof-src",
+        run_id="fsv02-run",
+        judged_raw=json.dumps(judged).encode("utf-8"),
+        correct=2,
+        total=2,
+        returncode=0,
+        judge_exit_interpretation=None,
+        stderr_text="",
+        historical_unknown_cap=False,
+    )
+    ev_in_proof = p / "evidence.jsonl"
+    row = json.loads(ev_in_proof.read_text(encoding="utf-8"))
+    if change == "judge":
+        row["judge_model_id"] = "glm-5.2"
+        row["adapter_metadata"]["judge_model_id"] = "glm-5.2"
+        row["native_score"]["judge_model_id"] = "glm-5.2"
+    elif change == "cap":
+        row["native_score"]["requested_max_completion_tokens"] = 16384
+    ev_in_proof.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    digest = _write_inventory(p)
+
+    if change == "aligned":
+        explained = explain_private_proof(p, expected_proof_id=digest)
+        assert explained.score_status == "verified"
+        assert explained.native_correct == 2
+    else:
+        with pytest.raises(BenchEvalError, match=r"disagrees"):
+            explain_private_proof(p, expected_proof_id=digest)
+
+    # Also verify CLI and Console passed registration enforce judge & cap identically.
+    reg_row = json.loads(ev_in_proof.read_text(encoding="utf-8"))
+    reg_row["benchmark_version"] = "hle@5a81a4c7271a2a2a+data-6d0ee0602e8aea6b"
+    reg_row["harness_version"] = reg_row["adapter_metadata"]["harness_version"]
+    reg_row["adapter_metadata"]["benchmark_version"] = reg_row["benchmark_version"]
+    reg_row["provider_config_hash"] = "sha256:" + "2" * 64
+    reg_row["artifact_paths"] = [str(p / a) for a in reg_row["artifact_paths"]]
+    reg_row["verifier_log_path"] = str(p / reg_row["verifier_log_path"])
+    reg_row["adapter_metadata"]["producer_content_sha256"] = "sha256:" + "1" * 64
+    if change == "cap":
+        reg_row["adapter_metadata"]["hle_requested_max_completion_tokens"] = "16384"
+    reg_ev = tmp_path / "reg.jsonl"
+    reg_ev.write_text(json.dumps(reg_row) + "\n", encoding="utf-8")
+
+    for entry in ("cli", "console"):
+        manifest = tmp_path / f"manifest-{entry}.jsonl"
+        if entry == "cli":
+            ok = (
+                _register_passed(
+                    manifest=manifest,
+                    evidence=reg_ev,
+                    benchmark="hle",
+                    slice_id="smoke",
+                    run_id=reg_row["run_id"],
+                    model_id=reg_row["model_id"],
+                    runtime_id=None,
+                )
+                == 0
+            )
+        else:
+            try:
+                OperatorOperations().register(
+                    status="passed",
+                    host="dev-box",
+                    benchmark_id="hle",
+                    slice_id="smoke",
+                    run_id=reg_row["run_id"],
+                    model_id=reg_row["model_id"],
+                    runtime_id=None,
+                    evidence_path=reg_ev,
+                    manifest_path=manifest,
+                )
+            except BenchEvalError:
+                ok = False
+            else:
+                ok = True
+        assert ok is (change == "aligned")
+        if not ok:
+            assert not manifest.exists() or not manifest.read_bytes()

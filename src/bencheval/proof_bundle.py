@@ -434,15 +434,33 @@ def planned_population_mismatch(
     return None
 
 
+def _parse_positive_budget_int(value: object, *, label: str) -> int:
+    if isinstance(value, bool):
+        raise BenchEvalError(f"invalid {label}: boolean value is not allowed")
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = int(value.strip())
+        except ValueError as exc:
+            raise BenchEvalError(f"invalid {label}: {value!r}") from exc
+    else:
+        raise BenchEvalError(f"invalid {label}: {value!r}")
+    if parsed <= 0:
+        raise BenchEvalError(f"{label} must be > 0, got {parsed}")
+    return parsed
+
+
 def planned_identity_mismatch(
     plan: RunPlan,
     records: Sequence[EvidenceRecord],
 ) -> str | None:
     """Return a deterministic reason when any record disagrees with ``plan`` axes.
 
-    Shared between ``_assert_complete_identity`` (private proof verification/export)
-    and ``qualify_planned_evidence`` (live-run registration) so both paths enforce
-    the same plan-to-record execution identity contract.
+    Shared between ``_assert_complete_identity`` (private proof verification/export),
+    ``explain_private_proof`` (offline proof verification), and
+    ``qualify_planned_evidence`` (live-run registration) so all paths enforce
+    the same plan-to-record execution and scoring-protocol identity contract.
     """
     for record in records:
         for axis, actual, expected in (
@@ -460,12 +478,66 @@ def planned_identity_mismatch(
         for axis, actual, expected in (
             ("runtime", record.runtime_id, plan.runtime_id),
             ("agent", record.agent_id, plan.agent_id),
+            ("judge_model_id", record.judge_model_id, plan.judge_model_id),
         ):
             if expected is None:
                 if actual is not None:
                     return f"{axis} disagrees: {actual!r} != {expected!r}"
             elif not isinstance(actual, str) or actual != expected:
                 return f"{axis} disagrees: {actual!r} != {expected!r}"
+
+        meta = record.adapter_metadata if isinstance(record.adapter_metadata, Mapping) else {}
+        native = record.native_score if isinstance(record.native_score, Mapping) else {}
+
+        # Reconcile secondary judge_model_id stamps when present.
+        if plan.judge_model_id is not None:
+            for source_name, recorded_judge in (
+                ("adapter_metadata.judge_model_id", meta.get("judge_model_id")),
+                ("native_score.judge_model_id", native.get("judge_model_id")),
+            ):
+                if recorded_judge is not None and recorded_judge != plan.judge_model_id:
+                    return (
+                        f"{source_name} disagrees with plan.judge_model_id: "
+                        f"{recorded_judge!r} != {plan.judge_model_id!r}"
+                    )
+
+        # Reconcile every present HLE prediction budget representation against the plan.
+        meta_raw = meta.get("hle_requested_max_completion_tokens")
+        native_raw = native.get("requested_max_completion_tokens")
+        try:
+            meta_cap = (
+                _parse_positive_budget_int(
+                    meta_raw, label="adapter_metadata.hle_requested_max_completion_tokens"
+                )
+                if meta_raw is not None
+                else None
+            )
+            native_cap = (
+                _parse_positive_budget_int(
+                    native_raw, label="native_score.requested_max_completion_tokens"
+                )
+                if native_raw is not None
+                else None
+            )
+        except BenchEvalError as exc:
+            return str(exc)
+        if meta_cap is not None and native_cap is not None and meta_cap != native_cap:
+            return (
+                f"adapter_metadata.hle_requested_max_completion_tokens ({meta_cap}) "
+                f"disagrees with native_score.requested_max_completion_tokens ({native_cap})"
+            )
+        plan_cap = getattr(plan, "max_completion_tokens", None)
+        if plan_cap is not None:
+            if meta_cap is not None and meta_cap != plan_cap:
+                return (
+                    f"adapter_metadata.hle_requested_max_completion_tokens ({meta_cap}) "
+                    f"disagrees with plan.max_completion_tokens ({plan_cap})"
+                )
+            if native_cap is not None and native_cap != plan_cap:
+                return (
+                    f"native_score.requested_max_completion_tokens ({native_cap}) "
+                    f"disagrees with plan.max_completion_tokens ({plan_cap})"
+                )
     return None
 
 
@@ -1074,29 +1146,36 @@ def _planned_item_identity_kind(plan: RunPlan) -> str:
 def _requested_hle_budget_info(
     plan: RunPlan,
     meta: Mapping[str, str],
+    native: Mapping[str, object] | None = None,
 ) -> tuple[int | None, str]:
     plan_cap = getattr(plan, "max_completion_tokens", None)
     meta_raw = meta.get("hle_requested_max_completion_tokens")
-    meta_cap: int | None = None
-    if meta_raw is not None:
-        try:
-            parsed = int(meta_raw)
-        except ValueError as exc:
-            raise BenchEvalError(
-                f"invalid adapter_metadata.hle_requested_max_completion_tokens: {meta_raw!r}",
-            ) from exc
-        if parsed <= 0:
-            raise BenchEvalError(
-                f"adapter_metadata.hle_requested_max_completion_tokens must be > 0, got {parsed}",
-            )
-        meta_cap = parsed
-    if plan_cap is not None and meta_cap is not None and plan_cap != meta_cap:
+    native_raw = native.get("requested_max_completion_tokens") if native is not None else None
+    meta_cap = (
+        _parse_positive_budget_int(
+            meta_raw, label="adapter_metadata.hle_requested_max_completion_tokens"
+        )
+        if meta_raw is not None
+        else None
+    )
+    native_cap = (
+        _parse_positive_budget_int(native_raw, label="native_score.requested_max_completion_tokens")
+        if native_raw is not None
+        else None
+    )
+    if meta_cap is not None and native_cap is not None and meta_cap != native_cap:
+        raise BenchEvalError(
+            f"adapter_metadata.hle_requested_max_completion_tokens ({meta_cap}) disagrees with "
+            f"native_score.requested_max_completion_tokens ({native_cap})",
+        )
+    recorded_cap = meta_cap if meta_cap is not None else native_cap
+    if plan_cap is not None and recorded_cap is not None and plan_cap != recorded_cap:
         raise BenchEvalError(
             f"plan.max_completion_tokens ({plan_cap}) disagrees with "
-            f"adapter_metadata.hle_requested_max_completion_tokens ({meta_cap})",
+            f"recorded requested_max_completion_tokens ({recorded_cap})",
         )
-    if meta_cap is not None:
-        return meta_cap, "captured_from_launch_and_plan" if plan_cap is not None else "captured"
+    if recorded_cap is not None:
+        return recorded_cap, "captured_from_launch_and_plan" if plan_cap is not None else "captured"
     if plan_cap is not None:
         return plan_cap, "declared_in_plan_not_launched"
     return None, "unknown_not_captured"
@@ -1166,6 +1245,10 @@ def explain_private_proof(
         if not records:
             raise BenchEvalError("proof evidence.jsonl contains no records")
 
+        identity_err = planned_identity_mismatch(plan, records)
+        if identity_err is not None:
+            raise BenchEvalError(f"proof evidence disagrees with captured run plan: {identity_err}")
+
         summaries = summarize_native_scores(records)
         if len(summaries) != 1:
             raise BenchEvalError(
@@ -1195,7 +1278,7 @@ def explain_private_proof(
             first_native = (
                 records[0].native_score if isinstance(records[0].native_score, Mapping) else {}
             )
-            req_cap, req_cap_status = _requested_hle_budget_info(plan, first_meta)
+            req_cap, req_cap_status = _requested_hle_budget_info(plan, first_meta, first_native)
             raw_rc = first_native.get("returncode")
             judge_rc = raw_rc if isinstance(raw_rc, int) and not isinstance(raw_rc, bool) else None
             reasons = list(summary.reason_codes)
@@ -1383,7 +1466,7 @@ def explain_private_proof(
             stderr_sha256 = f"{PROOF_ID_PREFIX}{stderr_entry.sha256}"
             stderr_scope_note = _STDERR_COMBINED_SCOPE_NOTE
 
-        req_cap, req_cap_status = _requested_hle_budget_info(plan, rec_meta)
+        req_cap, req_cap_status = _requested_hle_budget_info(plan, rec_meta, native)
         whole_outcome: Literal["passed", "failed", "no_verdict"] = (
             "passed" if record.primary_pass else "failed"
         )
