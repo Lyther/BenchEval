@@ -27,7 +27,7 @@ from typing import Protocol
 
 from bencheval.access_evidence import EffectiveAccessEvidence, model_only_access
 from bencheval.benchmark_registry import HfDatasetSnapshotIdentity, load_benchmark_catalog
-from bencheval.domain import FailureLabel, RunPlan
+from bencheval.domain import FailureLabel, RunPlan, unsupported_max_completion_tokens_reason
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
 from bencheval.identity_strings import combined_data_sha256
 from bencheval.model_binding import require_snapshot_endpoint
@@ -770,6 +770,8 @@ def run_cybermetric_slice(
     """
     if plan.adapter_id != CYBERMETRIC_ADAPTER_ID:
         raise BenchEvalError(f"cybermetric adapter cannot run adapter_id={plan.adapter_id!r}")
+    if (unsupported_cap := unsupported_max_completion_tokens_reason(plan)) is not None:
+        raise BenchEvalError(unsupported_cap)
     require_planned_instances(plan, dataset)
     by_id = {question.instance_id: question for question in dataset.questions}
     launch, api_model = resolve_confirmed_launch(plan, require_api_key=request_runner is None)

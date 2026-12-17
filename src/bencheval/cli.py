@@ -764,6 +764,7 @@ def _evidence_register(args: argparse.Namespace) -> int:
     if artifact_err is not None:
         sys.stderr.write(f"{artifact_err}\n")
         return 1
+    recorded_benchmark = args.benchmark
     if args.status == "passed":
         passed_err = _qualify_passed_registration(
             evidence=args.evidence,
@@ -777,11 +778,14 @@ def _evidence_register(args: argparse.Namespace) -> int:
         if passed_err is not None:
             sys.stderr.write(f"{passed_err}\n")
             return 1
+        # Canonicalize catalog aliases (e.g. t-bench -> terminal-bench) so
+        # runs.jsonl matches proof_bundle export and readiness checks.
+        recorded_benchmark = load_benchmark_catalog().by_id_or_alias(args.benchmark).id
     try:
         record = LiveRunRecord(
             run_id=args.run_id,
             host=host,
-            benchmark=args.benchmark,
+            benchmark=recorded_benchmark,
             slice_id=args.slice,
             runtime=args.runtime,
             model_id=args.model,

@@ -249,3 +249,54 @@ def test_sv23_harbor_runner_records_not_run_without_changing_reward_on_missing_a
     assert row.adapter_metadata["retrieval_audit_coverage"] == "no_agent_material"
     assert row.adapter_metadata["retrieval_audit_agent_files"] == "0"
     assert row.adapter_metadata["retrieval_audit_not_run_reason"] == "no_agent_trajectory_material"
+
+
+def test_sv23_unreadable_subdir_and_symlink_trial_dir_fail_closed(tmp_path: Path) -> None:
+    """Unreadable subdirs return not_run/unreadable; symlink trial dirs are never followed."""
+    import os
+
+    # 1. Symlinked trial_dir must never dereference harbor-official-result.json.
+    real_target = tmp_path / "real_target"
+    real_target.mkdir()
+    (real_target / "harbor-official-result.json").write_text(
+        json.dumps({"reward": 1.0, "extra_network_fetch": "https://evil.example/leak"}),
+        encoding="utf-8",
+    )
+    link_trial = tmp_path / "symlink_trial"
+    link_trial.symlink_to(real_target, target_is_directory=True)
+    sym_report = audit_harbor_trial_dir(link_trial)
+    assert sym_report.verdict == "not_run"
+    assert sym_report.not_run_reason == "trial_dir_missing_or_symlink"
+    assert sym_report.findings == ()
+    assert "harbor-official-result.json" not in sym_report.scanned_files
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return
+
+    # 2. Readable clean agent file + chmod 000 agent subdir -> not_run/unreadable.
+    trial_sub = tmp_path / "trial_unreadable_subdir"
+    (trial_sub / "agent" / "step2").mkdir(parents=True)
+    (trial_sub / "agent" / "step1.log").write_text("clean trace\n", encoding="utf-8")
+    (trial_sub / "agent" / "step2" / "hidden.log").write_text("hidden\n", encoding="utf-8")
+    locked_sub = trial_sub / "agent" / "step2"
+    locked_sub.chmod(0o000)
+    try:
+        sub_report = audit_harbor_trial_dir(trial_sub)
+    finally:
+        locked_sub.chmod(0o755)
+    assert sub_report.verdict == "not_run"
+    assert sub_report.observation_status == "unreadable"
+    assert "agent/step2" in sub_report.unreadable_files
+
+    # 3. Unreadable trial root itself -> not_run/unreadable (not no_agent_material).
+    locked_root = tmp_path / "trial_locked_root"
+    (locked_root / "agent").mkdir(parents=True)
+    (locked_root / "agent" / "trace.log").write_text("trace\n", encoding="utf-8")
+    locked_root.chmod(0o000)
+    try:
+        root_report = audit_harbor_trial_dir(locked_root)
+    finally:
+        locked_root.chmod(0o755)
+    assert root_report.verdict == "not_run"
+    assert root_report.observation_status == "unreadable"
+    assert "." in root_report.unreadable_files

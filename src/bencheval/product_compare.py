@@ -650,8 +650,10 @@ def compare_product_evidence(
     ]
     delta_lo, delta_hi = paired_diff_ci(paired_task_deltas)
 
-    has_repeats = any(
-        row.baseline_attempts > 1 or row.current_attempts > 1 for row in instance_deltas
+    has_repeats = (
+        any(row.baseline_attempts > 1 or row.current_attempts > 1 for row in instance_deltas)
+        or any(sum(1 for r in rows if eligible_for_pass_at_k(r)) > 1 for rows in base_all.values())
+        or any(sum(1 for r in rows if eligible_for_pass_at_k(r)) > 1 for rows in cur_all.values())
     )
     coverage, paired_outcomes = build_paired_item_accounting(
         baseline,

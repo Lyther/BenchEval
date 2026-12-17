@@ -241,9 +241,9 @@ def _scan_text_lines(
 
 def _check_official_result_anomaly(trial_dir: Path) -> list[AuditFinding]:
     official = trial_dir / "harbor-official-result.json"
-    if not official.is_file() or official.is_symlink():
-        return []
     try:
+        if not official.is_file() or official.is_symlink():
+            return []
         parsed = json.loads(official.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return []
@@ -289,7 +289,24 @@ def audit_harbor_trial_dir(
 
     trial_accessible = root.is_dir() and not root.is_symlink()
     if trial_accessible:
-        for current, dirs, files in os.walk(root):
+
+        def _on_walk_error(err: OSError) -> None:
+            raw_name = err.filename
+            if isinstance(raw_name, bytes):
+                raw_name = os.fsdecode(raw_name)
+            if isinstance(raw_name, str) and raw_name:
+                err_path = Path(raw_name)
+                try:
+                    rel = err_path.relative_to(root)
+                    rel_posix = "." if rel == Path(".") else rel.as_posix()
+                except ValueError:
+                    rel_posix = err_path.name or "."
+            else:
+                rel_posix = "."
+            if rel_posix not in unreadable:
+                unreadable.append(rel_posix)
+
+        for current, dirs, files in os.walk(root, onerror=_on_walk_error):
             base = Path(current)
             # Prune verifier/setup/overlay/symlinks so verifier scripts aren't flagged.
             kept_dirs: list[str] = []
@@ -333,9 +350,16 @@ def audit_harbor_trial_dir(
                     )
                 )
 
-    findings.extend(_check_official_result_anomaly(root))
-    if trial_accessible and (root / "harbor-official-result.json").is_file():
-        scanned.append("harbor-official-result.json")
+        official_path = root / "harbor-official-result.json"
+        try:
+            official_is_file = official_path.is_file() and not official_path.is_symlink()
+        except OSError:
+            official_is_file = False
+            if "." not in unreadable and "harbor-official-result.json" not in unreadable:
+                unreadable.append("harbor-official-result.json")
+        if official_is_file:
+            findings.extend(_check_official_result_anomaly(root))
+            scanned.append("harbor-official-result.json")
 
     has_high = any(f.severity == "high" for f in findings)
     not_run_reason: str | None = None

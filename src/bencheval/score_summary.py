@@ -16,6 +16,7 @@ from typing import Literal
 
 from bencheval.evidence import EvidenceRecord, eligible_for_pass_at_k
 from bencheval.exceptions import ComparisonError, EvidenceValidationError
+from bencheval.provenance_gates import is_captured_harness_version
 from bencheval.stats import (
     _evaluated_config_key,
     deduplicate_attempt_records,
@@ -1043,9 +1044,10 @@ def build_paired_item_accounting(
         note=note,
     )
 
-    has_multi_attempt = repeated_attempts or any(
-        len(base_elig_by_item[iid]) > 1 or len(cur_elig_by_item[iid]) > 1
-        for iid in eligible_both_ids
+    has_multi_attempt = (
+        repeated_attempts
+        or any(len(rows) > 1 for rows in base_elig_by_item.values())
+        or any(len(rows) > 1 for rows in cur_elig_by_item.values())
     )
     if has_multi_attempt:
         outcomes = PairedOutcomeBreakdown(
@@ -1180,6 +1182,13 @@ def render_paired_accounting_markdown(
             )
         elif outcomes.paired_items == 0:
             lines.append("- Paired binary transitions: undefined (0 paired eligible items)")
+            if outcomes.horowitz_manski_bounds is not None:
+                hm = outcomes.horowitz_manski_bounds
+                d_lo, d_hi = hm["diff_bounds"]  # type: ignore[misc]
+                lines.append(
+                    f"- Horowitz-Manski worst-case bounds (N={hm['planned_total']}): "
+                    f"[{float(d_lo):+.2%}, {float(d_hi):+.2%}]",
+                )
         else:
             assert outcomes.success_rate_delta is not None
             assert outcomes.disagreement_rate is not None
@@ -1304,21 +1313,42 @@ class FourFieldDisclosure:
         }
 
 
+def _is_known_protocol_text(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned or cleaned.lower() == "unknown":
+        return None
+    return cleaned
+
+
 def _uniform_attr(rows: Sequence[EvidenceRecord], attr: str) -> str | None:
-    vals = {getattr(row, attr) for row in rows if getattr(row, attr) is not None}
-    if len(vals) == 1:
-        val = next(iter(vals))
-        return str(val)
-    return None
+    if not rows:
+        return None
+    vals: set[str] = set()
+    for row in rows:
+        raw = getattr(row, attr)
+        if raw is None:
+            return None
+        cleaned = _is_known_protocol_text(str(raw))
+        if cleaned is None:
+            return None
+        if attr == "harness_version" and not is_captured_harness_version(cleaned):
+            return None
+        vals.add(cleaned)
+    return next(iter(vals)) if len(vals) == 1 else None
 
 
 def _uniform_meta(rows: Sequence[EvidenceRecord], key: str) -> str | None:
+    if not rows:
+        return None
     vals: set[str] = set()
     for row in rows:
         meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
-        val = meta.get(key)
-        if isinstance(val, str) and val.strip():
-            vals.add(val.strip())
+        cleaned = _is_known_protocol_text(meta.get(key))
+        if cleaned is None:
+            return None
+        vals.add(cleaned)
     return next(iter(vals)) if len(vals) == 1 else None
 
 
@@ -1430,13 +1460,20 @@ def extract_run_protocol_snapshots(
         raw_cap = _uniform_meta(group, "hle_requested_max_completion_tokens")
         cap_val = _parse_int_or_none(raw_cap)
         if cap_val is None:
-            native_caps = {
-                _parse_int_or_none(r.native_score.get("requested_max_completion_tokens"))
-                for r in group
-                if isinstance(r.native_score, Mapping)
-            }
-            native_caps.discard(None)
-            if len(native_caps) == 1:
+            native_caps: set[int] = set()
+            all_present = True
+            for r in group:
+                if not isinstance(r.native_score, Mapping):
+                    all_present = False
+                    break
+                parsed_cap = _parse_int_or_none(
+                    r.native_score.get("requested_max_completion_tokens")
+                )
+                if parsed_cap is None or parsed_cap <= 0:
+                    all_present = False
+                    break
+                native_caps.add(parsed_cap)
+            if all_present and len(native_caps) == 1:
                 cap_val = next(iter(native_caps))
 
         eff_model = _uniform_meta(group, "effective_model_id") or _uniform_meta(group, "api_model")
@@ -1505,7 +1542,7 @@ def diff_run_protocol_snapshots(
     for name in all_fields:
         lv = left.fields.get(name, ProtocolFieldValue(None, "unknown", _EVALSPEC_PATHS.get(name)))
         rv = right.fields.get(name, ProtocolFieldValue(None, "unknown", _EVALSPEC_PATHS.get(name)))
-        if lv.value is None or rv.value is None:
+        if lv.source == "unknown" or rv.source == "unknown" or lv.value is None or rv.value is None:
             status: ProtocolDiffStatus = "unknown"
         elif lv.value == rv.value:
             status = "equal"
@@ -1600,17 +1637,40 @@ def build_four_field_disclosure(
         else "unassessed"
     )
     retrieval_vals = sorted({r.retrieval_audit for r in records if r.retrieval_audit})
+    retrieval_present = sum(1 for r in records if r.retrieval_audit is not None)
+    has_unaudited_retrieval = retrieval_present < len(records)
     egress_vals = sorted({r.egress_control for r in records if r.egress_control})
-    egress_txt = ",".join(egress_vals) or "unverifiable"
+    egress_present = sum(1 for r in records if r.egress_control is not None)
+    has_missing_egress = egress_present < len(records)
+    egress_txt = (
+        ",".join(egress_vals)
+        if egress_vals and not has_missing_egress
+        else (
+            f"partial({','.join(egress_vals)}; {egress_present}/{len(records)} rows)"
+            if egress_vals
+            else "unverifiable"
+        )
+    )
     if "retrieval_observed" in retrieval_vals:
         eval_time_ctrl = "alert: retrieval_observed in trial audit"
-    elif retrieval_vals == ["no_retrieval_observed"]:
+    elif retrieval_vals == ["no_retrieval_observed"] and not has_unaudited_retrieval:
         eval_time_ctrl = f"observed: retrieval_audit=no_retrieval_observed, egress={egress_txt}"
-    elif retrieval_vals == ["not_run"] and egress_vals == ["not_applicable"]:
+    elif (
+        retrieval_vals == ["not_run"]
+        and not has_unaudited_retrieval
+        and egress_vals == ["not_applicable"]
+        and not has_missing_egress
+    ):
         eval_time_ctrl = "not_applicable (model-only host lane; no container agent)"
     elif retrieval_vals:
+        cov_suffix = (
+            f"; partial coverage {retrieval_present}/{len(records)} rows"
+            if has_unaudited_retrieval
+            else ""
+        )
         eval_time_ctrl = (
-            f"unverifiable (retrieval_audit={','.join(retrieval_vals)}, egress={egress_txt})"
+            f"unverifiable (retrieval_audit={','.join(retrieval_vals)}{cov_suffix}, "
+            f"egress={egress_txt})"
         )
     else:
         eval_time_ctrl = "unassessed"
@@ -1624,8 +1684,11 @@ def build_four_field_disclosure(
     }
 
     # 4. Generation procedure vs output availability.
-    has_captured_harness = any(
-        snap.fields["harness_version"].value is not None for snap in snapshots
+    has_captured_harness = bool(snapshots) and all(
+        snap.fields["harness_version"].source != "unknown"
+        and snap.fields["harness_version"].value is not None
+        and is_captured_harness_version(str(snap.fields["harness_version"].value))
+        for snap in snapshots
     )
     has_artifacts = any(bool(r.verifier_log_path or r.artifact_paths) for r in records)
     if has_captured_harness and has_artifacts:

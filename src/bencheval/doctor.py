@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import Literal
 
 from bencheval.backends import HARBOR_BACKEND, INSPECT_BACKEND, ExecutionBackend
-from bencheval.domain import ExecutionProfile, RunPlan
+from bencheval.domain import (
+    ExecutionProfile,
+    RunPlan,
+    unsupported_max_completion_tokens_reason,
+)
 from bencheval.exceptions import BenchEvalError
 from bencheval.model_registry import ModelRegistry
 from bencheval.paths import describe_config_root, is_project_checkout, results_root
@@ -758,6 +762,9 @@ def run_plan_doctor(plan: RunPlan) -> DoctorReport:
     else:
         checks = _swebench_native_checks()
         checks.append(_swebench_launch_identity_check(plan))
+    unsupported_cap = unsupported_max_completion_tokens_reason(plan)
+    if unsupported_cap is not None:
+        checks.append(DoctorCheck("max_completion_tokens", "fail", unsupported_cap))
     checks.append(_plan_credentials_check(plan))
     if harness == "hle-native":
         checks.append(_judge_credentials_check(plan))

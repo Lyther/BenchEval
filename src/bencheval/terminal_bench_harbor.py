@@ -24,6 +24,7 @@ from bencheval.domain import (
     HarborRuntimeBinding,
     RunPlan,
     RuntimeCatalog,
+    unsupported_max_completion_tokens_reason,
 )
 from bencheval.evidence import (
     extract_harbor_phase_timings,
@@ -1386,6 +1387,8 @@ def run_harbor_dataset_instance(
         raise BenchEvalError(
             f"Harbor adapter {expected_adapter_id!r} cannot run adapter_id={plan.adapter_id!r}",
         )
+    if (unsupported_cap := unsupported_max_completion_tokens_reason(plan)) is not None:
+        raise BenchEvalError(unsupported_cap)
     runtime_id = plan.runtime_id
     if runtime_id is None and plan.agent_id is None:
         raise BenchEvalError(

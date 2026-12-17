@@ -54,6 +54,7 @@ from bencheval.domain import (
     RunPlan,
     RuntimeProfile,
     VerifierIntegrityLabel,
+    unsupported_max_completion_tokens_reason,
 )
 from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
@@ -1187,6 +1188,9 @@ def execute_control_plane_run(
     cybermetric_request_runner: CybermetricRequestRunner | None = None,
 ) -> ControlPlaneRunSummary:
     """Dispatch a ``RunPlan`` to the matching adapter and append evidence rows."""
+    unsupported_cap = unsupported_max_completion_tokens_reason(plan)
+    if unsupported_cap is not None:
+        raise BenchEvalError(unsupported_cap)
     if plan.agent_id is not None and plan.adapter_id in _MODEL_ONLY_ADAPTER_IDS:
         # The adapter property comes first: no agent binding, admitted or not,
         # can make a model-only lane dispatch an agent.

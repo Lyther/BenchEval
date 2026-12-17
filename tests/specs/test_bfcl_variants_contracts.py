@@ -464,3 +464,77 @@ def test_sv23_bfcl_echo_denominators_count_only_eligible_observed_fields() -> No
     assert summary["param_echo_observed_count"] == 202
     assert summary["echo_overlap_count"] == 101
     assert summary["echo_any_observed_count"] == 560
+
+
+def test_sv23_bfcl_null_or_missing_result_not_counted_as_observable_echo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reviewer F6: missing/null 'result' payloads never stamp negative echo flags."""
+    from bencheval import bfcl_variants
+
+    source, _ = _fake_bfcl_package(tmp_path)
+    monkeypatch.setattr(bfcl_variants, "bfcl_registry_pin", lambda: source.registry_sha256)
+    monkeypatch.setattr(
+        bfcl_variants,
+        "load_benchmark_catalog",
+        lambda: type(
+            "_Cat",
+            (),
+            {
+                "by_id_or_alias": staticmethod(
+                    lambda _k: type("_E", (), {"identity": source.identity})()
+                )
+            },
+        )(),
+    )
+
+    def _run_with_gen_row(label: str, gen_row: dict[str, object]) -> dict[str, str]:
+        def fake_batch(
+            command: Sequence[str],
+            *,
+            cwd: Path | None,
+            timeout_sec: int,
+            env: Mapping[str, str],
+        ) -> tuple[int, str, str, float]:
+            del cwd, timeout_sec, env
+            cmd = list(command)
+            model_arg = cmd[cmd.index("--model") + 1]
+            if cmd[1] == "generate":
+                rdir = Path(cmd[cmd.index("--result-dir") + 1]) / model_arg / "non_live"
+                rdir.mkdir(parents=True, exist_ok=True)
+                (rdir / "BFCL_v4_simple_python_result.json").write_text(
+                    json.dumps(gen_row) + "\n", encoding="utf-8"
+                )
+                return 0, "", "", 0.2
+            sdir = Path(cmd[cmd.index("--score-dir") + 1]) / model_arg / "non_live"
+            sdir.mkdir(parents=True, exist_ok=True)
+            header = {"accuracy": 1.0, "correct_count": 1, "total_count": 1}
+            (sdir / "BFCL_v4_simple_python_score.json").write_text(
+                json.dumps(header) + "\n", encoding="utf-8"
+            )
+            return 0, "", "", 0.1
+
+        rows = run_bfcl_variant_eval(
+            variant_kind="bfcl-param-reinst-alias-v1",
+            model_id="gemini-3-flash-preview-fc",
+            instance_ids=("simple_python_134",),
+            output_path=tmp_path / f"{label}.jsonl",
+            artifacts_dir=tmp_path / f"art-{label}",
+            repo_root=tmp_path,
+            run_id=f"run-{label}",
+            package_root=source.package_root,
+            batch_runner=fake_batch,
+        )
+        return rows[0].adapter_metadata
+
+    missing_meta = _run_with_gen_row("missing", {"id": "simple_python_134"})
+    null_meta = _run_with_gen_row("null", {"id": "simple_python_134", "result": None})
+    empty_meta = _run_with_gen_row("empty", {"id": "simple_python_134", "result": []})
+
+    assert "echoed_canonical_tool" not in missing_meta
+    assert "echoed_orig_param" not in missing_meta
+    assert "echoed_canonical_tool" not in null_meta
+    assert "echoed_orig_param" not in null_meta
+    assert empty_meta["echoed_canonical_tool"] == "false"
+    assert empty_meta["echoed_orig_param"] == "false"

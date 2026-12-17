@@ -552,6 +552,30 @@ class RunPlan(BaseModel):
             raise ValueError("runtime_kind is required when runtime_id is set")
         if self.runtime_id is None and self.runtime_kind is not None:
             raise ValueError("runtime_kind must be null when runtime_id is null")
+        reason = unsupported_max_completion_tokens_reason(self)
+        if reason is not None:
+            raise ValueError(reason)
+
+
+MAX_COMPLETION_TOKENS_ADAPTER_IDS: frozenset[str] = frozenset({"hle"})
+
+
+def unsupported_max_completion_tokens_reason(plan: RunPlan) -> str | None:
+    """Return a fail-closed reason if ``plan.max_completion_tokens`` cannot be honored.
+
+    Architecture §25.5 requires rejecting ``max_completion_tokens`` on any adapter
+    that does not yet consume and bind it, preventing silent uncapped launches even
+    when a ``RunPlan`` is constructed or modified via ``model_copy(update=...)``.
+    """
+    if (
+        plan.max_completion_tokens is not None
+        and plan.adapter_id not in MAX_COMPLETION_TOKENS_ADAPTER_IDS
+    ):
+        return (
+            f"adapter {plan.adapter_id!r} does not consume or bind "
+            f"max_completion_tokens={plan.max_completion_tokens}"
+        )
+    return None
 
 
 # ---------------------------------------------------------------------------

@@ -288,3 +288,89 @@ def test_sv1_aggregate_reports_never_pool_partial_scores_or_emit_pass_hat_k() ->
     assert "Planned slots (prelaunch / unscored): 2 (0 executed attempts)" in prelaunch_md
     assert "Tasks (attempts):" not in prelaunch_md
     assert "Execution yield (passed/attempted):" not in prelaunch_md
+
+
+def test_sv24_protocol_diff_and_disclosure_never_equate_unknowns_or_mask_partial_rows() -> None:
+    """Reviewer F3: unknowns, fallback harness labels, and partial rows stay unverifiable."""
+    from bencheval.score_summary import (
+        ProtocolFieldValue,
+        RunProtocolSnapshot,
+        build_four_field_disclosure,
+        diff_run_protocol_snapshots,
+        extract_run_protocol_snapshots,
+    )
+
+    # 1. Explicit source="unknown" values never compare equal even with identical strings.
+    s_left = RunProtocolSnapshot(
+        run_id="r-left",
+        benchmark_id="hle",
+        slice_id="smoke",
+        fields={
+            "temperature": ProtocolFieldValue(
+                "unknown", "unknown", "generation_config.generation_args.temperature"
+            )
+        },
+        execution_outcomes={},
+    )
+    s_right = RunProtocolSnapshot(
+        run_id="r-right",
+        benchmark_id="hle",
+        slice_id="smoke",
+        fields={
+            "temperature": ProtocolFieldValue(
+                "unknown", "unknown", "generation_config.generation_args.temperature"
+            )
+        },
+        execution_outcomes={},
+    )
+    diffs = diff_run_protocol_snapshots(s_left, s_right)
+    assert diffs[0].status == "unknown"
+
+    # 2. Uncaptured fallback/dirty harness labels, blank/"unknown" metadata, and partial
+    # per-row metadata stay unknown and never compare equal or claim pinned provenance.
+    r1a = _record(
+        run_id="r1",
+        task_id="t1",
+        harness_version="bfcl-native-smoke",
+        retrieval_audit="no_retrieval_observed",
+        egress_control="blocked",
+        adapter_metadata={"temperature": "0.0", "parser_version": "unknown"},
+    )
+    r1b = _record(
+        run_id="r1",
+        task_id="t2",
+        harness_version="bfcl-native-smoke",
+        retrieval_audit=None,
+        egress_control=None,
+        adapter_metadata={},
+    )
+    r2a = _record(
+        run_id="r2",
+        task_id="t1",
+        harness_version="bfcl-native-smoke",
+        adapter_metadata={"temperature": "0.0", "parser_version": "unknown"},
+    )
+    r2b = _record(
+        run_id="r2",
+        task_id="t2",
+        harness_version="bfcl-native-smoke",
+        adapter_metadata={},
+    )
+    snaps = extract_run_protocol_snapshots([r1a, r1b, r2a, r2b])
+    assert len(snaps) == 2
+    assert snaps[0].fields["harness_version"].source == "unknown"
+    assert snaps[0].fields["temperature"].source == "unknown"
+    assert snaps[0].fields["parser_version"].source == "unknown"
+
+    pair_diffs = {d.field: d for d in diff_run_protocol_snapshots(snaps[0], snaps[1])}
+    assert pair_diffs["harness_version"].status == "unknown"
+    assert pair_diffs["temperature"].status == "unknown"
+    assert pair_diffs["parser_version"].status == "unknown"
+
+    disc = build_four_field_disclosure([r1a, r1b])
+    assert "partial coverage 1/2 rows" in disc.exposure_controls["evaluation_time_exposure"]
+    assert (
+        "observed: retrieval_audit=no_retrieval_observed"
+        not in disc.exposure_controls["evaluation_time_exposure"]
+    )
+    assert "pinned harness identity" not in disc.generation_provenance

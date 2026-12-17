@@ -49,7 +49,7 @@ from bencheval.access_evidence import EffectiveAccessEvidence, model_only_access
 from bencheval.backends import INSPECT_BACKEND
 from bencheval.benchmark_registry import BfclDerivedDataRef, BfclPackageDataIdentity
 from bencheval.bfcl_package import BfclPackageSource, StagedPackage
-from bencheval.domain import FailureLabel, RunPlan
+from bencheval.domain import FailureLabel, RunPlan, unsupported_max_completion_tokens_reason
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
 from bencheval.model_binding import ModelBinding, require_snapshot_endpoint
 from bencheval.path_safety import validate_control_plane_instance_id
@@ -1583,6 +1583,8 @@ def run_bfcl_instance(
 ) -> BfclInstanceOutcome:
     if plan.adapter_id != BFCL_ADAPTER_ID:
         raise BenchEvalError(f"bfcl adapter cannot run adapter_id={plan.adapter_id!r}")
+    if (unsupported_cap := unsupported_max_completion_tokens_reason(plan)) is not None:
+        raise BenchEvalError(unsupported_cap)
     validate_control_plane_instance_id(instance_id)
     # Resolve the provider launch environment before any artifact or subprocess:
     # the real runner refuses to launch a charged call without the credential.

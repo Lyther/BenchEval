@@ -749,3 +749,38 @@ def test_sv22_coverage_partitions_disjoint_ineligible_zero_pairs_and_repeats() -
     assert "repeated_attempts_per_item_kept_separate" in render_product_comparison_markdown(
         prod_cmp
     )
+
+
+def test_sv22_multi_attempt_unpaired_item_and_zero_overlap_hm_markdown() -> None:
+    """Reviewer F4: multi-attempt unpaired items block HM collapse; zero-overlap HM renders."""
+    from bencheval.score_summary import (
+        build_paired_item_accounting,
+        render_paired_accounting_markdown,
+    )
+
+    # 1. t1 paired (1 attempt each); t2 has 2 eligible attempts on baseline, absent on current.
+    base_multi = [
+        _record(task_id="t1", primary_pass=True).model_copy(update={"run_id": "b1"}),
+        _record(task_id="t2", primary_pass=True).model_copy(update={"run_id": "b1"}),
+        _record(task_id="t2", primary_pass=False).model_copy(update={"run_id": "b2"}),
+    ]
+    cur_single = [
+        _record(task_id="t1", primary_pass=True).model_copy(update={"run_id": "c1"}),
+    ]
+    _cov, outcomes = build_paired_item_accounting(
+        base_multi, cur_single, planned_item_ids=["t1", "t2"]
+    )
+    assert outcomes.applicable is False
+    assert outcomes.reason == "repeated_attempts_per_item_kept_separate"
+    assert outcomes.horowitz_manski_bounds is None
+
+    # 2. Disjoint observed sets over planned_item_ids (paired_items == 0) render HM bounds.
+    cov_zero, out_zero = build_paired_item_accounting(
+        [_record(task_id="t1", primary_pass=True).model_copy(update={"run_id": "b1"})],
+        [_record(task_id="t2", primary_pass=True).model_copy(update={"run_id": "c1"})],
+        planned_item_ids=["t1", "t2"],
+    )
+    assert out_zero.paired_items == 0
+    assert out_zero.horowitz_manski_bounds is not None
+    md = "\n".join(render_paired_accounting_markdown(cov_zero, out_zero))
+    assert "Horowitz-Manski worst-case bounds (N=2):" in md

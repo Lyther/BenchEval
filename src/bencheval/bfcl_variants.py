@@ -845,9 +845,14 @@ def run_bfcl_variant_eval(
             if is_stdev_crash:
                 meta["bfcl_post_score_summary_failure"] = POST_SCORE_SUMMARY_FAILURE
             # ADR-SV-04: record echo observations only on eligible attempts with
-            # an actual generation row; never stamp "false" from inference errors
-            # or absent generation payloads.
-            observable_attempt = inf_err is None and bool(gen_row)
+            # an actual non-null generation payload; never stamp "false" from
+            # inference errors or absent/null generation payloads.
+            observable_attempt = (
+                inf_err is None
+                and isinstance(gen_row, Mapping)
+                and "result" in gen_row
+                and gen_row.get("result") is not None
+            )
             if observable_attempt and iid in overlay.alias_by_id:
                 echoed, echoed_names = detect_canonical_tool_echo(gen_row, overlay.alias_by_id[iid])
                 meta["echoed_canonical_tool"] = "true" if echoed else "false"

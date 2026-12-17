@@ -1011,6 +1011,7 @@ class OperatorOperations:
         )
         if terminal and not records:
             raise BenchEvalError("terminal status requires non-empty EvidenceRecord JSONL")
+        recorded_benchmark = benchmark_id
         if status == "passed":
             if benchmark_id is None or slice_id is None or evidence_path is None:
                 raise BenchEvalError("passed requires benchmark, slice, and evidence")
@@ -1024,10 +1025,11 @@ class OperatorOperations:
             )
             if err is not None:
                 raise BenchEvalError(err)
+            recorded_benchmark = load_benchmark_catalog().by_id_or_alias(benchmark_id).id
         record = LiveRunRecord(
             run_id=run_id,
             host=host or socket.gethostname(),
-            benchmark=benchmark_id,
+            benchmark=recorded_benchmark,
             slice_id=slice_id,
             runtime=runtime_id,
             model_id=model_id,

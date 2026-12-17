@@ -111,6 +111,7 @@ _REQUIRED_CHECKS: dict[str, set[str]] = {
         "hle_harness",
         "hle_dependencies",
         "hle_dataset_token",
+        "hle_max_completion_tokens",
         "provider_credentials",
         "judge_provider_credentials",
     },
@@ -183,6 +184,8 @@ def _expected_selection(plan: RunPlan) -> dict[str, object]:
     expected["actor_binding_sha256"] = (
         plan.actor_binding_snapshot.sha256 if plan.actor_binding_snapshot else None
     )
+    if plan.max_completion_tokens is not None:
+        expected["max_completion_tokens"] = plan.max_completion_tokens
     return expected
 
 

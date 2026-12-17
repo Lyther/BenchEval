@@ -17,7 +17,7 @@ from typing import Literal, Protocol
 
 from bencheval.access_evidence import EffectiveAccessEvidence
 from bencheval.backends import INSPECT_BACKEND
-from bencheval.domain import FailureLabel, RunPlan
+from bencheval.domain import FailureLabel, RunPlan, unsupported_max_completion_tokens_reason
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
 from bencheval.ids import new_run_id
 from bencheval.model_binding import (
@@ -338,6 +338,8 @@ def preflight_swebench_launch(plan: RunPlan, *, real_runner: bool) -> dict[str, 
     """
     if plan.adapter_id != SWEBENCH_ADAPTER_ID:
         raise BenchEvalError(f"swebench adapter cannot run adapter_id={plan.adapter_id!r}")
+    if (unsupported_cap := unsupported_max_completion_tokens_reason(plan)) is not None:
+        raise BenchEvalError(unsupported_cap)
     solver, pin = _solver_and_pin(plan)
     snapshot = _require_swe_snapshot(plan)
     inspect_model = swebench_inspect_model(plan)
@@ -2198,6 +2200,8 @@ def run_swebench_instance(
 ) -> SwebenchInstanceOutcome:
     if plan.adapter_id != SWEBENCH_ADAPTER_ID:
         raise BenchEvalError(f"swebench adapter cannot run adapter_id={plan.adapter_id!r}")
+    if (unsupported_cap := unsupported_max_completion_tokens_reason(plan)) is not None:
+        raise BenchEvalError(unsupported_cap)
     if process_runner is None:
         raise BenchEvalError(
             "swebench default process runner is disabled until the diagnostic "

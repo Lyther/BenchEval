@@ -615,3 +615,105 @@ def test_sv0_registration_enforces_complete_plan_identity_matching_proof_export(
         output_dir=tmp_path / "proof",
     )
     assert exported.classification == "complete"
+
+
+@pytest.mark.parametrize("entry", ["cli", "console"])
+def test_sv02_passed_registration_canonicalizes_benchmark_alias_for_proof_export(
+    tmp_path: Path,
+    entry: str,
+) -> None:
+    """Reviewer F5: alias 't-bench' canonicalizes to 'terminal-bench' so proof export passes."""
+    from bencheval.application import OperatorOperations
+    from bencheval.benchmark_plan import plan_control_plane
+    from bencheval.live_run_manifest import LiveRunRecord, append_live_run, read_live_runs
+    from bencheval.proof_bundle import export_private_proof
+
+    plan = plan_control_plane(
+        benchmark_id="terminal-bench",
+        slice_id="smoke-5",
+        runtime_id="codex-cli",
+        model_id="kimi-k2.7-code",
+    )
+    planned = [item.instance_id for item in plan.instances]
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "run-plan.json").write_text(plan.model_dump_json() + "\n", encoding="utf-8")
+    rows: list[EvidenceRecord] = []
+    for task in planned:
+        artifact = raw / task / "result.json"
+        artifact.parent.mkdir()
+        row = _native_terminal_bench_record(
+            artifact,
+            run_id=f"run-sv02-alias-{entry}",
+            task_id=task,
+            instance_id=task,
+        )
+        artifact.write_text('{"resolved": true}\n', encoding="utf-8")
+        rows.append(row)
+    ev_path = tmp_path / f"ev-alias-{entry}.jsonl"
+    _write_evidence(ev_path, *rows)
+
+    first = rows[0]
+    manifest = tmp_path / "runs.jsonl"
+    append_live_run(
+        manifest,
+        LiveRunRecord(
+            run_id=first.run_id,
+            host="dev-box",
+            benchmark="terminal-bench",
+            model_id=first.model_id,
+            slice_id=plan.slice_id,
+            runtime=plan.runtime_id,
+            status="registered",
+            generated_at=first.created_at,
+        ),
+    )
+
+    if entry == "cli":
+        rc = main(
+            [
+                "evidence",
+                "register",
+                "--run-id",
+                first.run_id,
+                "--benchmark",
+                "t-bench",
+                "--slice",
+                plan.slice_id,
+                "--model",
+                first.model_id,
+                "--runtime",
+                plan.runtime_id or "",
+                "--status",
+                "passed",
+                "--evidence",
+                str(ev_path),
+                "--manifest",
+                str(manifest),
+            ]
+        )
+        assert rc == 0
+    else:
+        OperatorOperations().register(
+            status="passed",
+            run_id=first.run_id,
+            model_id=first.model_id,
+            host="dev-box",
+            benchmark_id="t-bench",
+            slice_id=plan.slice_id,
+            runtime_id=plan.runtime_id,
+            evidence_path=ev_path,
+            manifest_path=manifest,
+        )
+
+    persisted = read_live_runs(manifest)
+    assert persisted[-1].status == "passed"
+    assert persisted[-1].benchmark == "terminal-bench"
+    exported = export_private_proof(
+        run_id=first.run_id,
+        evidence_path=ev_path,
+        artifacts_dir=raw,
+        manifest_path=manifest,
+        output_dir=tmp_path / f"proof-alias-{entry}",
+    )
+    assert exported.classification == "complete"
