@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -25,7 +26,13 @@ from bencheval.runtime_compare import (
     _instance_key,
     _pass_rate_ci_on_shared_instances,
 )
-from bencheval.score_summary import require_per_instance_comparison_unit
+from bencheval.score_summary import (
+    PairedCoverageSummary,
+    PairedOutcomeBreakdown,
+    build_paired_item_accounting,
+    render_paired_accounting_markdown,
+    require_per_instance_comparison_unit,
+)
 from bencheval.stats import paired_diff_ci
 
 
@@ -76,9 +83,11 @@ class ModelComparisonReport:
     baseline_cost_unmetered_count: int = 0
     current_cost_metered_count: int = 0
     current_cost_unmetered_count: int = 0
+    coverage: PairedCoverageSummary | None = None
+    paired_outcomes: PairedOutcomeBreakdown | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "benchmark_id": self.benchmark_id,
             "slice_id": self.slice_id,
             "adapter_id": self.adapter_id,
@@ -117,6 +126,11 @@ class ModelComparisonReport:
             "missing_in_baseline": list(self.missing_in_baseline),
             "generated_at": self.generated_at.isoformat(),
         }
+        if self.coverage is not None:
+            payload["coverage"] = self.coverage.to_dict()
+        if self.paired_outcomes is not None:
+            payload["paired_outcomes"] = self.paired_outcomes.to_dict()
+        return payload
 
 
 def is_model_comparison_evidence(
@@ -284,6 +298,8 @@ def assess_model_comparison_validity(
 def compare_model_evidence(
     baseline: list[EvidenceRecord],
     current: list[EvidenceRecord],
+    *,
+    planned_item_ids: Sequence[str] | None = None,
 ) -> ModelComparisonReport:
     validity = assess_model_comparison_validity(baseline, current)
     if validity.benchmark_id is None or validity.slice_id is None:
@@ -322,6 +338,12 @@ def compare_model_evidence(
         [cur_by_inst[i] for i in paired],
     )
 
+    coverage, paired_outcomes = build_paired_item_accounting(
+        baseline,
+        current,
+        planned_item_ids=planned_item_ids,
+    )
+
     return ModelComparisonReport(
         benchmark_id=validity.benchmark_id,
         slice_id=validity.slice_id,
@@ -355,6 +377,8 @@ def compare_model_evidence(
         baseline_cost_unmetered_count=b_cost_unmetered,
         current_cost_metered_count=c_cost_metered,
         current_cost_unmetered_count=c_cost_unmetered,
+        coverage=coverage,
+        paired_outcomes=paired_outcomes,
     )
 
 
@@ -388,6 +412,7 @@ def render_model_comparison_markdown(report: ModelComparisonReport) -> str:
             f"{report.pass_rate_delta_ci_high:+.3f}])",
             f"- Excluded from Pass@k (invalid/output-cap): baseline "
             f"{report.baseline_invalid_excluded}, current {report.current_invalid_excluded}",
+            *render_paired_accounting_markdown(report.coverage, report.paired_outcomes),
             "",
         ],
     )

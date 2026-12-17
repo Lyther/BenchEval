@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -18,7 +19,13 @@ from bencheval.provenance_gates import (
     is_provisional_benchmark_version,
     is_uncaptured_harness_version,
 )
-from bencheval.score_summary import require_per_instance_comparison_unit
+from bencheval.score_summary import (
+    PairedCoverageSummary,
+    PairedOutcomeBreakdown,
+    build_paired_item_accounting,
+    render_paired_accounting_markdown,
+    require_per_instance_comparison_unit,
+)
 
 EvidenceKey = tuple[str, str, str]
 
@@ -226,9 +233,11 @@ class EvidenceComparisonReport:
     comparison_valid: bool
     interpretation_label: str
     validity_reasons: tuple[str, ...]
+    coverage: PairedCoverageSummary | None = None
+    paired_outcomes: PairedOutcomeBreakdown | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "baseline_count": self.baseline_count,
             "current_count": self.current_count,
             "baseline_pass_rate": self.baseline_pass_rate,
@@ -272,6 +281,11 @@ class EvidenceComparisonReport:
             ],
             "generated_at": self.generated_at.isoformat(),
         }
+        if self.coverage is not None:
+            payload["coverage"] = self.coverage.to_dict()
+        if self.paired_outcomes is not None:
+            payload["paired_outcomes"] = self.paired_outcomes.to_dict()
+        return payload
 
 
 def compare_evidence_runs(
@@ -279,6 +293,7 @@ def compare_evidence_runs(
     current: list[EvidenceRecord],
     *,
     mode: str = "auto",
+    planned_item_ids: Sequence[str] | None = None,
 ) -> EvidenceComparisonReport:
     if mode not in ("auto", "legacy", "runtime", "model"):
         raise ComparisonError(f"unknown compare mode: {mode!r}")
@@ -432,6 +447,11 @@ def compare_evidence_runs(
 
     base_rate = _pass_rate(eligible_baseline)
     cur_rate = _pass_rate(eligible_current)
+    coverage, paired_outcomes = build_paired_item_accounting(
+        baseline,
+        current,
+        planned_item_ids=planned_item_ids,
+    )
     return EvidenceComparisonReport(
         baseline_count=len(baseline),
         current_count=len(current),
@@ -446,6 +466,8 @@ def compare_evidence_runs(
         comparison_valid=comparison_valid,
         interpretation_label=interpretation_label,
         validity_reasons=tuple(validity_reasons),
+        coverage=coverage,
+        paired_outcomes=paired_outcomes,
     )
 
 
@@ -468,6 +490,9 @@ def render_comparison_markdown(report: EvidenceComparisonReport) -> str:
             + [f"- {reason}" for reason in report.validity_reasons]
             + [""],
         )
+    if report.coverage is not None or report.paired_outcomes is not None:
+        lines.extend(render_paired_accounting_markdown(report.coverage, report.paired_outcomes))
+        lines.append("")
     if report.missing_in_current:
         lines.extend(
             ["## Missing in current", ""]

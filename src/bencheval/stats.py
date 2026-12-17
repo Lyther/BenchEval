@@ -260,12 +260,64 @@ def aggregate_pass_hat_k(
     return out
 
 
+def _require_non_neg_int(value: int, *, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
+    return value
+
+
+def horowitz_manski_rate_bounds(
+    successes: int,
+    missing: int,
+    planned_total: int,
+) -> tuple[float, float]:
+    """Deterministic finite-population Horowitz–Manski worst-case rate bounds.
+
+    For a fixed set of ``planned_total > 0`` equally weighted binary items with
+    ``successes`` observed passes and ``missing`` unresolved outcomes, every
+    possible binary completion yields a success fraction inside
+    ``[successes / planned_total, (successes + missing) / planned_total]``.
+    """
+    if isinstance(planned_total, bool) or not isinstance(planned_total, int) or planned_total <= 0:
+        raise ValueError(f"planned_total must be a positive integer, got {planned_total!r}")
+    s = _require_non_neg_int(successes, name="successes")
+    m = _require_non_neg_int(missing, name="missing")
+    if s + m > planned_total:
+        raise ValueError(f"successes ({s}) + missing ({m}) exceeds planned_total ({planned_total})")
+    return (s / planned_total, (s + m) / planned_total)
+
+
+def horowitz_manski_diff_bounds(
+    left_successes: int,
+    left_missing: int,
+    right_successes: int,
+    right_missing: int,
+    planned_total: int,
+) -> tuple[float, float]:
+    """Logical worst-case bounds on ``right_rate - left_rate`` over a fixed target set."""
+    left_lo, left_hi = horowitz_manski_rate_bounds(left_successes, left_missing, planned_total)
+    right_lo, right_hi = horowitz_manski_rate_bounds(right_successes, right_missing, planned_total)
+    return (right_lo - left_hi, right_hi - left_lo)
+
+
+def format_exact_p_value(p: float | None) -> str:
+    """Format an unrounded p-value without flattening tiny nonzero values to 0.0."""
+    if p is None:
+        return "undefined"
+    if 0.0 < p < 1e-4:
+        return f"{p:.2e}"
+    return f"{p:.6g}"
+
+
 __all__ = [
     "Z_95",
     "aggregate_pass_hat_k",
     "attempt_launch_key",
     "deduplicate_attempt_records",
     "exact_binomial_two_sided",
+    "format_exact_p_value",
+    "horowitz_manski_diff_bounds",
+    "horowitz_manski_rate_bounds",
     "newcombe_diff",
     "paired_diff_ci",
     "pass_at_k",

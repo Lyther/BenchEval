@@ -559,3 +559,193 @@ def test_sv1_adr_sv02_refuses_whole_slice_aggregate_comparisons_everywhere(
             mode="auto",
         )
     assert not console_out.exists()
+
+
+# --- SV2.2 paired item accounting and Horowitz–Manski worst-case bounds ------
+
+
+def test_sv22_horowitz_manski_bounds_match_exhaustive_binary_completions() -> None:
+    import itertools
+
+    from bencheval.stats import (
+        format_exact_p_value,
+        horowitz_manski_diff_bounds,
+        horowitz_manski_rate_bounds,
+    )
+
+    n = 4
+    # Exhaustively verify across all valid (s, m) combinations: all missing,
+    # one-sided loss, full coverage, and partial missingness.
+    for l_s in range(n + 1):
+        for l_m in range(n - l_s + 1):
+            l_obs_fail = n - l_s - l_m
+            l_lo, l_hi = horowitz_manski_rate_bounds(l_s, l_m, n)
+            l_rates = [(l_s + sum(bits)) / n for bits in itertools.product((0, 1), repeat=l_m)]
+            assert l_lo == pytest.approx(min(l_rates))
+            assert l_hi == pytest.approx(max(l_rates))
+            assert l_obs_fail >= 0
+
+            for r_s in range(n + 1):
+                for r_m in range(n - r_s + 1):
+                    r_rates = [
+                        (r_s + sum(bits)) / n for bits in itertools.product((0, 1), repeat=r_m)
+                    ]
+                    d_lo, d_hi = horowitz_manski_diff_bounds(l_s, l_m, r_s, r_m, n)
+                    all_diffs = [rr - lr for lr in l_rates for rr in r_rates]
+                    assert d_lo == pytest.approx(min(all_diffs))
+                    assert d_hi == pytest.approx(max(all_diffs))
+
+    with pytest.raises(ValueError, match="planned_total"):
+        horowitz_manski_rate_bounds(0, 0, 0)
+    with pytest.raises(ValueError, match="exceeds"):
+        horowitz_manski_rate_bounds(3, 2, 4)
+
+    # Unrounded small p-value display keeps scientific notation instead of 0.0.
+    p_18 = 2.0 / (2**18)
+    assert format_exact_p_value(p_18) == "7.63e-06"
+    assert format_exact_p_value(None) == "undefined"
+
+
+def test_sv22_hle50_paired_subset_vs_horowitz_manski_intended_set_bounds() -> None:
+    from bencheval.score_summary import build_paired_item_accounting
+
+    # Reproduce architecture §25.3 HLE-50 diagnostic numbers:
+    # 50 intended items; left (8192) = 3/50 (0 missing); right (65536) = 21/46 + 4 missing.
+    # On the 46 shared items: 3 wins-both, 25 losses-both, 18 recovered, 0 regressed.
+    planned = [f"q-{i:02d}" for i in range(50)]
+    left_rows = [
+        _record(task_id=f"q-{i:02d}", backend="inspect", primary_pass=(i < 3)) for i in range(50)
+    ]
+    right_rows = [
+        _record(task_id=f"q-{i:02d}", backend="inspect", primary_pass=(i < 21)) for i in range(46)
+    ]
+    cov, outcomes = build_paired_item_accounting(
+        left_rows,
+        right_rows,
+        planned_item_ids=planned,
+    )
+    assert cov.universe_kind == "declared_plan"
+    assert cov.planned_total == 50
+    assert cov.eligible_both == 46
+    assert cov.eligible_left_only == 4
+    assert cov.eligible_right_only == 0
+    assert cov.eligible_neither == 0
+    assert cov.current_absent == 4
+    assert cov.current_observed_ineligible == 0
+    assert cov.conditional_on_shared_completion is True
+
+    assert outcomes.applicable is True
+    assert outcomes.paired_items == 46
+    assert outcomes.wins_both == 3
+    assert outcomes.losses_both == 25
+    assert outcomes.recovered == 18
+    assert outcomes.regressed == 0
+    assert outcomes.success_rate_delta == pytest.approx(18 / 46)
+    assert outcomes.exact_sign_denominator == 18
+    assert outcomes.exact_sign_p_value == pytest.approx(2 / (2**18))
+    assert outcomes.exact_sign_p_display == "7.63e-06"
+
+    hm = outcomes.horowitz_manski_bounds
+    assert hm is not None
+    assert hm["planned_total"] == 50
+    assert hm["current_bounds"] == pytest.approx([0.42, 0.50])
+    assert hm["diff_bounds"] == pytest.approx([0.36, 0.44])
+
+
+def test_sv22_coverage_partitions_disjoint_ineligible_zero_pairs_and_repeats() -> None:
+    from bencheval.product_compare import (
+        compare_product_evidence,
+        render_product_comparison_markdown,
+    )
+
+    # 1. Equal counts with different IDs ({A, B} vs {B, C}): 1 paired item, conditional.
+    b_rows = [
+        _record(task_id="A", backend="harbor", primary_pass=True),
+        _record(task_id="B", backend="harbor", primary_pass=False),
+    ]
+    c_rows = [
+        _record(task_id="B", backend="harbor", primary_pass=True),
+        _record(task_id="C", backend="harbor", primary_pass=False),
+    ]
+    cmp = compare_evidence_runs(b_rows, c_rows)
+    payload = cmp.to_dict()
+    cov = payload["coverage"]
+    po = payload["paired_outcomes"]
+    assert isinstance(cov, dict) and isinstance(po, dict)
+    assert cov["universe_kind"] == "observed_union"
+    assert cov["planned_total"] is None
+    assert cov["observed_union_items"] == 3
+    assert cov["eligible_both"] == 1
+    assert cov["eligible_left_only"] == 1
+    assert cov["eligible_right_only"] == 1
+    assert cov["conditional_on_shared_completion"] is True
+    assert po["paired_items"] == 1
+    assert po["recovered"] == 1
+    assert po["regressed"] == 0
+    assert "Coverage & Paired Outcomes" in render_comparison_markdown(cmp)
+
+    # 2. Ineligible rows on both sides + zero paired items.
+    b_zero = [
+        _record(task_id="T1", backend="harbor", primary_pass=False).model_copy(
+            update={"failure_class": "runtime_timeout", "counts_toward_pass_at_k": False}
+        ),
+    ]
+    c_zero = [
+        _record(task_id="T1", backend="harbor", primary_pass=False).model_copy(
+            update={"failure_class": "remote_infra_failure", "counts_toward_pass_at_k": False}
+        ),
+    ]
+    cmp_zero = compare_evidence_runs(b_zero, c_zero)
+    assert cmp_zero.coverage is not None
+    assert cmp_zero.coverage.eligible_both == 0
+    assert cmp_zero.coverage.eligible_neither == 1
+    assert cmp_zero.coverage.baseline_observed_ineligible == 1
+    assert cmp_zero.coverage.baseline_ineligible_reasons == {"runtime_timeout": 1}
+    assert cmp_zero.coverage.current_ineligible_reasons == {"remote_infra_failure": 1}
+    assert cmp_zero.paired_outcomes is not None
+    assert cmp_zero.paired_outcomes.paired_items == 0
+    assert cmp_zero.paired_outcomes.success_rate_delta is None
+    assert cmp_zero.paired_outcomes.exact_sign_p_value is None
+
+    # 3. Repeated attempts in product mode keep pass^k separate (never flatten/vote).
+    common = {
+        "benchmark_id": "terminal-bench",
+        "benchmark_version": "tb@2.1",
+        "slice_id": "smoke-5",
+        "adapter_id": "terminal-bench-harbor",
+        "harness_kind": "harbor",
+        "harness_version": "harbor@0.17.1",
+        "provider_id": "bytellm",
+        "provider_config_hash": "sha256:prov",
+        "runtime_id": "codex-cli",
+        "runtime_version": "codex@0.148.0",
+        "runtime_config_hash": "sha256:rt",
+        "interpretation_label": "model_comparison",
+        "verifier_integrity_label": "native",
+    }
+    prod_b = [
+        _record(task_id="t1", backend="harbor", primary_pass=True).model_copy(
+            update={"run_id": "rb1", "instance_id": "t1", "model_id": "m1", **common}
+        ),
+        _record(task_id="t1", backend="harbor", primary_pass=False).model_copy(
+            update={"run_id": "rb2", "instance_id": "t1", "model_id": "m1", **common}
+        ),
+    ]
+    prod_c = [
+        _record(task_id="t1", backend="harbor", primary_pass=True).model_copy(
+            update={"run_id": "rc1", "instance_id": "t1", "model_id": "m2", **common}
+        ),
+        _record(task_id="t1", backend="harbor", primary_pass=True).model_copy(
+            update={"run_id": "rc2", "instance_id": "t1", "model_id": "m2", **common}
+        ),
+    ]
+    prod_cmp = compare_product_evidence(prod_b, prod_c)
+    assert prod_cmp.coverage is not None
+    assert prod_cmp.coverage.baseline_physical_calls == 2
+    assert prod_cmp.coverage.baseline_unique_items == 1
+    assert prod_cmp.paired_outcomes is not None
+    assert prod_cmp.paired_outcomes.applicable is False
+    assert prod_cmp.paired_outcomes.reason == "repeated_attempts_per_item_kept_separate"
+    assert "repeated_attempts_per_item_kept_separate" in render_product_comparison_markdown(
+        prod_cmp
+    )

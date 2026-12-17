@@ -9,13 +9,21 @@ judgments, and conflicting metadata (architecture §25.2–§25.3).
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
 from bencheval.evidence import EvidenceRecord, eligible_for_pass_at_k
 from bencheval.exceptions import ComparisonError, EvidenceValidationError
-from bencheval.stats import _evaluated_config_key, deduplicate_attempt_records
+from bencheval.stats import (
+    _evaluated_config_key,
+    deduplicate_attempt_records,
+    exact_binomial_two_sided,
+    format_exact_p_value,
+    horowitz_manski_diff_bounds,
+    horowitz_manski_rate_bounds,
+)
 
 ScoreStatus = Literal["scored", "unavailable", "invalid_or_conflicting"]
 ScoreUnit = Literal["judgments", "scored_samples", "tasks", "unknown"]
@@ -734,15 +742,481 @@ def render_native_score_summary_markdown(
     return lines
 
 
+# ---------------------------------------------------------------------------
+# SV2.2 — Paired item accounting, coverage, and Horowitz–Manski bounds
+# ---------------------------------------------------------------------------
+
+
+def _item_id_for_record(record: EvidenceRecord) -> str:
+    return record.instance_id or record.task_id
+
+
+def _side_response_annotations(rows: Sequence[EvidenceRecord]) -> dict[str, object]:
+    """Summarize response-condition annotations with their own denominators.
+
+    Annotations are descriptive overlays (empty, unparseable, refused,
+    grader-error, Inspect ``ScoreReason``) and are never added to scored counts
+    to reconstruct a plan.
+    """
+    n_rows = len(rows)
+    unparseable = 0
+    refused = 0
+    grader_error = 0
+    empty_observed = 0
+    empty_denom = 0
+    score_reasons: Counter[str] = Counter()
+
+    for row in rows:
+        fc = row.failure_class
+        if fc in ("model_output_invalid", "runtime_output_unparseable"):
+            unparseable += 1
+        if fc == "model_refusal":
+            refused += 1
+        if fc in ("verifier_error", "harness_failure"):
+            grader_error += 1
+
+        native = row.native_score if isinstance(row.native_score, Mapping) else {}
+        meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+
+        # Optional Inspect ScoreReason / adapter reason preservation.
+        raw_reason = native.get("score_reason") or meta.get("score_reason")
+        if isinstance(raw_reason, str) and raw_reason.strip():
+            score_reasons[raw_reason.strip()] += 1
+
+        # Empty-response observation when recorded on per-item rows.
+        raw_empty = native.get("empty_response")
+        if isinstance(raw_empty, bool):
+            empty_denom += 1
+            if raw_empty:
+                empty_observed += 1
+        elif meta.get("empty_response") in ("true", "false"):
+            empty_denom += 1
+            if meta.get("empty_response") == "true":
+                empty_observed += 1
+
+    return {
+        "observed_rows": n_rows,
+        "unparseable_count": unparseable,
+        "refused_count": refused,
+        "grader_error_count": grader_error,
+        "empty_response_count": empty_observed if empty_denom > 0 else None,
+        "empty_response_denominator": empty_denom,
+        "score_reasons": dict(sorted(score_reasons.items())),
+    }
+
+
+def _physical_call_count(rows: Sequence[EvidenceRecord]) -> int:
+    """Count physical calls/attempts recorded across rows (distinct from unique items)."""
+    total = 0
+    for row in rows:
+        native = row.native_score if isinstance(row.native_score, Mapping) else {}
+        meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+        raw_calls = native.get("physical_calls")
+        if isinstance(raw_calls, int) and not isinstance(raw_calls, bool) and raw_calls >= 0:
+            total += raw_calls
+            continue
+        raw_attempts = native.get("attempt_count") or meta.get("attempts_used")
+        if (
+            isinstance(raw_attempts, int)
+            and not isinstance(raw_attempts, bool)
+            and raw_attempts > 0
+        ):
+            total += raw_attempts
+            continue
+        if isinstance(raw_attempts, str) and raw_attempts.isdigit() and int(raw_attempts) > 0:
+            total += int(raw_attempts)
+            continue
+        if (
+            row.failure_class == "runtime_config_drift"
+            and not eligible_for_pass_at_k(row)
+            and row.native_score is None
+        ):
+            # Prelaunch drift: 0 physical calls executed.
+            continue
+        total += 1
+    return total
+
+
+@dataclass(frozen=True, slots=True)
+class PairedCoverageSummary:
+    """Item-vs-call coverage and 4-way eligibility partition across two sides."""
+
+    universe_kind: Literal["declared_plan", "observed_union"]
+    planned_total: int | None
+    observed_union_items: int
+    baseline_physical_calls: int
+    current_physical_calls: int
+    baseline_unique_items: int
+    current_unique_items: int
+    baseline_eligible_items: int
+    current_eligible_items: int
+    eligible_both: int
+    eligible_left_only: int
+    eligible_right_only: int
+    eligible_neither: int
+    baseline_absent: int
+    baseline_observed_ineligible: int
+    baseline_ineligible_reasons: dict[str, int]
+    current_absent: int
+    current_observed_ineligible: int
+    current_ineligible_reasons: dict[str, int]
+    conditional_on_shared_completion: bool
+    baseline_response_annotations: dict[str, object]
+    current_response_annotations: dict[str, object]
+    note: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "universe_kind": self.universe_kind,
+            "planned_total": self.planned_total,
+            "observed_union_items": self.observed_union_items,
+            "baseline_physical_calls": self.baseline_physical_calls,
+            "current_physical_calls": self.current_physical_calls,
+            "baseline_unique_items": self.baseline_unique_items,
+            "current_unique_items": self.current_unique_items,
+            "baseline_eligible_items": self.baseline_eligible_items,
+            "current_eligible_items": self.current_eligible_items,
+            "eligible_both": self.eligible_both,
+            "eligible_left_only": self.eligible_left_only,
+            "eligible_right_only": self.eligible_right_only,
+            "eligible_neither": self.eligible_neither,
+            "baseline_absent": self.baseline_absent,
+            "baseline_observed_ineligible": self.baseline_observed_ineligible,
+            "baseline_ineligible_reasons": dict(self.baseline_ineligible_reasons),
+            "current_absent": self.current_absent,
+            "current_observed_ineligible": self.current_observed_ineligible,
+            "current_ineligible_reasons": dict(self.current_ineligible_reasons),
+            "conditional_on_shared_completion": self.conditional_on_shared_completion,
+            "baseline_response_annotations": dict(self.baseline_response_annotations),
+            "current_response_annotations": dict(self.current_response_annotations),
+            "note": self.note,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PairedOutcomeBreakdown:
+    """Matched 2x2 binary outcomes, exact unrounded sign test, and optional bounds."""
+
+    applicable: bool
+    reason: str | None
+    paired_items: int
+    wins_both: int | None
+    losses_both: int | None
+    recovered: int | None
+    regressed: int | None
+    success_rate_delta: float | None
+    disagreement_rate: float | None
+    exact_sign_test: str | None
+    exact_sign_denominator: int | None
+    exact_sign_p_value: float | None
+    exact_sign_p_display: str
+    horowitz_manski_bounds: dict[str, object] | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "applicable": self.applicable,
+            "reason": self.reason,
+            "paired_items": self.paired_items,
+            "wins_both": self.wins_both,
+            "losses_both": self.losses_both,
+            "recovered": self.recovered,
+            "regressed": self.regressed,
+            "success_rate_delta": self.success_rate_delta,
+            "disagreement_rate": self.disagreement_rate,
+            "exact_sign_test": self.exact_sign_test,
+            "exact_sign_denominator": self.exact_sign_denominator,
+            "exact_sign_p_value": self.exact_sign_p_value,
+            "exact_sign_p_display": self.exact_sign_p_display,
+            "horowitz_manski_bounds": (
+                dict(self.horowitz_manski_bounds)
+                if self.horowitz_manski_bounds is not None
+                else None
+            ),
+        }
+
+
+def build_paired_item_accounting(
+    baseline: Sequence[EvidenceRecord],
+    current: Sequence[EvidenceRecord],
+    *,
+    planned_item_ids: Sequence[str] | None = None,
+    repeated_attempts: bool = False,
+) -> tuple[PairedCoverageSummary, PairedOutcomeBreakdown]:
+    """Compute item-vs-call coverage, 4-way partition, 2x2 transitions, and optional bounds."""
+    base_calls = _physical_call_count(baseline)
+    cur_calls = _physical_call_count(current)
+
+    base_dedup, _ = deduplicate_attempt_records(baseline, scope_by_config=True)
+    cur_dedup, _ = deduplicate_attempt_records(current, scope_by_config=True)
+
+    base_by_item: dict[str, list[EvidenceRecord]] = {}
+    for row in base_dedup:
+        base_by_item.setdefault(_item_id_for_record(row), []).append(row)
+    cur_by_item: dict[str, list[EvidenceRecord]] = {}
+    for row in cur_dedup:
+        cur_by_item.setdefault(_item_id_for_record(row), []).append(row)
+
+    observed_union = set(base_by_item) | set(cur_by_item)
+    if planned_item_ids is not None:
+        planned_set = set(planned_item_ids)
+        universe = planned_set | observed_union
+        universe_kind: Literal["declared_plan", "observed_union"] = "declared_plan"
+        planned_total: int | None = len(planned_set)
+        note = (
+            f"Declared target population of {planned_total} unique items; "
+            "coverage partitions absent vs observed-ineligible items."
+        )
+    else:
+        universe = observed_union
+        universe_kind = "observed_union"
+        planned_total = None
+        note = (
+            "Planned total unknown; counts are over the observed union of both files "
+            "(cannot reveal items absent from both)."
+        )
+
+    base_elig_by_item: dict[str, list[EvidenceRecord]] = {
+        iid: [r for r in rows if eligible_for_pass_at_k(r)] for iid, rows in base_by_item.items()
+    }
+    cur_elig_by_item: dict[str, list[EvidenceRecord]] = {
+        iid: [r for r in rows if eligible_for_pass_at_k(r)] for iid, rows in cur_by_item.items()
+    }
+    base_elig_ids = {iid for iid, rows in base_elig_by_item.items() if rows}
+    cur_elig_ids = {iid for iid, rows in cur_elig_by_item.items() if rows}
+
+    eligible_both_ids = sorted(base_elig_ids & cur_elig_ids)
+    eligible_left_only = len(base_elig_ids - cur_elig_ids)
+    eligible_right_only = len(cur_elig_ids - base_elig_ids)
+    eligible_neither = len(universe - (base_elig_ids | cur_elig_ids))
+
+    base_absent = len(universe - set(base_by_item))
+    cur_absent = len(universe - set(cur_by_item))
+
+    base_inelig_reasons: Counter[str] = Counter()
+    base_obs_inelig = 0
+    for iid, rows in base_by_item.items():
+        if iid not in base_elig_ids:
+            base_obs_inelig += 1
+            reason = rows[0].failure_class or "ineligible"
+            base_inelig_reasons[reason] += 1
+
+    cur_inelig_reasons: Counter[str] = Counter()
+    cur_obs_inelig = 0
+    for iid, rows in cur_by_item.items():
+        if iid not in cur_elig_ids:
+            cur_obs_inelig += 1
+            reason = rows[0].failure_class or "ineligible"
+            cur_inelig_reasons[reason] += 1
+
+    conditional = (len(observed_union) > len(eligible_both_ids)) or (
+        planned_total is not None and planned_total > len(eligible_both_ids)
+    )
+    if conditional:
+        note = (
+            f"Conditional on shared completion ({len(eligible_both_ids)} paired of "
+            f"{planned_total if planned_total is not None else len(observed_union)} items). " + note
+        )
+
+    coverage = PairedCoverageSummary(
+        universe_kind=universe_kind,
+        planned_total=planned_total,
+        observed_union_items=len(observed_union),
+        baseline_physical_calls=base_calls,
+        current_physical_calls=cur_calls,
+        baseline_unique_items=len(base_by_item),
+        current_unique_items=len(cur_by_item),
+        baseline_eligible_items=len(base_elig_ids),
+        current_eligible_items=len(cur_elig_ids),
+        eligible_both=len(eligible_both_ids),
+        eligible_left_only=eligible_left_only,
+        eligible_right_only=eligible_right_only,
+        eligible_neither=eligible_neither,
+        baseline_absent=base_absent,
+        baseline_observed_ineligible=base_obs_inelig,
+        baseline_ineligible_reasons=dict(sorted(base_inelig_reasons.items())),
+        current_absent=cur_absent,
+        current_observed_ineligible=cur_obs_inelig,
+        current_ineligible_reasons=dict(sorted(cur_inelig_reasons.items())),
+        conditional_on_shared_completion=conditional,
+        baseline_response_annotations=_side_response_annotations(base_dedup),
+        current_response_annotations=_side_response_annotations(cur_dedup),
+        note=note,
+    )
+
+    has_multi_attempt = repeated_attempts or any(
+        len(base_elig_by_item[iid]) > 1 or len(cur_elig_by_item[iid]) > 1
+        for iid in eligible_both_ids
+    )
+    if has_multi_attempt:
+        outcomes = PairedOutcomeBreakdown(
+            applicable=False,
+            reason="repeated_attempts_per_item_kept_separate",
+            paired_items=len(eligible_both_ids),
+            wins_both=None,
+            losses_both=None,
+            recovered=None,
+            regressed=None,
+            success_rate_delta=None,
+            disagreement_rate=None,
+            exact_sign_test=None,
+            exact_sign_denominator=None,
+            exact_sign_p_value=None,
+            exact_sign_p_display="undefined",
+            horowitz_manski_bounds=None,
+        )
+        return coverage, outcomes
+
+    n_paired = len(eligible_both_ids)
+    wins_both = 0
+    losses_both = 0
+    recovered = 0
+    regressed = 0
+    for iid in eligible_both_ids:
+        b_pass = base_elig_by_item[iid][0].primary_pass
+        c_pass = cur_elig_by_item[iid][0].primary_pass
+        if b_pass and c_pass:
+            wins_both += 1
+        elif not b_pass and not c_pass:
+            losses_both += 1
+        elif not b_pass and c_pass:
+            recovered += 1
+        else:
+            regressed += 1
+
+    if n_paired == 0:
+        delta: float | None = None
+        disagreement: float | None = None
+        p_val: float | None = None
+    else:
+        delta = (recovered - regressed) / n_paired
+        disagreement = (recovered + regressed) / n_paired
+        p_val = exact_binomial_two_sided(regressed, recovered)
+
+    hm_bounds: dict[str, object] | None = None
+    if planned_item_ids is not None and planned_total is not None and planned_total > 0:
+        planned_set = set(planned_item_ids)
+        b_succ = sum(
+            1
+            for iid in planned_set
+            if iid in base_elig_ids and base_elig_by_item[iid][0].primary_pass
+        )
+        b_miss = sum(1 for iid in planned_set if iid not in base_elig_ids)
+        c_succ = sum(
+            1
+            for iid in planned_set
+            if iid in cur_elig_ids and cur_elig_by_item[iid][0].primary_pass
+        )
+        c_miss = sum(1 for iid in planned_set if iid not in cur_elig_ids)
+        b_lo, b_hi = horowitz_manski_rate_bounds(b_succ, b_miss, planned_total)
+        c_lo, c_hi = horowitz_manski_rate_bounds(c_succ, c_miss, planned_total)
+        d_lo, d_hi = horowitz_manski_diff_bounds(b_succ, b_miss, c_succ, c_miss, planned_total)
+        hm_bounds = {
+            "planned_total": planned_total,
+            "baseline_successes": b_succ,
+            "baseline_missing": b_miss,
+            "baseline_bounds": [b_lo, b_hi],
+            "current_successes": c_succ,
+            "current_missing": c_miss,
+            "current_bounds": [c_lo, c_hi],
+            "diff_bounds": [d_lo, d_hi],
+        }
+
+    outcomes = PairedOutcomeBreakdown(
+        applicable=True,
+        reason="zero_paired_items" if n_paired == 0 else None,
+        paired_items=n_paired,
+        wins_both=wins_both,
+        losses_both=losses_both,
+        recovered=recovered,
+        regressed=regressed,
+        success_rate_delta=delta,
+        disagreement_rate=disagreement,
+        exact_sign_test="exact_binomial_two_sided",
+        exact_sign_denominator=recovered + regressed,
+        exact_sign_p_value=p_val,
+        exact_sign_p_display=format_exact_p_value(p_val),
+        horowitz_manski_bounds=hm_bounds,
+    )
+    return coverage, outcomes
+
+
+def render_paired_accounting_markdown(
+    coverage: PairedCoverageSummary | None,
+    outcomes: PairedOutcomeBreakdown | None,
+) -> list[str]:
+    """Render concise Markdown section for paired coverage and directional transitions."""
+    if coverage is None and outcomes is None:
+        return []
+    lines = ["", "## Coverage & Paired Outcomes", ""]
+    if coverage is not None:
+        planned_str = (
+            str(coverage.planned_total) if coverage.planned_total is not None else "unknown"
+        )
+        lines.extend(
+            [
+                f"- Universe: `{coverage.universe_kind}` (planned: {planned_str}, "
+                f"observed union: {coverage.observed_union_items})",
+                f"- Physical calls vs unique items: baseline {coverage.baseline_physical_calls} "
+                f"calls / {coverage.baseline_unique_items} unique items "
+                f"({coverage.baseline_eligible_items} eligible); "
+                f"current {coverage.current_physical_calls} calls / "
+                f"{coverage.current_unique_items} unique items "
+                f"({coverage.current_eligible_items} eligible)",
+                f"- Eligibility partition: both={coverage.eligible_both}, "
+                f"baseline-only={coverage.eligible_left_only}, "
+                f"current-only={coverage.eligible_right_only}, neither={coverage.eligible_neither}",
+                f"- Missingness breakdown: baseline absent={coverage.baseline_absent}, "
+                f"observed-ineligible={coverage.baseline_observed_ineligible}; "
+                f"current absent={coverage.current_absent}, "
+                f"observed-ineligible={coverage.current_observed_ineligible}",
+                f"- Scope note: {coverage.note}",
+            ],
+        )
+    if outcomes is not None:
+        if not outcomes.applicable:
+            lines.append(
+                f"- Paired binary transitions: not applied (`{outcomes.reason}`; "
+                f"paired items={outcomes.paired_items})",
+            )
+        elif outcomes.paired_items == 0:
+            lines.append("- Paired binary transitions: undefined (0 paired eligible items)")
+        else:
+            assert outcomes.success_rate_delta is not None
+            assert outcomes.disagreement_rate is not None
+            lines.append(
+                f"- Matched binary outcomes (n={outcomes.paired_items}): "
+                f"wins-both={outcomes.wins_both}, losses-both={outcomes.losses_both}, "
+                f"recovered={outcomes.recovered}, regressed={outcomes.regressed}",
+            )
+            lines.append(
+                f"- Paired change: {outcomes.success_rate_delta:+.2%}; "
+                f"disagreement rate: {outcomes.disagreement_rate:.2%}; "
+                f"{outcomes.exact_sign_test} (discordant={outcomes.exact_sign_denominator}): "
+                f"p={outcomes.exact_sign_p_display}",
+            )
+            if outcomes.horowitz_manski_bounds is not None:
+                hm = outcomes.horowitz_manski_bounds
+                d_lo, d_hi = hm["diff_bounds"]  # type: ignore[misc]
+                lines.append(
+                    f"- Horowitz-Manski worst-case bounds (N={hm['planned_total']}): "
+                    f"[{float(d_lo):+.2%}, {float(d_hi):+.2%}]",
+                )
+    return lines
+
+
 __all__ = [
     "EvidenceShapeKind",
+    "PairedCoverageSummary",
+    "PairedOutcomeBreakdown",
     "RunNativeScoreSummary",
     "ScoreStatus",
     "ScoreUnit",
     "WholeSliceOutcome",
+    "build_paired_item_accounting",
     "format_native_score_line",
     "is_aggregate_evidence_record",
     "render_native_score_summary_markdown",
+    "render_paired_accounting_markdown",
     "require_per_instance_comparison_unit",
     "summarize_native_scores",
 ]

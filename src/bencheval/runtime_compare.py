@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -20,7 +21,13 @@ from bencheval.provenance_gates import (
     is_provisional_benchmark_version,
     is_uncaptured_harness_version,
 )
-from bencheval.score_summary import require_per_instance_comparison_unit
+from bencheval.score_summary import (
+    PairedCoverageSummary,
+    PairedOutcomeBreakdown,
+    build_paired_item_accounting,
+    render_paired_accounting_markdown,
+    require_per_instance_comparison_unit,
+)
 from bencheval.stats import paired_diff_ci, wilson
 
 
@@ -113,9 +120,11 @@ class RuntimeComparisonReport:
     current_cost_unmetered_count: int = 0
     baseline_cost_metered_count: int = 0
     current_cost_metered_count: int = 0
+    coverage: PairedCoverageSummary | None = None
+    paired_outcomes: PairedOutcomeBreakdown | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "benchmark_id": self.benchmark_id,
             "slice_id": self.slice_id,
             "adapter_id": self.adapter_id,
@@ -180,6 +189,11 @@ class RuntimeComparisonReport:
             ],
             "generated_at": self.generated_at.isoformat(),
         }
+        if self.coverage is not None:
+            payload["coverage"] = self.coverage.to_dict()
+        if self.paired_outcomes is not None:
+            payload["paired_outcomes"] = self.paired_outcomes.to_dict()
+        return payload
 
 
 def _pass_rate_ci(records: list[EvidenceRecord]) -> RuntimePassRateCI:
@@ -450,6 +464,8 @@ def _fmt_runtime_cost(
 def compare_runtime_evidence(
     baseline: list[EvidenceRecord],
     current: list[EvidenceRecord],
+    *,
+    planned_item_ids: Sequence[str] | None = None,
 ) -> RuntimeComparisonReport:
     validity = assess_runtime_comparison_validity(baseline, current)
     if validity.benchmark_id is None or validity.slice_id is None:
@@ -510,6 +526,12 @@ def compare_runtime_evidence(
     model_id = next(iter(model_ids))
     all_caveats = validity.caveats
 
+    coverage, paired_outcomes = build_paired_item_accounting(
+        baseline,
+        current,
+        planned_item_ids=planned_item_ids,
+    )
+
     return RuntimeComparisonReport(
         benchmark_id=validity.benchmark_id,
         slice_id=validity.slice_id,
@@ -544,6 +566,8 @@ def compare_runtime_evidence(
         current_cost_unmetered_count=c_cost_unmetered,
         baseline_cost_metered_count=b_cost_metered,
         current_cost_metered_count=c_cost_metered,
+        coverage=coverage,
+        paired_outcomes=paired_outcomes,
     )
 
 
@@ -598,6 +622,7 @@ def render_runtime_comparison_markdown(report: RuntimeComparisonReport) -> str:
             f"- Pass rate delta: {report.pass_rate_delta:+.3f} "
             f"(paired 95% CI [{report.pass_rate_delta_ci_low:+.3f}, "
             f"{report.pass_rate_delta_ci_high:+.3f}])",
+            *render_paired_accounting_markdown(report.coverage, report.paired_outcomes),
             "",
         ],
     )
