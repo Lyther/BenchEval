@@ -465,6 +465,29 @@ _OPTIONAL_MANIFEST_FIELDS = (
 )
 
 
+def _require_distinct_protocol_seeds(
+    *,
+    blocking_seed: object,
+    selection_seed: str,
+    draw_seed: str,
+) -> str:
+    if not isinstance(blocking_seed, str) or not blocking_seed.strip():
+        raise BenchEvalError("the blocking seed must be a non-empty string")
+    if blocking_seed == selection_seed:
+        raise BenchEvalError(
+            "blocking_seed must be distinct from the selection seed (AR-37)",
+        )
+    if blocking_seed == draw_seed:
+        raise BenchEvalError(
+            "blocking_seed must be distinct from the assignment draw seed (AR-37)",
+        )
+    if selection_seed == draw_seed:
+        raise BenchEvalError(
+            "selection seed must be distinct from the assignment draw seed (AR-37)",
+        )
+    return blocking_seed
+
+
 def build_protocol_manifest(**fields: object) -> ProtocolManifest:
     """Validate and build the frozen protocol record.
 
@@ -481,8 +504,6 @@ def build_protocol_manifest(**fields: object) -> ProtocolManifest:
         raise BenchEvalError(f"protocol manifest is missing {missing}")
     definition = protocol_definition(fields["protocol_id"])
     blocking_seed = fields.get("blocking_seed")
-    if blocking_seed is not None and not str(blocking_seed).strip():
-        raise BenchEvalError("the blocking seed must be a non-empty string")
 
     _require_declared(fields, "study_id", definition.study_id)
     _require_declared(fields, "blocks", definition.blocks)
@@ -494,16 +515,22 @@ def build_protocol_manifest(**fields: object) -> ProtocolManifest:
     _require_declared(fields, "failure_policy", definition.failure_policy)
     _require_declared(fields, "route_identity", definition.route_identity)
 
-    _, selection_sha256, population_sha256 = protocol_cohort(definition)
+    selection = protocol_selection(definition)
+    _, selection_sha256, population_sha256 = _declared_population(definition, selection)
     _require_declared(fields, "selection_sha256", selection_sha256)
     _require_declared(fields, "source_population_sha256", population_sha256)
+    blocking_seed_str = _require_distinct_protocol_seeds(
+        blocking_seed=blocking_seed,
+        selection_seed=selection.seed,
+        draw_seed=definition.draw_seed,
+    )
 
     return ProtocolManifest(
         protocol_id=definition.protocol_id,
         study_id=definition.study_id,
         selection_sha256=selection_sha256,
         source_population_sha256=population_sha256,
-        blocking_seed=str(blocking_seed) if blocking_seed is not None else "",
+        blocking_seed=blocking_seed_str,
         blocks=definition.blocks,
         per_block=definition.per_block,
         rounds=definition.rounds,
@@ -606,6 +633,11 @@ def _verify_population(
             f"the schedule was drawn under seed {schedule.draw_seed!r}, not the protocol's "
             f"{definition.draw_seed!r}",
         )
+    _require_distinct_protocol_seeds(
+        blocking_seed=manifest.blocking_seed,
+        selection_seed=selection.seed,
+        draw_seed=schedule.draw_seed,
+    )
     replayed = partition_cohort(
         declared, blocks=manifest.blocks, blocking_seed=manifest.blocking_seed
     )

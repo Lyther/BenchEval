@@ -1152,3 +1152,30 @@ def test_retained_two_proof_reader_refuses_the_new_protocol_schema(tmp_path: Pat
             canonical_proof=tmp_path / "canonical",
             candidate_proof=tmp_path / "candidate",
         )
+
+
+def test_protocol_refuses_reused_selection_or_draw_seeds(proof_root: Path) -> None:
+    """AR-37 (F013). blocking_seed must be distinct from selection seed and draw seed."""
+    base = _baseline(proof_root)
+    selection_seed = protocol_identity(_definition())[1].seed
+    draw_seed = _definition().draw_seed
+
+    for bad_seed in (selection_seed, draw_seed):
+        bad_blocks = partition_cohort(_cohort(), blocks=_BLOCKS, blocking_seed=bad_seed)
+        bad_sched = draw_schedule(bad_blocks, rounds=1, draw_seed=draw_seed)
+        with pytest.raises(BenchEvalError, match="AR-37"):
+            build_protocol_manifest(
+                protocol_id=_PROTOCOL,
+                study_id="bfcl-v4-tool-order-v1",
+                blocking_seed=bad_seed,
+                partition_sha256=partition_sha256(bad_blocks),
+                schedule_sha256=schedule_sha256(bad_sched),
+            )
+        tampered = dataclasses.replace(
+            base.manifest,
+            blocking_seed=bad_seed,
+            partition_sha256=partition_sha256(bad_blocks),
+            schedule_sha256=schedule_sha256(bad_sched),
+        )
+        with pytest.raises(BenchEvalError, match="AR-37"):
+            verify_protocol_population(tampered, bad_blocks, bad_sched, base.refs)

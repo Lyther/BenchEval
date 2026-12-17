@@ -15,7 +15,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from bencheval.evidence import EvidenceRecord, read_evidence_jsonl
+from bencheval.evidence import (
+    EvidenceRecord,
+    extract_record_measured_cost_usd,
+    read_evidence_jsonl,
+)
 from bencheval.exceptions import BenchEvalError
 
 # The redaction pipeline lives in bencheval.redaction (shared with preflight and
@@ -68,7 +72,13 @@ def _redact_record(
     *,
     extra_secrets: tuple[str, ...] = (),
 ) -> EvidenceRecord:
+    unmetered = extract_record_measured_cost_usd(record) is None
     data = record.model_dump(mode="json")
+    if unmetered:
+        meta = dict(data.get("adapter_metadata") or {})
+        if meta.get("reported_cost_usd") != "unavailable":
+            meta["reported_cost_usd"] = "unavailable"
+        data["adapter_metadata"] = meta
     data["artifact_paths"] = []
     data["native_score"] = {}
     data["verifier_log_path"] = None

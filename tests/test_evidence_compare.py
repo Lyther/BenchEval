@@ -223,3 +223,220 @@ def test_cli_compare_writes_markdown(tmp_path: Path) -> None:
     )
     assert code == 0
     assert "# Evidence comparison" in out.read_text(encoding="utf-8")
+
+
+def test_modern_same_model_compare_rejects_variant_or_version_drift(tmp_path: Path) -> None:
+    from bencheval.application.operations import OperatorOperations
+    from bencheval.cli import main
+
+    ts = datetime(2026, 12, 10, tzinfo=UTC)
+
+    def _modern_row(
+        *,
+        run_id: str,
+        slice_id: str,
+        bench_ver: str,
+        variant_kind: str,
+        passed: bool,
+    ) -> EvidenceRecord:
+        return EvidenceRecord(
+            run_id=run_id,
+            task_id="cm-001",
+            model_id="deepseek-v4.1-flash",
+            execution_profile="E3",
+            backend="local",
+            primary_pass=passed,
+            partial_score=1.0 if passed else 0.0,
+            cost_usd=0.0,
+            latency_sec=0.5,
+            adapter_metadata={"variant_kind": variant_kind},
+            created_at=ts,
+            benchmark_id="cybermetric-500",
+            benchmark_version=bench_ver,
+            slice_id=slice_id,
+            adapter_id="cybermetric",
+            harness_kind="cybermetric",
+            harness_version="cybermetric@1",
+            provider_id="bytellm",
+            instance_id="cm-001",
+            interpretation_label="diagnostic",
+            counts_toward_pass_at_k=True,
+        )
+
+    base_row = _modern_row(
+        run_id="r-canon",
+        slice_id="cybermetric-500-canonical",
+        bench_ver="cybermetric-500@canonical-s1",
+        variant_kind="canonical",
+        passed=True,
+    )
+    nota_row = _modern_row(
+        run_id="r-nota",
+        slice_id="cybermetric-500-nota-v2",
+        bench_ver="cybermetric-500@nota-v2-s1",
+        variant_kind="nota-v2",
+        passed=False,
+    )
+    report = compare_evidence_runs([base_row], [nota_row])
+    assert report.comparison_valid is False
+    assert any("benchmark_version" in reason for reason in report.validity_reasons)
+    assert any("slice_id" in reason for reason in report.validity_reasons)
+    assert any("diagnostic" in reason for reason in report.validity_reasons)
+
+    b_path = tmp_path / "base.jsonl"
+    c_path = tmp_path / "nota.jsonl"
+    out_path = tmp_path / "cmp.json"
+    sink = JsonlEvidenceSink()
+    sink.append_jsonl(b_path, base_row)
+    sink.append_jsonl(c_path, nota_row)
+    assert (
+        main(
+            [
+                "compare",
+                str(b_path),
+                str(c_path),
+                "--format",
+                "json",
+                "--output",
+                str(out_path),
+            ]
+        )
+        == 1
+    )
+
+    ops = OperatorOperations()
+    op_res = ops.compare(
+        b_path,
+        c_path,
+        tmp_path / "ops-cmp.json",
+        output_format="json",
+    )
+    assert op_res.valid is False
+
+
+def test_modern_same_model_compare_rejects_rebound_model_binding_or_api_model(
+    tmp_path: Path,
+) -> None:
+    """F005: a logical model alias must keep the same effective api_model and binding."""
+    from bencheval.cli import main
+
+    ts = datetime(2026, 12, 10, tzinfo=UTC)
+
+    def _row(
+        *,
+        run_id: str,
+        passed: bool,
+        meta: dict[str, str],
+    ) -> EvidenceRecord:
+        return EvidenceRecord(
+            run_id=run_id,
+            task_id="cm-001",
+            model_id="production-default",
+            execution_profile="E3",
+            backend="local",
+            primary_pass=passed,
+            partial_score=1.0 if passed else 0.0,
+            cost_usd=0.0,
+            latency_sec=0.5,
+            adapter_metadata=meta,
+            created_at=ts,
+            benchmark_id="cybermetric-500",
+            benchmark_version="cybermetric-500@32759c2fa9027470",
+            slice_id="smoke-5",
+            adapter_id="cybermetric",
+            harness_kind="cybermetric",
+            harness_version="cybermetric@1",
+            provider_id="bytellm",
+            provider_config_hash="sha256:bytellm",
+            instance_id="cm-001",
+            interpretation_label="diagnostic",
+            counts_toward_pass_at_k=True,
+        )
+
+    base = _row(
+        run_id="r-base",
+        passed=True,
+        meta={
+            "api_model": "gpt-5.2-2025-12-11",
+            "model_binding_sha256": "sha256:" + "a" * 64,
+        },
+    )
+    same = _row(
+        run_id="r-same",
+        passed=True,
+        meta={
+            "api_model": "gpt-5.2-2025-12-11",
+            "model_binding_sha256": "sha256:" + "a" * 64,
+        },
+    )
+    rebound = _row(
+        run_id="r-rebound",
+        passed=False,
+        meta={
+            "api_model": "gpt-5.4-2026-03-05",
+            "model_binding_sha256": "sha256:" + "b" * 64,
+        },
+    )
+    uncaptured = _row(
+        run_id="r-uncaptured",
+        passed=True,
+        meta={},
+    )
+
+    same_report = compare_evidence_runs([base], [same])
+    # Clear only the diagnostic-interpretation reason check by using runtime_comparison rows
+    # when exercising the full CLI exit code.
+    assert same_report.comparison_valid is False  # diagnostic rows remain rejected
+    rt_base = base.model_copy(update={"interpretation_label": "runtime_comparison"})
+    rt_same = same.model_copy(update={"interpretation_label": "runtime_comparison"})
+    rt_rebound = rebound.model_copy(update={"interpretation_label": "runtime_comparison"})
+    rt_uncaptured = uncaptured.model_copy(update={"interpretation_label": "runtime_comparison"})
+
+    assert compare_evidence_runs([rt_base], [rt_same]).comparison_valid is True
+
+    rebound_report = compare_evidence_runs([rt_base], [rt_rebound])
+    assert rebound_report.comparison_valid is False
+    assert any("model_binding_sha256" in r for r in rebound_report.validity_reasons)
+    assert any("api_model" in r for r in rebound_report.validity_reasons)
+
+    partial_report = compare_evidence_runs([rt_base], [rt_uncaptured])
+    assert partial_report.comparison_valid is False
+    assert any("model_binding_sha256" in r for r in partial_report.validity_reasons)
+    assert any("api_model" in r for r in partial_report.validity_reasons)
+
+    sink = JsonlEvidenceSink()
+    p_base = tmp_path / "base.jsonl"
+    p_same = tmp_path / "same.jsonl"
+    p_rebound = tmp_path / "rebound.jsonl"
+    sink.append_jsonl(p_base, rt_base)
+    sink.append_jsonl(p_same, rt_same)
+    sink.append_jsonl(p_rebound, rt_rebound)
+
+    assert (
+        main(
+            [
+                "compare",
+                str(p_base),
+                str(p_same),
+                "--format",
+                "json",
+                "--output",
+                str(tmp_path / "cmp-same.json"),
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "compare",
+                str(p_base),
+                str(p_rebound),
+                "--format",
+                "json",
+                "--output",
+                str(tmp_path / "cmp-rebound.json"),
+            ]
+        )
+        == 1
+    )

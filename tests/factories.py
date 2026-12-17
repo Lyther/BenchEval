@@ -1,6 +1,10 @@
 """Shared test factories for control-plane evidence rows and crafted plans."""
 
+import importlib.util
+import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -408,3 +412,51 @@ def export_exposure_proof(
         manifest_path=manifest,
         output_dir=root / "proof",
     ).root
+
+
+@lru_cache(maxsize=16)
+def stub_bfcl_category_ids(category: str) -> tuple[str, ...]:
+    """Expected BFCL category ids when ``bfcl_eval`` is installed, else one stub id."""
+    spec = importlib.util.find_spec("bfcl_eval")
+    locs = None if spec is None else spec.submodule_search_locations
+    if locs:
+        data_file = Path(locs[0]) / "data" / f"BFCL_v4_{category}.json"
+        if data_file.is_file():
+            return tuple(
+                str(json.loads(line)["id"])
+                for line in data_file.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            )
+    return (f"{category}_0",)
+
+
+def write_stub_bfcl_category_artifacts(
+    command: Sequence[str],
+    *,
+    model_dir: str = "gpt-5.2-2025-12-11",
+    group: str = "non_live",
+) -> None:
+    """Write coherent whole-category BFCL result/score stub files matching installed ids."""
+    cmd = tuple(command)
+    if len(cmd) < 2:
+        return
+    if cmd[1] == "generate":
+        category = cmd[list(cmd).index("--test-category") + 1]
+        result_root = Path(cmd[list(cmd).index("--result-dir") + 1])
+        result_file = result_root / model_dir / group / f"BFCL_v4_{category}_result.json"
+        result_file.parent.mkdir(parents=True, exist_ok=True)
+        rows = [{"id": cid, "result": [{"ok": True}]} for cid in stub_bfcl_category_ids(category)]
+        result_file.write_text(
+            "".join(json.dumps(row) + "\n" for row in rows),
+            encoding="utf-8",
+        )
+    elif cmd[1] == "evaluate":
+        category = cmd[list(cmd).index("--test-category") + 1]
+        score_root = Path(cmd[list(cmd).index("--score-dir") + 1])
+        score_file = score_root / model_dir / group / f"BFCL_v4_{category}_score.json"
+        score_file.parent.mkdir(parents=True, exist_ok=True)
+        total = len(stub_bfcl_category_ids(category))
+        score_file.write_text(
+            json.dumps({"accuracy": 1.0, "correct_count": total, "total_count": total}) + "\n",
+            encoding="utf-8",
+        )

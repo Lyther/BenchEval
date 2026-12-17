@@ -77,6 +77,10 @@ USER_PROMPT = (
 )
 OPTION_JOIN = ", "
 ANSWER_PATTERN = re.compile(r"ANSWER:?\s*([A-D])", re.IGNORECASE)
+_STRICT_ANSWER_PATTERN = re.compile(
+    r"\bANSWER\*{0,2}\s*:\*{0,2}\s*\*{0,2}\(?([A-D])\)?\*{0,2}(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
 MAX_ATTEMPTS = 5
 CHOICES: tuple[str, ...] = ("A", "B", "C", "D")
 
@@ -378,6 +382,19 @@ def parse_answer(text: str | None) -> str | None:
     return match.group(1).upper() if match else None
 
 
+def is_ambiguous_answer_extraction(text: str | None) -> bool:
+    """True when ``ANSWER_PATTERN`` matches text without a standalone answer letter."""
+    if not text:
+        return False
+    match = ANSWER_PATTERN.search(text)
+    if match is None:
+        return False
+    end = match.end(1)
+    if end < len(text) and (text[end].isalnum() or text[end] == "_"):
+        return True
+    return _STRICT_ANSWER_PATTERN.search(text) is None
+
+
 def _request_sha256(request: ChatRequest) -> str:
     payload = {
         "model": request.model,
@@ -422,6 +439,7 @@ def evaluate_question(
     usage = dict.fromkeys(_TOKEN_KEYS, 0)
     latency = 0.0
     final: str | None = None
+    winning_content: str | None = None
     transport_error: str | None = None
     exhausted = False
     for number in range(1, MAX_ATTEMPTS + 1):
@@ -476,6 +494,7 @@ def evaluate_question(
             break
         if parsed is not None:
             final = parsed
+            winning_content = response.content
             break
 
     failure: FailureLabel | None
@@ -490,6 +509,7 @@ def evaluate_question(
     else:
         failure, counts, passed = WRONG_ANSWER_LABEL, True, False
     served = next((a.served_model for a in reversed(attempts) if a.served_model), None)
+    ambiguous = is_ambiguous_answer_extraction(winning_content) if final is not None else False
     parsed_attempt = str(len(attempts)) if final is not None else "none"
     metadata = {
         "protocol_id": PROTOCOL_ID,
@@ -497,6 +517,7 @@ def evaluate_question(
         "harness_version": cybermetric_harness_version(),
         "attempts": str(len(attempts)),
         "parsed_attempt": parsed_attempt,
+        "ambiguous_answer_extraction": "true" if ambiguous else "false",
         "served_model": served or "unreported",
         "request_sha256": request_sha256,
         "request_parameters": json.dumps(dict(request.parameters), sort_keys=True),
@@ -511,6 +532,7 @@ def evaluate_question(
         "solution": question.solution,
         "correct": passed,
         "attempts": len(attempts),
+        "ambiguous_answer_extraction": ambiguous,
         "transport_error": transport_error,
     }
     return CybermetricInstanceOutcome(
@@ -869,6 +891,7 @@ __all__ = [
     "cybermetric_instance_id",
     "default_request_runner",
     "evaluate_question",
+    "is_ambiguous_answer_extraction",
     "load_pinned_cybermetric_dataset",
     "parse_answer",
     "require_planned_instances",
