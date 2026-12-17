@@ -319,9 +319,134 @@ def test_sv21_hle_adapter_captures_budget_zero_usage_empty_responses_and_prelaun
     assert out.native_score["non_empty_response_count"] == 1
     assert out.native_score["missing_response_count"] == 0
     assert out.native_score["usable_usage_row_count"] == 1
+    assert out.native_score["prompt_tokens_row_count"] == 1
+    assert out.native_score["completion_tokens_row_count"] == 1
+    assert out.native_score["total_tokens_row_count"] == 1
+    assert out.native_score["total_prompt_tokens"] == 50
     assert out.native_score["total_completion_tokens"] == 0
     assert out.native_score["max_completion_tokens_observed"] == 0
-    assert out.token_usage == {"input_tokens": 50, "output_tokens": 0, "total_tokens": 50}
+    assert out.adapter_metadata["hle_token_usage_coverage"] == "partial"
+    # Partial usage (1 of 2 items) stays in diagnostic native_score and never promotes to
+    # aggregate token_usage (which pricing would otherwise bill as complete slice usage).
+    assert out.token_usage is None
+
+    # Full per-field coverage (2 of 2 items) exports aggregate token_usage and prices cleanly;
+    # stored partial-usage records still refuse misleading reference_rate_estimate pricing.
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    from bencheval.evidence import EvidenceRecord
+    from bencheval.pricing import (
+        ModelPrice,
+        PricingSheet,
+        estimate_record_cost,
+        estimate_records_cost,
+    )
+
+    artifacts_full = tmp_path / "art-full-usage"
+    run_id_full = "run-sv21-full-usage"
+    paths_full = hle_run_paths(
+        artifacts_dir=artifacts_full,
+        run_id=run_id_full,
+        provider_id=plan.provider_id,
+        model_id=plan.model_id,
+    )
+
+    def runner_full_usage(command, *, cwd, timeout_sec, env):
+        assert cwd == paths_full.work_dir
+        if "run_model_predictions.py" in command[1]:
+            paths_full.default_predictions_path.write_text("{}", encoding="utf-8")
+            return HleCliResult(0, "pred ok", "", 1.0, tuple(command))
+        paths_full.judged_path.write_text(
+            json.dumps(
+                {
+                    "q1": {
+                        "response": "",
+                        "usage": {"prompt_tokens": 50, "completion_tokens": 0, "total_tokens": 50},
+                        "judge_response": {"correct": "no"},
+                    },
+                    "q2": {
+                        "response": "valid text",
+                        "usage": {
+                            "prompt_tokens": 70,
+                            "completion_tokens": 20,
+                            "total_tokens": 90,
+                        },
+                        "judge_response": {"correct": "yes"},
+                    },
+                },
+            ),
+            encoding="utf-8",
+        )
+        return HleCliResult(0, "judge ok", "", 1.0, tuple(command))
+
+    full_out = run_hle_slice(
+        plan=plan,
+        artifacts_dir=artifacts_full,
+        repo_root=tmp_path,
+        process_runner=runner_full_usage,
+        run_id=run_id_full,
+    )[0]
+    assert full_out.adapter_metadata["hle_token_usage_coverage"] == "complete"
+    assert full_out.token_usage == {"input_tokens": 120, "output_tokens": 20, "total_tokens": 140}
+
+    sheet = PricingSheet(
+        version="2026-12-17",
+        providers={
+            "openai": [
+                ModelPrice(
+                    id=plan.model_id,
+                    input_usd_per_mtok=Decimal("10"),
+                    output_usd_per_mtok=Decimal("20"),
+                )
+            ]
+        },
+    )
+    complete_rec = EvidenceRecord(
+        run_id=run_id_full,
+        task_id=full_out.instance_id,
+        instance_id=full_out.instance_id,
+        model_id=plan.model_id,
+        execution_profile="E3",
+        backend="inspect",
+        primary_pass=False,
+        partial_score=0.5,
+        cost_usd=0.0,
+        latency_sec=2.0,
+        token_usage=full_out.token_usage,
+        native_score=dict(full_out.native_score),
+        adapter_metadata=dict(full_out.adapter_metadata),
+        created_at=datetime(2026, 12, 17, tzinfo=UTC),
+    )
+    complete_est = estimate_record_cost(complete_rec, sheet)
+    assert complete_est.basis == "reference_rate_estimate"
+    assert complete_est.estimated_usd is not None and complete_est.estimated_usd > 0.0
+    assert complete_est.priced_records == 1
+
+    archived_partial_rec = complete_rec.model_copy(
+        update={
+            "run_id": "run-sv21-archived-partial",
+            "token_usage": {"input_tokens": 50, "output_tokens": 0, "total_tokens": 50},
+            "native_score": {
+                "total": 2,
+                "usable_usage_row_count": 1,
+                "total_prompt_tokens": 50,
+                "total_completion_tokens": 0,
+            },
+            "adapter_metadata": {"hle_usage_rows_present": "1"},
+        }
+    )
+    partial_est = estimate_record_cost(archived_partial_rec, sheet)
+    assert partial_est.basis == "unavailable"
+    assert partial_est.estimated_usd is None
+    assert partial_est.priced_records == 0
+    assert partial_est.unpriced_records == 1
+
+    combined_est = estimate_records_cost([complete_rec, archived_partial_rec], sheet)
+    assert combined_est.basis == "partial_reference_estimate"
+    assert combined_est.priced_records == 1
+    assert combined_est.unpriced_records == 1
+    assert combined_est.prompt_tokens == 120
 
     # Run 2: prelaunch drift (divergent dataset env) must NOT stamp requested cap.
     monkeypatch.setenv("BENCHEVAL_HLE_DATASET", "untrusted/mirror")

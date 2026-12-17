@@ -827,3 +827,136 @@ def test_r6_01_disclosure_deduplicates_replayed_rows_across_report_and_protocol_
     precomputed = summarize_native_scores([cur_usable])
     with pytest.raises(EvidenceValidationError, match="conflicting duplicate attempt"):
         build_four_field_disclosure([cur_usable, conflicting], summaries=precomputed)
+
+
+def test_codex_pr30_bfcl_category_aggregates_preserve_native_metric_and_case_counts(
+    tmp_path: Path,
+) -> None:
+    """PR #30 review: BFCL category rows preserve case counts/accuracy instead of 0/1 tasks."""
+    import json
+
+    from bencheval.bfcl_native_adapter import BfclCliResult, parse_bfcl_instance_outcome
+    from bencheval.score_summary import (
+        extract_run_protocol_snapshots,
+        format_native_score_line,
+        summarize_native_scores,
+    )
+
+    # 1. Fresh category outcome parsed from official BFCL score artifact (198/200 = 99%).
+    art = tmp_path / "bfcl-cat"
+    score_dir = art / "scores"
+    score_file = score_dir / "gpt-5.2-2025-12-11" / "non_live" / "BFCL_v4_simple_python_score.json"
+    score_file.parent.mkdir(parents=True)
+    score_file.write_text(
+        "\n".join(
+            [
+                json.dumps({"accuracy": 0.99, "correct_count": 198, "total_count": 200}),
+                json.dumps({"id": "simple_python_1", "valid": False}),
+                json.dumps({"id": "simple_python_2", "valid": False}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out = parse_bfcl_instance_outcome(
+        instance_id="simple_python",
+        cli=BfclCliResult(0, "", "", 5.0, ("bfcl", "evaluate", "--test-category", "simple_python")),
+        artifacts_dir=art,
+        repo_root=tmp_path,
+        harness_version="bfcl-eval@2026.3.23",
+        score_dir=score_dir,
+        model_id="gpt-5.2-2025-12-11",
+    )
+    assert out.primary_pass is False
+    assert out.partial_score == pytest.approx(0.99)
+    assert out.native_score["correct_count"] == 198
+    assert out.native_score["total_count"] == 200
+    assert out.adapter_metadata["evidence_shape"] == "category_aggregate"
+
+    fresh_row = _record(
+        run_id="bfcl-cat-fresh",
+        task_id="simple_python",
+        instance_id="simple_python",
+        benchmark_id="bfcl-v4",
+        slice_id="smoke-5",
+        adapter_id="bfcl",
+        harness_kind="bfcl-native",
+        harness_version="bfcl-eval@2026.3.23",
+        model_id="gpt-5.2-2025-12-11",
+        backend="inspect",
+        primary_pass=out.primary_pass,
+        partial_score=out.partial_score,
+        failure_class=out.failure_class,
+        counts_toward_pass_at_k=True,
+        verifier_integrity_label="native",
+        interpretation_label="adapter_smoke",
+        native_score=dict(out.native_score),
+        adapter_metadata=dict(out.adapter_metadata),
+    )
+    (fresh_summary,) = summarize_native_scores([fresh_row])
+    assert fresh_summary.evidence_shape == "category_aggregate"
+    assert fresh_summary.score_status == "scored"
+    assert fresh_summary.unit == "cases"
+    assert (fresh_summary.native_correct, fresh_summary.native_total) == (198, 200)
+    assert fresh_summary.native_accuracy == pytest.approx(0.99)
+    assert fresh_summary.whole_slice_outcome == "failed"
+    assert (
+        format_native_score_line(fresh_summary)
+        == "Native accuracy: 198/200 cases (99.00%) | Whole slice: Failed"
+    )
+    (fresh_snap,) = extract_run_protocol_snapshots([fresh_row])
+    assert fresh_snap.execution_outcomes["unique_items"] == 200
+    assert fresh_snap.execution_outcomes["scored_items"] == 200
+    assert fresh_snap.execution_outcomes["physical_calls"] is None
+    fresh_md = generate_evidence_report([fresh_row])
+    assert "198/200 cases (99.00%)" in fresh_md
+    assert "0/1 tasks (0.00%)" not in fresh_md
+    assert "unique_items=200, physical_calls=unknown, scored_items=200" in fresh_md
+
+    # 2. Historical count-less BFCL category row (only native_score.accuracy=0.99).
+    hist_row = fresh_row.model_copy(
+        update={
+            "run_id": "bfcl-cat-hist",
+            "native_score": {"returncode": 0, "backend": "inspect", "accuracy": 0.99},
+            "adapter_metadata": {"adapter_id": "bfcl", "harness_kind": "bfcl-native"},
+        }
+    )
+    (hist_summary,) = summarize_native_scores([hist_row])
+    assert hist_summary.evidence_shape == "category_aggregate"
+    assert hist_summary.score_status == "scored"
+    assert hist_summary.unit == "categories"
+    assert hist_summary.native_correct is None
+    assert hist_summary.native_total is None
+    assert hist_summary.native_accuracy == pytest.approx(0.99)
+    assert hist_summary.whole_slice_outcome == "failed"
+    hist_line = format_native_score_line(hist_summary)
+    assert "99.00%" in hist_line and "0/1 tasks" not in hist_line
+    (hist_snap,) = extract_run_protocol_snapshots([hist_row])
+    assert hist_snap.execution_outcomes["unique_items"] is None
+    assert hist_snap.execution_outcomes["scored_items"] is None
+    assert hist_snap.execution_outcomes["physical_calls"] is None
+    hist_md = generate_evidence_report([hist_row])
+    assert "99.00% (1 category; case counts uncaptured)" in hist_md
+    assert "unique_items=unknown, physical_calls=unknown, scored_items=unknown" in hist_md
+
+    # 3. Exact-case BFCL row stays per-instance (1 task, 1 scored item, 1 physical call).
+    exact_row = hist_row.model_copy(
+        update={
+            "run_id": "bfcl-exact-case",
+            "task_id": "simple_python_0",
+            "instance_id": "simple_python_0",
+            "slice_id": "exposure-plumbing-5",
+            "primary_pass": False,
+            "partial_score": 0.0,
+            "native_score": {"returncode": 0, "backend": "inspect", "accuracy": 0.0},
+        }
+    )
+    (exact_summary,) = summarize_native_scores([exact_row])
+    assert exact_summary.evidence_shape == "per_instance"
+    assert exact_summary.unit == "tasks"
+    assert (exact_summary.native_correct, exact_summary.native_total) == (0, 1)
+    assert exact_summary.whole_slice_outcome == "not_applicable"
+    (exact_snap,) = extract_run_protocol_snapshots([exact_row])
+    assert exact_snap.execution_outcomes["unique_items"] == 1
+    assert exact_snap.execution_outcomes["scored_items"] == 1
+    assert exact_snap.execution_outcomes["physical_calls"] == 1

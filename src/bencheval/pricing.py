@@ -229,6 +229,36 @@ def extract_token_accounting(
     return (prompt, visible_comp, output_billed, unattributed, total)
 
 
+def _has_incomplete_aggregate_token_usage(
+    record: EvidenceRecord,
+    effective_usage: Mapping[str, int] | None,
+) -> bool:
+    """Return True when an aggregate record's token usage covers only a subset of items."""
+    meta = record.adapter_metadata if isinstance(record.adapter_metadata, Mapping) else {}
+    if meta.get("hle_token_usage_coverage") in {"partial", "none"}:
+        return True
+    native = record.native_score if isinstance(record.native_score, Mapping) else {}
+    raw_total = native.get("total")
+    if isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total > 0:
+        for count_key in (
+            "usable_usage_row_count",
+            "prompt_tokens_row_count",
+            "completion_tokens_row_count",
+        ):
+            cnt = native.get(count_key)
+            if isinstance(cnt, int) and not isinstance(cnt, bool) and cnt < raw_total:
+                return True
+        if effective_usage and "total_tokens" in effective_usage:
+            t_cnt = native.get("total_tokens_row_count")
+            if isinstance(t_cnt, int) and not isinstance(t_cnt, bool) and t_cnt < raw_total:
+                return True
+        raw_present = meta.get("hle_usage_rows_present")
+        if isinstance(raw_present, str) and raw_present.strip().isdigit():
+            if int(raw_present.strip()) < raw_total:
+                return True
+    return False
+
+
 def _record_cost_decimal(
     record: EvidenceRecord,
     sheet: PricingSheet | None,
@@ -246,6 +276,8 @@ def _record_cost_decimal(
     )
     if effective_cost > 0.0 and not reported_unavailable:
         return Decimal(str(effective_cost)), "provider_reported", accounting
+    if _has_incomplete_aggregate_token_usage(record, effective_usage):
+        return None, "unavailable", (0, 0, 0, 0, 0)
     if sheet is not None and (prompt > 0 or output_billed > 0):
         candidates: list[str] = [record.model_id]
         api_model = record.adapter_metadata.get("api_model")

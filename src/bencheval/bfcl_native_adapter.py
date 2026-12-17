@@ -851,8 +851,8 @@ def _parse_official_score_details(
     text: bytes,
     *,
     expected_instance_id: str | None = None,
-) -> tuple[bool, float, int, frozenset[str]] | None:
-    """Official BFCL v4 score artifact -> ``(primary_pass, partial_score, total, failed_ids)``."""
+) -> tuple[bool, float, int, int, frozenset[str]] | None:
+    """Official BFCL v4 score artifact -> ``(primary_pass, accuracy, correct, total, failed)``."""
     try:
         decoded = text.decode("utf-8")
     except UnicodeDecodeError:
@@ -908,7 +908,7 @@ def _parse_official_score_details(
             return None
         if failure_rows and seen_ids != {expected_instance_id}:
             return None
-    return correct_count == total_count, accuracy, total_count, frozenset(seen_ids)
+    return correct_count == total_count, accuracy, correct_count, total_count, frozenset(seen_ids)
 
 
 def _parse_official_score(
@@ -1049,7 +1049,7 @@ def parse_bfcl_instance_outcome(
     native["cost_basis"] = "unmeasured_no_provider_metering"
     verifier_path: str | None = None
     exact_case = test_category is not None and test_category != instance_id
-    score_details: tuple[bool, float, int, frozenset[str]] | None = None
+    score_details: tuple[bool, float, int, int, frozenset[str]] | None = None
     summary_crash = _is_post_score_summary_crash(cli, exact_case=exact_case)
     if summary_crash:
         native["post_score_summary_failure"] = POST_SCORE_SUMMARY_FAILURE
@@ -1104,8 +1104,17 @@ def parse_bfcl_instance_outcome(
                     if score_details is None:
                         failure_class = "runtime_output_unparseable"
                     else:
-                        primary_pass, partial_score, _score_total, _score_failed = score_details
+                        (
+                            primary_pass,
+                            partial_score,
+                            score_correct,
+                            score_total,
+                            _score_failed,
+                        ) = score_details
                         native["accuracy"] = partial_score
+                        if not exact_case:
+                            native["correct_count"] = score_correct
+                            native["total_count"] = score_total
                         native["score_file"] = verifier_path
                 finally:
                     os.close(score_fd)
@@ -1145,7 +1154,7 @@ def parse_bfcl_instance_outcome(
         if population_coherent and expected_category_ids is not None:
             population_coherent = set(rows_by_id) == set(expected_category_ids)
         if population_coherent and score_details is not None:
-            _score_pass, _score_acc, score_total, score_failed = score_details
+            _score_pass, _score_acc, _score_correct, score_total, score_failed = score_details
             assert rows_by_id is not None
             population_coherent = len(rows_by_id) == score_total and score_failed <= set(rows_by_id)
         if not population_coherent:
@@ -1192,6 +1201,8 @@ def parse_bfcl_instance_outcome(
             "reported_cost_usd": "unavailable",
         },
     )
+    if not exact_case:
+        metadata["evidence_shape"] = "category_aggregate"
     if harness_version:
         metadata["harness_version"] = harness_version
     if benchmark_version:

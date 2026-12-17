@@ -31,11 +31,32 @@ from bencheval.stats import (
 )
 
 ScoreStatus = Literal["scored", "unavailable", "invalid_or_conflicting"]
-ScoreUnit = Literal["judgments", "scored_samples", "tasks", "unknown"]
+ScoreUnit = Literal["judgments", "scored_samples", "cases", "categories", "tasks", "unknown"]
 WholeSliceOutcome = Literal["passed", "failed", "no_verdict", "not_applicable"]
-EvidenceShapeKind = Literal["aggregate_slice", "per_instance", "prelaunch_or_unscored", "mixed"]
+EvidenceShapeKind = Literal[
+    "aggregate_slice",
+    "category_aggregate",
+    "per_instance",
+    "prelaunch_or_unscored",
+    "mixed",
+]
 
 _AGGREGATE_ADAPTER_IDS = frozenset({"gpqa", "hle"})
+_BFCL_CATEGORY_IDS = frozenset(
+    {
+        "live_parallel_multiple",
+        "parallel_multiple",
+        "live_irrelevance",
+        "live_relevance",
+        "live_multiple",
+        "live_parallel",
+        "simple_python",
+        "irrelevance",
+        "live_simple",
+        "multiple",
+        "parallel",
+    }
+)
 _ACCURACY_TOL = 1e-9
 
 
@@ -87,6 +108,39 @@ def is_aggregate_evidence_record(record: EvidenceRecord) -> bool:
     if record.instance_id is not None and record.instance_id.endswith("-aggregate"):
         return True
     return record.task_id.endswith("-aggregate")
+
+
+def is_bfcl_category_record(record: EvidenceRecord) -> bool:
+    """Return True when a record summarizes a whole BFCL category rather than one case."""
+    meta = record.adapter_metadata if isinstance(record.adapter_metadata, Mapping) else {}
+    if meta.get("evidence_shape") == "category_aggregate":
+        return True
+    if record.adapter_id is not None and record.adapter_id != "bfcl":
+        return False
+    if record.benchmark_id is not None and not record.benchmark_id.startswith("bfcl-"):
+        return False
+    is_bfcl = (
+        record.adapter_id == "bfcl"
+        or (record.benchmark_id is not None and record.benchmark_id.startswith("bfcl-"))
+        or meta.get("adapter_id") == "bfcl"
+        or record.harness_kind == "bfcl-native"
+        or meta.get("harness_kind") == "bfcl-native"
+        or "bfcl_command" in meta
+    )
+    if not is_bfcl:
+        return False
+    target_id = record.instance_id or record.task_id
+    return target_id in _BFCL_CATEGORY_IDS
+
+
+def _bfcl_category_case_total(record: EvidenceRecord) -> int | None:
+    """Return the total case count of a BFCL category record when explicitly recorded."""
+    native = record.native_score if isinstance(record.native_score, Mapping) else {}
+    for key in ("total_count", "total", "generation_count"):
+        val = _as_positive_int(native.get(key))
+        if val is not None:
+            return val
+    return None
 
 
 def require_per_instance_comparison_unit(
@@ -417,6 +471,196 @@ def _summarize_aggregate_row(
     )
 
 
+def _summarize_bfcl_category_group(
+    group: Sequence[EvidenceRecord],
+    *,
+    eligible: Sequence[EvidenceRecord],
+    authority: str,
+    failure_classes: tuple[str, ...],
+) -> RunNativeScoreSummary:
+    first = group[0]
+    caveats: list[str] = []
+    excluded = len(group) - len(eligible)
+    if excluded > 0:
+        caveats.append(f"{excluded}/{len(group)} categories ineligible and excluded from rate")
+    if first.interpretation_label == "adapter_smoke":
+        caveats.append("smoke slice: descriptive only, not for model ranking")
+
+    if not eligible:
+        all_unlaunched = all(is_prelaunch_or_unlaunched_record(r) for r in group)
+        shape: EvidenceShapeKind = (
+            "prelaunch_or_unscored" if all_unlaunched else "category_aggregate"
+        )
+        reasons = ["no_native_judgment" if all_unlaunched else "zero_eligible_attempts"]
+        if failure_classes:
+            reasons.extend(f"failure:{lbl}" for lbl in failure_classes)
+        return RunNativeScoreSummary(
+            run_id=first.run_id,
+            benchmark_id=first.benchmark_id,
+            slice_id=first.slice_id,
+            benchmark_version=first.benchmark_version,
+            adapter_id=first.adapter_id,
+            model_id=first.model_id,
+            judge_model_id=first.judge_model_id,
+            interpretation_label=first.interpretation_label,
+            scoring_authority=authority,
+            evidence_shape=shape,
+            score_status="unavailable",
+            unit="categories",
+            planned_slots=len(group),
+            native_correct=None,
+            native_total=None,
+            native_accuracy=None,
+            whole_slice_outcome="no_verdict",
+            eligible_rows=0,
+            total_rows=len(group),
+            failure_classes=failure_classes,
+            caveats=tuple(caveats),
+            reason_codes=tuple(dict.fromkeys(reasons)),
+        )
+
+    conflicts: list[str] = []
+    accs: list[float] = []
+    row_counts: list[tuple[int, int]] = []
+    for row in eligible:
+        native = row.native_score if isinstance(row.native_score, Mapping) else {}
+        acc: float | None
+        if "accuracy" in native:
+            acc = _as_finite_float(native.get("accuracy"))
+            if acc is None or not (0.0 <= acc <= 1.0):
+                conflicts.append("invalid_native_accuracy")
+            elif abs(acc - row.partial_score) > _ACCURACY_TOL:
+                conflicts.append("partial_score_mismatch")
+        else:
+            acc = row.partial_score
+
+        if acc is not None:
+            accs.append(acc)
+            if row.primary_pass != (abs(acc - 1.0) <= _ACCURACY_TOL):
+                conflicts.append("primary_pass_accuracy_mismatch")
+
+        has_correct = "correct_count" in native or "correct" in native
+        has_total = "total_count" in native or "total" in native
+        if has_correct or has_total:
+            c_raw = (
+                native.get("correct_count") if "correct_count" in native else native.get("correct")
+            )
+            t_raw = native.get("total_count") if "total_count" in native else native.get("total")
+            c_val = _as_non_negative_int(c_raw)
+            t_val = _as_positive_int(t_raw)
+            if c_val is None:
+                conflicts.append("invalid_native_correct")
+            if t_val is None:
+                conflicts.append("invalid_native_total")
+            if c_val is not None and t_val is not None:
+                if c_val > t_val:
+                    conflicts.append("correct_exceeds_total")
+                elif acc is not None and abs(acc - (c_val / t_val)) > _ACCURACY_TOL:
+                    conflicts.append("accuracy_count_mismatch")
+                if "generation_count" in native:
+                    gen_n = _as_positive_int(native.get("generation_count"))
+                    if gen_n != t_val:
+                        conflicts.append("generation_count_mismatch")
+                row_counts.append((c_val, t_val))
+        elif (
+            "generation_count" in native
+            and _as_positive_int(native.get("generation_count")) is None
+        ):
+            conflicts.append("invalid_generation_count")
+
+    if conflicts:
+        return RunNativeScoreSummary(
+            run_id=first.run_id,
+            benchmark_id=first.benchmark_id,
+            slice_id=first.slice_id,
+            benchmark_version=first.benchmark_version,
+            adapter_id=first.adapter_id,
+            model_id=first.model_id,
+            judge_model_id=first.judge_model_id,
+            interpretation_label=first.interpretation_label,
+            scoring_authority=authority,
+            evidence_shape="category_aggregate",
+            score_status="invalid_or_conflicting",
+            unit="cases" if row_counts else "categories",
+            planned_slots=len(group),
+            native_correct=None,
+            native_total=None,
+            native_accuracy=None,
+            whole_slice_outcome="no_verdict",
+            eligible_rows=len(eligible),
+            total_rows=len(group),
+            failure_classes=failure_classes,
+            caveats=tuple(caveats),
+            reason_codes=tuple(dict.fromkeys(conflicts)),
+        )
+
+    all_correct_cats = sum(1 for row in eligible if row.primary_pass)
+    whole_outcome: WholeSliceOutcome = (
+        "passed"
+        if (len(eligible) == len(group) and all_correct_cats == len(eligible))
+        else "failed"
+    )
+    mean_cat_acc = sum(accs) / len(accs)
+    if len(row_counts) == len(eligible):
+        tot_c = sum(c for c, _ in row_counts)
+        tot_t = sum(t for _, t in row_counts)
+        if len(eligible) > 1:
+            caveats.append(
+                f"unweighted category mean: {mean_cat_acc:.2%} across {len(eligible)} categories "
+                f"({all_correct_cats}/{len(eligible)} all-correct)"
+            )
+        return RunNativeScoreSummary(
+            run_id=first.run_id,
+            benchmark_id=first.benchmark_id,
+            slice_id=first.slice_id,
+            benchmark_version=first.benchmark_version,
+            adapter_id=first.adapter_id,
+            model_id=first.model_id,
+            judge_model_id=first.judge_model_id,
+            interpretation_label=first.interpretation_label,
+            scoring_authority=authority,
+            evidence_shape="category_aggregate",
+            score_status="scored",
+            unit="cases",
+            planned_slots=len(group),
+            native_correct=tot_c,
+            native_total=tot_t,
+            native_accuracy=tot_c / tot_t,
+            whole_slice_outcome=whole_outcome,
+            eligible_rows=len(eligible),
+            total_rows=len(group),
+            failure_classes=failure_classes,
+            caveats=tuple(caveats),
+            reason_codes=(),
+        )
+
+    caveats.append(f"{all_correct_cats}/{len(eligible)} categories all-correct")
+    return RunNativeScoreSummary(
+        run_id=first.run_id,
+        benchmark_id=first.benchmark_id,
+        slice_id=first.slice_id,
+        benchmark_version=first.benchmark_version,
+        adapter_id=first.adapter_id,
+        model_id=first.model_id,
+        judge_model_id=first.judge_model_id,
+        interpretation_label=first.interpretation_label,
+        scoring_authority=authority,
+        evidence_shape="category_aggregate",
+        score_status="scored",
+        unit="categories",
+        planned_slots=len(group),
+        native_correct=None,
+        native_total=None,
+        native_accuracy=mean_cat_acc,
+        whole_slice_outcome=whole_outcome,
+        eligible_rows=len(eligible),
+        total_rows=len(group),
+        failure_classes=failure_classes,
+        caveats=tuple(caveats),
+        reason_codes=(),
+    )
+
+
 def _summarize_group(group: Sequence[EvidenceRecord]) -> RunNativeScoreSummary:
     first = group[0]
     authority, mixed_authority = _resolve_authority(group)
@@ -548,6 +792,39 @@ def _summarize_group(group: Sequence[EvidenceRecord]) -> RunNativeScoreSummary:
             reason_codes=("missing_aggregate_slice_shape",),
         )
 
+    cat_rows = [row for row in group if is_bfcl_category_record(row)]
+    if cat_rows:
+        if len(cat_rows) != len(group):
+            return RunNativeScoreSummary(
+                run_id=first.run_id,
+                benchmark_id=first.benchmark_id,
+                slice_id=first.slice_id,
+                benchmark_version=first.benchmark_version,
+                adapter_id=first.adapter_id,
+                model_id=first.model_id,
+                judge_model_id=first.judge_model_id,
+                interpretation_label=first.interpretation_label,
+                scoring_authority=authority,
+                evidence_shape="mixed",
+                score_status="invalid_or_conflicting",
+                unit="unknown",
+                planned_slots=None,
+                native_correct=None,
+                native_total=None,
+                native_accuracy=None,
+                whole_slice_outcome="no_verdict",
+                eligible_rows=len(eligible),
+                total_rows=len(group),
+                failure_classes=failure_classes,
+                reason_codes=("mixed_category_and_instance_rows",),
+            )
+        return _summarize_bfcl_category_group(
+            group,
+            eligible=eligible,
+            authority=authority,
+            failure_classes=failure_classes,
+        )
+
     # Ordinary per-instance adapter / legacy records.
     caveats: list[str] = []
     excluded = len(group) - len(eligible)
@@ -653,14 +930,19 @@ def _whole_slice_display(outcome: WholeSliceOutcome) -> str:
 def format_native_score_line(summary: RunNativeScoreSummary) -> str:
     """Concise single-line native score summary suitable for console and Markdown."""
     if summary.score_status == "scored":
-        assert summary.native_correct is not None
-        assert summary.native_total is not None
         assert summary.native_accuracy is not None
-        unit_text = _unit_display(summary.unit)
-        base = (
-            f"Native accuracy: {summary.native_correct}/{summary.native_total} "
-            f"{unit_text} ({summary.native_accuracy:.2%})"
-        )
+        if summary.native_correct is not None and summary.native_total is not None:
+            unit_text = _unit_display(summary.unit)
+            base = (
+                f"Native accuracy: {summary.native_correct}/{summary.native_total} "
+                f"{unit_text} ({summary.native_accuracy:.2%})"
+            )
+        else:
+            cat_noun = "category" if summary.eligible_rows == 1 else "categories"
+            base = (
+                f"Native accuracy: {summary.native_accuracy:.2%} across "
+                f"{summary.eligible_rows} {cat_noun} (case counts uncaptured)"
+            )
         if summary.unique_samples is not None and summary.epochs is not None:
             base += f" [{summary.unique_samples} unique questions x {summary.epochs} epochs]"
         elif summary.unique_samples is not None:
@@ -709,13 +991,18 @@ def render_native_score_summary_markdown(
             else (s.benchmark_id or "legacy")
         )
         if s.score_status == "scored":
-            assert s.native_correct is not None
-            assert s.native_total is not None
             assert s.native_accuracy is not None
-            acc_cell = (
-                f"{s.native_correct}/{s.native_total} {_unit_display(s.unit)} "
-                f"({s.native_accuracy:.2%})"
-            )
+            if s.native_correct is not None and s.native_total is not None:
+                acc_cell = (
+                    f"{s.native_correct}/{s.native_total} {_unit_display(s.unit)} "
+                    f"({s.native_accuracy:.2%})"
+                )
+            else:
+                cat_noun = "category" if s.eligible_rows == 1 else "categories"
+                acc_cell = (
+                    f"{s.native_accuracy:.2%} "
+                    f"({s.eligible_rows} {cat_noun}; case counts uncaptured)"
+                )
             if s.unique_samples is not None and s.epochs is not None:
                 acc_cell += f" ({s.unique_samples} unique x {s.epochs} epochs)"
             elif s.unique_samples is not None:
@@ -887,10 +1174,9 @@ def _row_physical_calls(row: EvidenceRecord) -> int | None:
         # BFCL category generation ran before post-generation validation failed,
         # without independent transport-level per-request call telemetry.
         return None
-    if is_aggregate_evidence_record(row):
-        # Whole-slice aggregate evidence (including post-launch HLE/GPQA failures
-        # expanded across planned slots) without independent request telemetry
-        # cannot establish transport-level physical call counts.
+    if is_aggregate_evidence_record(row) or is_bfcl_category_record(row):
+        # Whole-slice or category-level aggregate evidence without independent
+        # per-request transport telemetry cannot establish exact physical calls.
         return None
     return 1
 
@@ -1582,6 +1868,8 @@ def _judge_dispatch_source(
 
 def _extract_group_execution_outcomes(group: Sequence[EvidenceRecord]) -> dict[str, int | None]:
     """Distinguish unique items, physical calls, retries, prelaunch drops, empty & parse misses."""
+    all_bfcl_cat = bool(group) and all(is_bfcl_category_record(row) for row in group)
+    unique_items: int | None
     if len(group) == 1 and is_aggregate_evidence_record(group[0]):
         agg_native = group[0].native_score if isinstance(group[0].native_score, Mapping) else {}
         u_samples = _as_positive_int(agg_native.get("unique_samples"))
@@ -1592,11 +1880,18 @@ def _extract_group_execution_outcomes(group: Sequence[EvidenceRecord]) -> dict[s
             if u_samples is not None
             else (p_slots if p_slots is not None else (n_tot if n_tot is not None else 1))
         )
+    elif all_bfcl_cat:
+        cat_totals = [_bfcl_category_case_total(row) for row in group]
+        unique_items = (
+            sum(t for t in cat_totals if t is not None)
+            if all(t is not None for t in cat_totals)
+            else None
+        )
     else:
         unique_items = len({_item_id_for_record(row) for row in group})
     physical_calls = _physical_call_count(group)
     prelaunch_rejected = 0
-    scored_items = 0
+    scored_items: int | None = 0
     scored_empty = 0
     empty_seen = False
     parse_failures = 0
@@ -1614,8 +1909,15 @@ def _extract_group_execution_outcomes(group: Sequence[EvidenceRecord]) -> dict[s
         if is_elig:
             if is_aggregate_evidence_record(row):
                 n_tot = _as_positive_int(native.get("total"))
-                scored_items += n_tot if n_tot is not None else 1
-            else:
+                if scored_items is not None:
+                    scored_items += n_tot if n_tot is not None else 1
+            elif is_bfcl_category_record(row):
+                cat_tot = _bfcl_category_case_total(row)
+                if cat_tot is None:
+                    scored_items = None
+                elif scored_items is not None:
+                    scored_items += cat_tot
+            elif scored_items is not None:
                 scored_items += 1
 
         if row.failure_class in ("model_output_invalid", "runtime_output_unparseable"):
@@ -1650,8 +1952,9 @@ def _extract_group_execution_outcomes(group: Sequence[EvidenceRecord]) -> dict[s
         elif row.failure_class in ("remote_infra_failure", "runtime_timeout") and not is_elig:
             unobserved_calls += 1
 
-    if len(group) > unique_items and retries_observed == 0:
-        retries_observed = len(group) - unique_items
+    distinct_targets = len({_item_id_for_record(row) for row in group})
+    if len(group) > distinct_targets and retries_observed == 0:
+        retries_observed = len(group) - distinct_targets
 
     return {
         "unique_items": unique_items,
@@ -1903,6 +2206,18 @@ def build_four_field_disclosure(
                 f"{s.run_id} [{label}]: whole-slice aggregate ({detail}; "
                 f"interpretation={s.interpretation_label or 'unassessed'})",
             )
+        elif s.evidence_shape == "category_aggregate":
+            detail = (
+                f"{s.native_total} {s.unit} across {s.eligible_rows}/{s.total_rows} categories"
+                if s.native_total is not None
+                else (
+                    f"{s.eligible_rows}/{s.total_rows} eligible categories (case counts uncaptured)"
+                )
+            )
+            strata_parts.append(
+                f"{s.run_id} [{label}]: category-level aggregate ({detail}; "
+                f"interpretation={s.interpretation_label or 'unassessed'})",
+            )
         elif s.evidence_shape == "prelaunch_or_unscored":
             strata_parts.append(
                 f"{s.run_id} [{label}]: prelaunch/unscored across "
@@ -1926,10 +2241,11 @@ def build_four_field_disclosure(
         cap = snap.fields["max_completion_tokens"].value
         cap_str = str(cap) if cap is not None else "unverifiable (not captured)"
         eo = snap.execution_outcomes
+        items_str = str(eo["unique_items"]) if eo["unique_items"] is not None else "unknown"
         calls_str = str(eo["physical_calls"]) if eo["physical_calls"] is not None else "unknown"
         harness_parts.append(
             f"{snap.run_id}: harness={hv}, max_completion_tokens={cap_str}, "
-            f"items={eo['unique_items']}, physical_calls={calls_str}, "
+            f"items={items_str}, physical_calls={calls_str}, "
             f"scoring_authority={summ.scoring_authority}",
         )
     harness_text = "; ".join(harness_parts) if harness_parts else "unverifiable"
@@ -2105,10 +2421,12 @@ def render_protocol_and_disclosure_markdown(
                 if eo["scored_empty_responses"] is not None
                 else "unknown"
             )
+            items_str = str(eo["unique_items"]) if eo["unique_items"] is not None else "unknown"
+            scored_str = str(eo["scored_items"]) if eo["scored_items"] is not None else "unknown"
             calls_str = str(eo["physical_calls"]) if eo["physical_calls"] is not None else "unknown"
             lines.append(
-                f"  - Execution outcomes: unique_items={eo['unique_items']}, "
-                f"physical_calls={calls_str}, scored_items={eo['scored_items']}, "
+                f"  - Execution outcomes: unique_items={items_str}, "
+                f"physical_calls={calls_str}, scored_items={scored_str}, "
                 f"prelaunch_rejected={eo['prelaunch_rejected_slots']}, "
                 f"scored_empty={scored_empty_str}, "
                 f"parse_failures={eo['parse_failures']}, retries={eo['retries_observed']}, "
@@ -2124,11 +2442,13 @@ def render_protocol_and_disclosure_markdown(
                 if eo["scored_empty_responses"] is not None
                 else "unknown"
             )
+            items_str = str(eo["unique_items"]) if eo["unique_items"] is not None else "unknown"
+            scored_str = str(eo["scored_items"]) if eo["scored_items"] is not None else "unknown"
             calls_str = str(eo["physical_calls"]) if eo["physical_calls"] is not None else "unknown"
             lines.append(
                 f"- Execution outcomes (`{_md_cell(snap.run_id)}`): "
-                f"unique_items={eo['unique_items']}, physical_calls={calls_str}, "
-                f"scored_items={eo['scored_items']}, "
+                f"unique_items={items_str}, physical_calls={calls_str}, "
+                f"scored_items={scored_str}, "
                 f"prelaunch_rejected={eo['prelaunch_rejected_slots']}, "
                 f"scored_empty={scored_empty_str}, "
                 f"parse_failures={eo['parse_failures']}, retries={eo['retries_observed']}, "
@@ -2174,6 +2494,7 @@ __all__ = [
     "extract_run_protocol_snapshots",
     "format_native_score_line",
     "is_aggregate_evidence_record",
+    "is_bfcl_category_record",
     "is_prelaunch_or_unlaunched_record",
     "render_native_score_summary_markdown",
     "render_paired_accounting_markdown",

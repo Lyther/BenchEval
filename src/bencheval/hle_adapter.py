@@ -90,6 +90,9 @@ class HleDecodedJudgments:
     empty_or_whitespace_response_count: int
     missing_response_count: int
     usable_usage_row_count: int
+    prompt_tokens_row_count: int = 0
+    completion_tokens_row_count: int = 0
+    total_tokens_row_count: int = 0
     total_prompt_tokens: int | None = None
     total_completion_tokens: int | None = None
     total_tokens: int | None = None
@@ -1113,6 +1116,9 @@ def decode_hle_judged_bytes(
         empty_or_whitespace_response_count=empty_or_whitespace_responses,
         missing_response_count=missing_responses,
         usable_usage_row_count=usable_usage_rows,
+        prompt_tokens_row_count=prompt_tokens_seen,
+        completion_tokens_row_count=completion_tokens_seen,
+        total_tokens_row_count=total_tokens_seen,
         total_prompt_tokens=prompt_tokens_sum if prompt_tokens_seen > 0 else None,
         total_completion_tokens=completion_tokens_sum if completion_tokens_seen > 0 else None,
         total_tokens=total_tokens_sum if total_tokens_seen > 0 else None,
@@ -1848,6 +1854,9 @@ def run_hle_slice(
                 )
                 native["missing_response_count"] = dec.missing_response_count
                 native["usable_usage_row_count"] = dec.usable_usage_row_count
+                native["prompt_tokens_row_count"] = dec.prompt_tokens_row_count
+                native["completion_tokens_row_count"] = dec.completion_tokens_row_count
+                native["total_tokens_row_count"] = dec.total_tokens_row_count
                 native["reasoning_tokens_row_count"] = dec.reasoning_tokens_row_count
                 native["completion_tokens_at_limit_denominator"] = (
                     dec.completion_tokens_at_limit_denominator
@@ -1856,18 +1865,27 @@ def run_hle_slice(
                 meta["hle_response_empty_count"] = str(dec.empty_or_whitespace_response_count)
                 meta["hle_response_missing_count"] = str(dec.missing_response_count)
                 meta["hle_usage_rows_present"] = str(dec.usable_usage_row_count)
+                complete_billing_usage = (
+                    dec.total > 0
+                    and dec.prompt_tokens_row_count == dec.total
+                    and dec.completion_tokens_row_count == dec.total
+                    and dec.total_prompt_tokens is not None
+                    and dec.total_completion_tokens is not None
+                )
+                if dec.usable_usage_row_count == 0:
+                    meta["hle_token_usage_coverage"] = "none"
+                elif complete_billing_usage:
+                    meta["hle_token_usage_coverage"] = "complete"
+                else:
+                    meta["hle_token_usage_coverage"] = "partial"
                 if dec.usable_usage_row_count > 0:
-                    tu: dict[str, int] = {}
                     if dec.total_prompt_tokens is not None:
                         native["total_prompt_tokens"] = dec.total_prompt_tokens
-                        tu["input_tokens"] = dec.total_prompt_tokens
                     if dec.total_completion_tokens is not None:
                         native["total_completion_tokens"] = dec.total_completion_tokens
                         meta["hle_completion_tokens_sum"] = str(dec.total_completion_tokens)
-                        tu["output_tokens"] = dec.total_completion_tokens
                     if dec.total_tokens is not None:
                         native["total_tokens"] = dec.total_tokens
-                        tu["total_tokens"] = dec.total_tokens
                     if dec.max_completion_tokens_observed is not None:
                         native["max_completion_tokens_observed"] = (
                             dec.max_completion_tokens_observed
@@ -1888,7 +1906,16 @@ def run_hle_slice(
                         meta["hle_completion_tokens_at_limit_denominator"] = str(
                             dec.completion_tokens_at_limit_denominator
                         )
-                    outcome_token_usage = tu or None
+                if complete_billing_usage:
+                    assert dec.total_prompt_tokens is not None
+                    assert dec.total_completion_tokens is not None
+                    tu: dict[str, int] = {
+                        "input_tokens": dec.total_prompt_tokens,
+                        "output_tokens": dec.total_completion_tokens,
+                    }
+                    if dec.total_tokens is not None and dec.total_tokens_row_count == dec.total:
+                        tu["total_tokens"] = dec.total_tokens
+                    outcome_token_usage = tu
         if accepted_post_artifact_failure:
             native["judge_exit_interpretation"] = (
                 "known_post_artifact_small_slice_calibration_failure"
