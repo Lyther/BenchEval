@@ -1,7 +1,7 @@
 # Execution Roadmap
 
-> **Status:** PR #22 (`M-OC1`), PR #23 (`U3.1` console security + `M-OC1` acceptance), PR #24 (`fix/qa-r1-readiness-findings` rounds 1–3), and PR #25 (`fix/qa-r4-readiness-findings` round 4) merged `2026-12-03`. Route-scoped operational Tier-2 is approved for `terminal-bench`, `gpqa-diamond`, `hle`, and `bfcl-v4`; `cybermetric-500` is narrowly admitted (`executable: true`, `default_slice: smoke-5`, `verifier_integrity_label: bencheval`); `MC3.x` is closed (archived on `main` at [`math-calibration-mc37-pilot-result-20261130.md`](context/math-calibration-mc37-pilot-result-20261130.md) alongside [`bfcl-mitigation-research.md`](context/bfcl-mitigation-research.md)); `BFCL X6.4` is deferred/no-go; `swe-bench-verified` stays diagnostic-only. **`M-AP1` (anti-pollution benchmark modification & anti-reward-hacking evaluation)** empirical pilot completed `2026-12-07` at [`anti-pollution-evaluation-results-20261207.md`](context/anti-pollution-evaluation-results-20261207.md) (`$2.480815` total spend on `dev-box-cpu` / ByteLLM).
-> **Last updated:** 2026-12-07.
+> **Status:** PR #22 (`M-OC1`), PR #23 (`U3.1` console security + `M-OC1` acceptance), PR #24 (`fix/qa-r1-readiness-findings`), and PR #25 (`fix/qa-r4-readiness-findings`) merged `2026-12-03`; `M-AP1` empirical pilot completed `2026-12-07` at [`anti-pollution-evaluation-results-20261207.md`](context/anti-pollution-evaluation-results-20261207.md). **2026-12-17 settlement:** `PR #29` closed unmerged (exploratory branches `feat/m-ap1-tier1-productization` `450ae0c` and `feat/m-ap1-tier2-anti-pollution` `2cbf135` preserved offline), maintenance branch `chore/ci-audit-and-planner-cache` (`6437fc2`) pushed and QA-accepted, scoring-integrity branch `fix/core-scoring-integrity` (`23f6ddc`) locally QA-accepted, and roadmap pivoted to **score trustworthiness (`M-ST0`–`M-ST4`, architecture §24)**. Route-scoped operational Tier-2 remains approved for `terminal-bench`, `gpqa-diamond`, `hle`, and `bfcl-v4`; `cybermetric-500` remains narrowly admitted (`smoke-5` default, `verifier_integrity_label: bencheval`); `MC3.x` is closed, `BFCL X6.4` deferred, and `swe-bench-verified` diagnostic-only.
+> **Last updated:** 2026-12-17.
 > **Source concept:** [`docs/context/concept-zero.md`](context/concept-zero.md).
 > **Operator contract:** [`README.md`](../README.md), [`docs/architecture.md`](architecture.md), [`docs/api/internal-contracts.md`](api/internal-contracts.md).
 > **Production bar:** [`production-readiness.md`](context/production-readiness.md) + `make check-production-v1`.
@@ -13,7 +13,7 @@
 
 Live operator instructions. The historical ledger below is archive-only.
 
-## Current state (2026-11-30)
+## Current state (2026-12-17)
 
 ### Tier-0 executable product surface
 
@@ -63,9 +63,52 @@ Settled 2026-11-30 program decisions:
 
 Record: [`docs/context/anti-pollution-evaluation-results-20261207.md`](context/anti-pollution-evaluation-results-20261207.md) (`dev-box-cpu` / ByteLLM across `gemini-3-flash-preview`, `glm-4.7`, and `openai_qwen3-next-80b-a3b-instruct`; Stage 4 smoke `$0.189883 <= $0.20`, Stage 5 study `$2.290932`, grand total `$2.480815 <= $2.50`; all modified runs `interpretation_label="diagnostic"`, catalog `11` rows / `5` executables and `exposure_study.py` unchanged).
 
-- **How BenchEval modifies benchmarks:** Offline deterministic overlays without forking `bfcl-eval` or `harbor` — CyberMetric `optperm-v1` (zero-match A–D derangement) and `nota-v1` (self-ref filtered 50/50 None-Of-The-Above counterfactuals) in `cybermetric_variants.py`; BFCL `bfcl-tool-alias-v1` (`fn_<8hex>`), `bfcl-param-reinst-v1` (`17` audited numeric O/T recipes in `config/studies/bfcl-param-reinst-17-v1.json`), `bfcl-param-reinst-alias-v1`, and `bfcl-tool-order-v1` in `bfcl_variants.py`; Terminal-Bench task repo/branch/reflog mutation + Harbor `[agent] network_mode = "allowlist"` (`allowed_hosts = ["10.37.89.91"]`) + post-trial `retrieval_audit.py`.
-- **Mechanical proofs (`Proof A`–`D`):** BFCL `tool_alias_400` (`400/400` modified PASS vs `0/400` canonical PASS) and `param_reinst_17` (`17/17` vs `0/17`); CyberMetric `500/500` deranged (`0` canonical matches) and `484/484` NOTA invariants (`16` self-referential excluded); TB mutated `fix-git` Oracle `1.0` vs canonical `solve.sh` `0.0` with `github.com`/`example.com` blocked and `86/86` historical Harbor trials audited `no_retrieval_observed`.
-- **Empirical outcomes:** On CyberMetric (`N = 132`, `1,188` calls), `optperm-v1` (`94.70%–95.45%`) stays statistically flat vs canonical (`93.13%–96.15%`, `p >= 0.625`), whereas `nota-v1` exposes **`-13.85 pp` to `-18.60 pp` overestimation (`p <= 0.000912`)** driven by `true_absent` collapse (`60.00%–64.62%` vs `true_present` `93.94%–96.92%`, `0` false NOTAs). On BFCL (`873` calls), zero canonical tool or parameter echoes occurred across all modified arms, while `live_60` drops `10.00–16.67 pp` (`66.67%–78.33%`) and flags `19` Vertex/Gemini schema rejections (`HTTP 400`). On Terminal-Bench (`6` paired live trials, `terminus-2` `2.0.0`), all 3 models pass `modified_allowlist` (`1.0`, `no_retrieval_observed`), while canonical `fix-git` exposes upstream `astral.sh HTTP 504` verifier flakiness (Qwen `0.0` despite solving git cleanly) and a `less` pager loop on Gemini (`0.0`).
+- **How BenchEval modifies benchmarks:** Offline deterministic overlays without forking `bfcl-eval` or `harbor` — CyberMetric `optperm-v1` (zero-match A–D derangement) and `nota-v1` (self-ref filtered 50/50 None-Of-The-Above counterfactuals) in `cybermetric_variants.py`; BFCL `bfcl-tool-alias-v1` (`fn_<8hex>`), `bfcl-param-reinst-v1` (`17` audited numeric O/T recipes in `config/studies/bfcl-param-reinst-17-v1.json`), `bfcl-param-reinst-alias-v1`, and `bfcl-tool-order-v1` in `bfcl_variants.py`; Terminal-Bench task repo/branch/reflog mutation + Harbor `[agent] network_mode = "allowlist"` (`allowed_hosts = ["10.37.89.91"]`) + post-trial `retrieval_audit.py`. *(Note: broader `PR #29` expansion on `feat/m-ap1-tier1-productization` / `feat/m-ap1-tier2-anti-pollution` was closed unmerged on 2026-12-17 and stays preserved offline.)*
+- **Mechanical proofs (`Proof A`–`D`):** BFCL `tool_alias_400` (`400/400` modified PASS vs `0/400` canonical PASS) and `param_reinst_17` (`17/17` vs `0/17`); CyberMetric `500/500` deranged (`0` canonical matches) and `484/484` NOTA invariants (`16` self-referential excluded); TB mutated `fix-git` Oracle `1.0` vs canonical `solve.sh` `0.0` with `github.com`/`example.com` blocked and historical Harbor trials audited (`86/86` in initial historical sweep; `30/32` non-empty in subsequent pilot sweep, `2/32` setup timeouts).
+- **Empirical outcomes & 2026-12-17 reanalyses:** On CyberMetric (`N = 132`, `1,188` calls), `optperm-v1` (`94.70%–95.45%`) stays statistically flat vs canonical (`93.13%–96.15%`, `p >= 0.625`), whereas `nota-v1` exposes **`-13.85 pp` to `-18.60 pp` `true_absent` NOTA sensitivity (`p <= 0.000912`)** (`60.00%–64.62%` on `true_absent` vs `93.94%–96.92%` on `true_present`). Subsequent 2026-12-17 reanalysis shows conditioned NOTA accuracy among canonical+`optperm`-correct items is `881/1,295` (`68.03%`, CyberMetric) and `389/456` (`85.31%`, GPQA) with high cross-model wrong-distractor agreement (`87.28%` / `96.30%`), equivalent-option falsehoods (`cybermetric-33f7c21cab97aaa0` `::1` vs `0:0:0:0:0:0:0:1`), and CleanScore Study 9 `76.18%` exposure transfer (`AUROC 0.549`) — meaning NOTA drops cannot be labeled memorization overestimation without negative controls. On BFCL (`873` calls; `560` echo obs), `0/459` tool-name and `0/202` parameter echoes occurred (clean negative coverage), `live_60` drops `10.00–16.67 pp`, and `3`-way original/repeat/reordered (`200` cases) yields `167`/`171`/`165` with exploratory contrast `p ≈ 0.0118`. On HLE, `max_completion_tokens=8192 -> 65,536` lifted `deepseek-v4-pro` `3/46` (`6.52%`) -> `21/46` (`45.65%`, `18/18` from empty) and combined `29/146` -> `65/146` (`36` gained, `34/36` empty; `HLE-Verified` Gold `+32.69 pp`); on GPQA, `9/9` matched `GPQA-Diamond-Clean` items accounted for `35/68` (`51.47%`) retained canonical errors (`93.84% -> 96.88%`) and `85` timeouts reduced complete common items to `142/198`.
+
+### Score-trustworthiness roadmap (`M-ST0`–`M-ST4`, 2026-12-17)
+
+Design authority: [`docs/architecture.md`](architecture.md) §24 and [`docs/context/concept-zero.md`](context/concept-zero.md) (`E-26`–`E-32`, `G-16`–`G-20`, `N-11`–`N-13`, `C-15`–`C-17`, `Q-23`–`Q-28`). Open owner default-view question awaits `peer #2`'s follow-up; offline verification runs before any live calls.
+
+#### `M-ST0` — Integrate clean prerequisites & close residual category completeness gap
+- [ ] `M-ST0.1` Merge `chore/ci-audit-and-planner-cache` (`6437fc2`, `5` files: 266-pkg CI dependency audit, config-cache invalidation cutting `bfcl-v4/smoke-5` median planning latency `15.317 ms` -> `5.637 ms`, NiceGUI `4.2.0` in `[ui]`) to `main` when authorized.
+- [ ] `M-ST0.2` Rebase and merge `fix/core-scoring-integrity` (`23f6ddc`, `20` files, zero file overlap with `6437fc2`: `bfcl_native_adapter.py` generation-error reconciliation `[F001]`, `evidence_compare.py` `api_model` + `model_binding_sha256` gates `[F005]`, bit-exact `stats.py` historical lock reproducibility on `34/24` pairs `[F012]`) to `main` when authorized.
+- [ ] `M-ST0.3` Close remaining `cli.py` `expected_instances=1` completeness check with targeted RED→GREEN unit/CLI tests preserving `23f6ddc` lock behavior.
+- **Exit gate:** `uv run --no-sync pytest -q`, `make check-production-v1`, Chrome UI acceptance (`5 passed` baseline), `ruff check src tests scripts/`, and `12/12` retained study-lock + `34/24` cross-version lock verification.
+
+#### `M-ST1` — Effective generation config & protocol disclosure (`AR-42`, `G-16`)
+- [ ] `M-ST1.1` Create `src/bencheval/protocol_disclosure.py` to capture and normalize per-call `max_completion_tokens`, `reasoning_effort`, `temperature`, timeouts, finish reason (`length`/empty/timeout), and parser-fallback flags across `hle_adapter.py`, `gpqa_adapter.py`, `bfcl_native_adapter.py`, `cybermetric_adapter.py`, and Inspect `ModelEvent` logs (`0.3.287`).
+- [ ] `M-ST1.2` Extend `evidence.py` with optional additive protocol-disclosure fields and project truncation/empty/parse-fail counts in `report.py` without breaking legacy proof/lock verification.
+- [ ] `M-ST1.3` Add cross-lane effective-parameter parity and token-cap diagnostics (`8,192` HLE cap, hidden reasoning caps, parser mismatches) to `doctor.py` and `preflight_report.py`.
+- **Exit gate:** Offline replay over retained HLE (`deepseek-v4-pro`, `gemini-4-carbon`) and GPQA (`gemini-3-flash` `137/198` parse fails) fixtures + `make check-production-v1`.
+
+#### `M-ST2` — Read-only external dataset-quality overlays (`AR-43`, `G-17`, `C-15`)
+- [ ] `M-ST2.1` Create `src/bencheval/quality_overlays.py` and declarative pinned manifests `config/overlays/gpqa-diamond-clean-v1.2.2.yaml` (`9` items + `Epoch GPQA` reference metadata) and `config/overlays/hle-verified-0bc8364.yaml` (`668` Gold / `1,143` revised / `689` uncertain) storing source URL, commit/hash, and item keys.
+- [ ] `M-ST2.2` Render read-only `Gold` vs `flagged` subset sensitivity tables in `report.py` / `exposure_report.py` / `cli.py` / `application/operations.py`, hard-blocking answer-relabeling rescoring of `revised` items.
+- **Exit gate:** Verified exact item-ID/SHA joins (`9/9` GPQA Clean; `50/50` HLE-Verified sample), `revised`-rescore refusal tests, and `make check-production-v1`.
+
+#### `M-ST3` — Population symmetry, missingness bounds, & probe coverage (`AR-44`, `AR-45`, `G-18`)
+- [ ] `M-ST3.1` Update `evidence_compare.py`, `product_compare.py`, and `exposure_report.py` to fail closed on asymmetric eligible populations by default, report explicit common vs excluded strata plus `[lower..upper]` missingness sensitivity bounds in opt-in sensitivity mode, and preserve unrounded exact binomial `p`-values alongside formatted display (without altering locked historical study digests).
+- [ ] `M-ST3.2` Update `retrieval_audit.py`, `bfcl_variants.py`, and report outputs to stamp mandatory `observed/planned` probe denominators (`0/459`, `0/202`, `30/32`) with uncaptured items labeled `unknown`, and add hygiene checks rejecting withdrawn `arXiv:2611.10307` thresholds.
+- **Exit gate:** Regression tests covering GPQA `142/198` missingness collider, unrounded small `p`-values, `30/32` probe denominators, and preserved `exposure-study-lock-v1` / `exposure-protocol-lock-v1` digests.
+
+#### `M-ST4` — `Every Eval Ever` interchange, uncertainty views, & gated follow-on spikes (`AR-44`, `AR-46`, `G-20`)
+- [ ] `M-ST4.1` Implement `src/bencheval/eee_export.py` exporting read-only `Every Eval Ever` JSON reading sample-level Inspect `ModelEvent` / adapter effective config (never launch-config-only fallback) and retaining overlay hashes, proof IDs, and non-claims.
+- [ ] `M-ST4.2` Add repeat-variance (`HAL`) and winner/rank-uncertainty (`RULER`, `Anchor DIF`, `Rank CI`) read-only summary projections to `product_compare.py` and `ui/pages.py` for multi-run/multi-model matrices.
+- [ ] `M-ST4.3` *(HITL / `SPIKE_REQUIRED`)* After `M-ST0`–`M-ST3` ship and `peer #2`'s investigation lands, run bounded decision spikes only if authorized for: (a) `Terminal-Bench 4.1` compatible artifact regrading, (b) `SWE-rebench V2.1` / `SWE-bench Pro` V2 (642-task split choice required first), or (c) negative-controlled `dev-box-gpu` calibration (`CleanScore`/`TRACE`-aligned) with pre-declared cost envelope.
+- **Exit gate:** Validated `Every Eval Ever` schema export retaining historical proof immutability, Chrome UI acceptance tests, and explicit HITL decision record for any `M-ST4.3` spike.
+
+### Trustworthiness later / not now
+
+- BenchEval-authored task verifiers for modified benchmarks (`N-12`), automated "decontaminated score" adjustments (`N-11`), generic transform/DSL frameworks, and any rule or threshold from withdrawn `arXiv:2611.10307` (`INVALIDATED`).
+- New paid frontier inference until `M-ST0`–`M-ST3` close protocol disclosure, overlay projection, and missingness bounds on offline fixtures, with explicit pre-run cost approval for any subsequent live check.
+
+### Cross-phase gates (score trustworthiness)
+
+1. **Non-overlapping branch hygiene:** Keep `chore/ci-audit-and-planner-cache` (`6437fc2`), `fix/core-scoring-integrity` (`23f6ddc`), and `M-ST1`–`M-ST4` changes cleanly scoped without breaking `exposure-study-lock-v1` or `exposure-protocol-lock-v1` byte digests.
+2. **Official scoring authority (`N-09`):** `protocol_disclosure.py`, `quality_overlays.py`, and `eee_export.py` remain 100% read-only projections over retained artifacts and never replace external verifiers or relabel `revised` items as rescored.
+3. **Offline-before-live:** Every `M-ST` milestone proves correctness first on deterministic fixtures and retained artifact replays (`hle.json` / `gpqa.json` / `bfcl` / `nulls.json` patterns) plus `make check-production-v1` before any charged API run.
 
 *(Historical 2026-09-21 note retained below for archive provenance.)*
 
@@ -791,13 +834,20 @@ The following phases cover the complete existing product surface. They do not ad
 | AR-28 registration-only clarification | CF1.2–CF1.3, CF4.1, XG-01 |
 | AR-35 genuine agent scoring | CF2.2–CF2.3 |
 | AR-36 supported-host preparation | CF3.1–CF3.2 |
+| AR-37–AR-40 repeat-protocol locks & exact randomization | X6.1–X6.3 |
+| AR-41 generation reconciliation, `api_model`/`model_binding_sha256` gates & lock determinism (`23f6ddc`) | M-ST0.2–M-ST0.4 |
+| AR-42 effective per-call config & parser/cap disclosure (`EvalSpec`/`ModelEvent`) | M-ST1.1–M-ST1.3 |
+| AR-43 read-only external quality overlays (`GPQA-Diamond-Clean`, `HLE-Verified`) | M-ST2.1–M-ST2.2 |
+| AR-44 population symmetry, missingness bounds & unrounded `p` + uncertainty | M-ST3.1, M-ST4.2 |
+| AR-45 `observed/planned` probe denominators & calibrated exposure controls | M-ST3.2, M-ST4.3 |
+| AR-46 `Every Eval Ever` export & withdrawn `arXiv:2611.10307` exclusion | M-ST3.2, M-ST4.1 |
 
 ### Hot files
 
-- `README.md`, `docs/architecture.md`, `docs/api/internal-contracts.md`
-- `config/benchmarks.yaml`, `config/runtimes/{claude-code,codex-cli}.yaml`, `config/agents/`, `config/providers/`, `config/slices/`, `config/models.yaml`
-- `src/bencheval/`: `cli.py`, `benchmark_plan.py`, `control_plane_executor.py`, `doctor.py`, registries, `terminal_bench_harbor.py`, `gpqa_adapter.py`, `hle_adapter.py`, `bfcl_native_adapter.py`, `swebench_adapter.py`, `external_agent_adapter.py`, `evidence.py`, `live_run_manifest.py`, `report.py`, `evidence_compare.py`, `export.py`, `run_bundle.py`, `proof_bundle.py`
-- Exposure & anti-pollution variants: `access_evidence.py`, `exposure_study.py`, `exposure_selection.py`, `bfcl_study.py`, `exposure_report.py`, `cybermetric_variants.py`, `bfcl_variants.py`, `retrieval_audit.py`, `config/studies/`, BFCL Live/derived slices and identity entries
+- `README.md`, `docs/architecture.md`, `docs/roadmap.md`, `docs/context/concept-zero.md`, `docs/api/internal-contracts.md`
+- `config/benchmarks.yaml`, `config/runtimes/{claude-code,codex-cli}.yaml`, `config/agents/`, `config/providers/`, `config/slices/`, `config/models.yaml`, `config/overlays/` *(PROPOSED M-ST2)*
+- `src/bencheval/`: `cli.py`, `benchmark_plan.py`, `control_plane_executor.py`, `doctor.py`, `preflight_report.py`, `config_cache.py`, registries, `terminal_bench_harbor.py`, `gpqa_adapter.py`, `hle_adapter.py`, `bfcl_native_adapter.py`, `cybermetric_adapter.py`, `swebench_adapter.py`, `external_agent_adapter.py`, `evidence.py`, `live_run_manifest.py`, `report.py`, `evidence_compare.py`, `product_compare.py`, `stats.py`, `export.py`, `run_bundle.py`, `proof_bundle.py`, plus proposed `protocol_disclosure.py`, `quality_overlays.py`, `eee_export.py`
+- Exposure & pilot research: `access_evidence.py`, `exposure_study.py`, `exposure_selection.py`, `bfcl_study.py`, `exposure_report.py`, `exposure_protocol.py`, `exposure_repeat.py`, `cybermetric_variants.py`, `bfcl_variants.py`, `retrieval_audit.py`, `config/studies/`, BFCL Live/derived slices and identity entries
 - Config recovery (implemented for CF1–CF3): `model_binding.py`, `bfcl_package.py`, model/provider/runtime/agent schemas, native launch consumers, and proof/report binding readers; R5 extends the existing contract to the remaining SWE diagnostic path
 - Pilot: `scripts/run-live-pilot-matrix.sh`, `scripts/doctor-pilot.sh`
 - Hygiene: `tests/regressions/test_peer_ship_hygiene.py`
