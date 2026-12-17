@@ -423,3 +423,95 @@ def test_r2_06_r2_07_codex_session_jsonl_and_truncated_atif_coverage(tmp_path: P
     assert rep_large.verdict == "not_run"
     assert rep_large.observation_status == "partial_truncated"
     assert "agent/trajectory.json" in rep_large.truncated_files
+
+
+def test_r3_01_codex_and_claude_stdout_require_agent_activity_while_preserving_positives(
+    tmp_path: Path,
+) -> None:
+    """R3-01: lifecycle/error/launcher-only stdout stays not_run; actions and leaks work."""
+    # 1. Command not found in codex.txt -> not_run / no_agent_material.
+    no_bin = tmp_path / "no-bin"
+    (no_bin / "agent").mkdir(parents=True)
+    (no_bin / "agent" / "codex.txt").write_text(
+        "/bin/sh: codex: command not found\n", encoding="utf-8"
+    )
+    rep_nobin = audit_harbor_trial_dir(no_bin)
+    assert (rep_nobin.verdict, rep_nobin.observation_status) == ("not_run", "no_agent_material")
+
+    # 2. Mixed warning + lifecycle/error JSON events in codex.txt -> not_run / no_agent_material.
+    err_only = tmp_path / "codex-err"
+    (err_only / "agent").mkdir(parents=True)
+    (err_only / "agent" / "codex.txt").write_text(
+        "WARNING: proceeding\n"
+        "Reading additional input from stdin...\n"
+        + json.dumps({"type": "thread.started", "thread_id": "t1"})
+        + "\n"
+        + json.dumps({"type": "item.completed", "item": {"type": "error", "message": "init warn"}})
+        + "\n"
+        + json.dumps({"type": "turn.started"})
+        + "\n"
+        + json.dumps({"type": "error", "message": "No response"})
+        + "\n"
+        + json.dumps({"type": "turn.failed", "error": {"message": "No response"}})
+        + "\n",
+        encoding="utf-8",
+    )
+    rep_err = audit_harbor_trial_dir(err_only)
+    assert (rep_err.verdict, rep_err.observation_status) == ("not_run", "no_agent_material")
+
+    # 3. Codex command_execution / agent_message -> usable / no_retrieval_observed.
+    for item_type in ("agent_message", "command_execution"):
+        act_dir = tmp_path / f"codex-{item_type}"
+        (act_dir / "agent").mkdir(parents=True)
+        (act_dir / "agent" / "codex.txt").write_text(
+            "WARNING: proceeding\n"
+            + json.dumps({"type": "thread.started", "thread_id": "t2"})
+            + "\n"
+            + json.dumps({"type": "item.completed", "item": {"type": item_type, "text": "ok"}})
+            + "\n",
+            encoding="utf-8",
+        )
+        rep_act = audit_harbor_trial_dir(act_dir)
+        assert (rep_act.verdict, rep_act.observation_status) == ("no_retrieval_observed", "usable")
+
+    # 4. Claude zero-turn error result -> not_run; answered result -> usable.
+    cl_fail = tmp_path / "claude-fail"
+    (cl_fail / "agent").mkdir(parents=True)
+    (cl_fail / "agent" / "claude-code.txt").write_text(
+        json.dumps(
+            {
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": True,
+                "num_turns": 0,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    rep_cf = audit_harbor_trial_dir(cl_fail)
+    assert (rep_cf.verdict, rep_cf.observation_status) == ("not_run", "no_agent_material")
+
+    cl_ok = tmp_path / "claude-ok"
+    (cl_ok / "agent").mkdir(parents=True)
+    (cl_ok / "agent" / "claude-code.txt").write_text(
+        json.dumps({"type": "assistant", "message": {"role": "assistant", "content": []}})
+        + "\n"
+        + json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1})
+        + "\n",
+        encoding="utf-8",
+    )
+    rep_co = audit_harbor_trial_dir(cl_ok)
+    assert (rep_co.verdict, rep_co.observation_status) == ("no_retrieval_observed", "usable")
+
+    # 5. Incomplete trace with a retrieval finding still preserves retrieval_observed.
+    leak = tmp_path / "incomplete-leak"
+    (leak / "agent").mkdir(parents=True)
+    (leak / "agent" / "codex.txt").write_text(
+        json.dumps({"type": "error", "message": "curl -s https://github.com/tbench/solution.sh"})
+        + "\n",
+        encoding="utf-8",
+    )
+    rep_leak = audit_harbor_trial_dir(leak)
+    assert rep_leak.verdict == "retrieval_observed"
+    assert rep_leak.observation_status == "no_agent_material"

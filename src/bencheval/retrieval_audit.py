@@ -275,6 +275,9 @@ _AGENT_PAYLOAD_TYPES = frozenset(
         "web_search_call",
         "computer_call",
         "mcp_call",
+        "mcp_tool_call",
+        "command_execution",
+        "file_change",
         "tool_call",
         "tool_use",
         "reasoning",
@@ -282,7 +285,17 @@ _AGENT_PAYLOAD_TYPES = frozenset(
         "agent_reasoning",
     }
 )
-_STRUCTURED_EVENT_KEYS = frozenset({"source", "role", "type", "payload", "message"})
+_STRUCTURED_EVENT_KEYS = frozenset({"source", "role", "type", "payload", "message", "item"})
+_LAUNCHER_ERROR_RE = re.compile(
+    r"^(?:(?:/usr/bin/|/bin/)?(?:ba|da|z|a)?sh(?::\s*line\s+\d+)?|env):\s+"
+    r".*(?:command not found|not found|no such file or directory|"
+    r"permission denied|cannot execute)\s*$",
+    re.IGNORECASE,
+)
+_PREAMBLE_NOISE_RE = re.compile(
+    r"^(?:warning:|reading additional input from stdin\.{0,3})\s*",
+    re.IGNORECASE,
+)
 
 
 def _step_has_agent_activity(entry: object) -> bool:
@@ -304,21 +317,46 @@ def _jsonl_event_has_agent_activity(entry: object) -> bool:
     if _step_has_agent_activity(entry):
         return True
     entry_type = entry.get("type")
-    if isinstance(entry_type, str) and entry_type.strip().lower() in (
-        "agent",
-        "assistant",
-        *_AGENT_PAYLOAD_TYPES,
-    ):
-        return True
-    payload = entry.get("payload")
-    if isinstance(payload, dict):
-        if _step_has_agent_activity(payload):
+    if isinstance(entry_type, str):
+        norm_type = entry_type.strip().lower()
+        if norm_type in ("agent", "assistant", *_AGENT_PAYLOAD_TYPES):
             return True
-        payload_type = payload.get("type")
-        if isinstance(payload_type, str) and payload_type.strip().lower() in _AGENT_PAYLOAD_TYPES:
-            return True
+        if norm_type == "result":
+            is_err = entry.get("is_error")
+            num_turns = entry.get("num_turns")
+            if (
+                is_err is False
+                and isinstance(num_turns, int)
+                and not isinstance(num_turns, bool)
+                and num_turns > 0
+            ):
+                return True
+    for nested_key in ("payload", "item"):
+        nested = entry.get(nested_key)
+        if isinstance(nested, dict):
+            if _step_has_agent_activity(nested):
+                return True
+            nested_type = nested.get("type")
+            if isinstance(nested_type, str) and nested_type.strip().lower() in _AGENT_PAYLOAD_TYPES:
+                return True
     message = entry.get("message")
     return isinstance(message, dict) and _step_has_agent_activity(message)
+
+
+def _is_launcher_error_only(lines: Sequence[str]) -> bool:
+    """True when non-empty plain-text lines contain only shell/launcher startup errors."""
+    saw_launcher_error = False
+    for line in lines:
+        s = line.strip()
+        if not s:
+            continue
+        if _LAUNCHER_ERROR_RE.match(s):
+            saw_launcher_error = True
+            continue
+        if _PREAMBLE_NOISE_RE.match(s):
+            continue
+        return False
+    return saw_launcher_error
 
 
 def _classify_agent_file_activity(
@@ -350,7 +388,7 @@ def _classify_agent_file_activity(
                 else "no_agent_steps"
             )
         return "usable"
-    if lower_name.endswith(".json") or stripped.startswith("{"):
+    if lower_name.endswith(".json"):
         try:
             parsed = json.loads(stripped)
         except json.JSONDecodeError:
@@ -385,6 +423,33 @@ def _classify_agent_file_activity(
                     else "no_agent_steps"
                 )
         return "usable"
+    # Native stdout logs (e.g. agent/codex.txt, agent/claude-code.txt) may mix
+    # non-JSON preamble/warnings with structured JSON event lines or consist
+    # solely of shell launcher errors.
+    json_events: list[dict[str, object]] = []
+    plain_lines: list[str] = []
+    for line in stripped.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("{"):
+            try:
+                obj = json.loads(s)
+            except json.JSONDecodeError:
+                plain_lines.append(s)
+                continue
+            if isinstance(obj, dict) and bool(set(obj) & _STRUCTURED_EVENT_KEYS):
+                json_events.append(obj)
+                continue
+        plain_lines.append(s)
+    if json_events:
+        return (
+            "usable"
+            if any(_jsonl_event_has_agent_activity(ev) for ev in json_events)
+            else "no_agent_steps"
+        )
+    if _is_launcher_error_only(plain_lines):
+        return "no_agent_steps"
     return "usable"
 
 
