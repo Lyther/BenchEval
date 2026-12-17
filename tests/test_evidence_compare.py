@@ -784,3 +784,79 @@ def test_sv22_multi_attempt_unpaired_item_and_zero_overlap_hm_markdown() -> None
     assert out_zero.horowitz_manski_bounds is not None
     md = "\n".join(render_paired_accounting_markdown(cov_zero, out_zero))
     assert "Horowitz-Manski worst-case bounds (N=2):" in md
+
+
+def test_fsv01_legacy_backend_key_and_declared_plan_target_parity(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-SV-01 & F-SV-10: single population owner and runnable refusal commands."""
+    import re
+    import shlex
+
+    # 1. Legacy compare matches on (task_id, model_id, backend): backend change never pairs.
+    base = [
+        _record(task_id=f"t{i}", backend="local", primary_pass=(i == 0)).model_copy(
+            update={"run_id": "left"}
+        )
+        for i in range(10)
+    ]
+    cur = [
+        _record(
+            task_id=f"t{i}",
+            backend=("harbor" if i > 0 else "local"),
+            primary_pass=(i > 0),
+        ).model_copy(update={"run_id": "right"})
+        for i in range(10)
+    ]
+    rep = compare_evidence_runs(base, cur)
+    assert rep.comparison_valid is True
+    assert rep.pass_rate_delta == -1.0
+    assert len(rep.missing_in_current) == 9
+    assert rep.coverage is not None and rep.paired_outcomes is not None
+    assert rep.coverage.eligible_both == 1
+    assert rep.paired_outcomes.paired_items == 1
+    assert rep.paired_outcomes.recovered == 0
+    assert rep.paired_outcomes.regressed == 1
+    assert rep.paired_outcomes.success_rate_delta == -1.0
+    assert rep.paired_outcomes.exact_sign_p_value == 1.0
+
+    # 2. Out-of-plan observed items are rejected fail-closed when planned_item_ids is declared.
+    with pytest.raises(ComparisonError, match="outside declared planned_item_ids"):
+        compare_evidence_runs(
+            [_record(task_id="in"), _record(task_id="out", primary_pass=False)],
+            [_record(task_id="in", primary_pass=False), _record(task_id="out")],
+            planned_item_ids=["in"],
+        )
+
+    # 3. F-SV-10: aggregate refusal suggests executable `bencheval report ... --output ...` cmds.
+    from bencheval.cli import main
+
+    agg_a = _record(task_id="hle-smoke-aggregate").model_copy(
+        update={
+            "run_id": "hle-a",
+            "adapter_id": "hle",
+            "benchmark_id": "hle",
+            "slice_id": "smoke",
+            "instance_id": "hle-smoke-aggregate",
+            "native_score": {"accuracy": 0.5, "correct": 1, "total": 2},
+            "adapter_metadata": {"evidence_shape": "aggregate_slice"},
+        }
+    )
+    agg_b = agg_a.model_copy(update={"run_id": "hle-b"})
+    left_p = tmp_path / "left.jsonl"
+    right_p = tmp_path / "right.jsonl"
+    JsonlEvidenceSink().append_jsonl(left_p, agg_a)
+    JsonlEvidenceSink().append_jsonl(right_p, agg_b)
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "cmp.json"
+    assert main(["compare", str(left_p), str(right_p), "--output", str(out)]) == 1
+    assert not out.exists()
+    err = capsys.readouterr().err
+    cmds = re.findall(r"`(bencheval report [^`]+)`", err)
+    assert len(cmds) == 2
+    for cmd in cmds:
+        argv = shlex.split(cmd)
+        assert "--output" in argv
+        assert main(argv[1:]) == 0

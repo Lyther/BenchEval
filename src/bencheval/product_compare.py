@@ -656,10 +656,12 @@ def compare_product_evidence(
         or any(sum(1 for r in rows if eligible_for_pass_at_k(r)) > 1 for rows in cur_all.values())
     )
     coverage, paired_outcomes = build_paired_item_accounting(
-        baseline,
-        current,
+        deduped_baseline,
+        deduped_current,
         planned_item_ids=planned_item_ids,
         repeated_attempts=has_repeats,
+        key_fn=_instance_key,
+        deduplicate=False,
     )
 
     return ProductComparisonReport(

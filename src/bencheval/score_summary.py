@@ -9,8 +9,9 @@ judgments, and conflicting metadata (architecture §25.2–§25.3).
 from __future__ import annotations
 
 import math
+import shlex
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -112,14 +113,14 @@ def require_per_instance_comparison_unit(
     )
     adapter_desc = ", ".join(adapters) if adapters else "aggregate_slice"
     base_cmd = (
-        f"bencheval report {baseline_label}"
+        f"bencheval report {shlex.quote(baseline_label)} --output baseline-report.md"
         if baseline_label
-        else "bencheval report <baseline-evidence.jsonl>"
+        else "bencheval report <baseline-evidence.jsonl> --output baseline-report.md"
     )
     cur_cmd = (
-        f"bencheval report {current_label}"
+        f"bencheval report {shlex.quote(current_label)} --output current-report.md"
         if current_label
-        else "bencheval report <current-evidence.jsonl>"
+        else "bencheval report <current-evidence.jsonl> --output current-report.md"
     )
     raise ComparisonError(
         f"unsupported comparison unit: whole-slice aggregate evidence ({adapter_desc}) cannot be "
@@ -942,25 +943,62 @@ def build_paired_item_accounting(
     *,
     planned_item_ids: Sequence[str] | None = None,
     repeated_attempts: bool = False,
+    key_fn: Callable[[EvidenceRecord], Hashable] | None = None,
+    deduplicate: bool = True,
 ) -> tuple[PairedCoverageSummary, PairedOutcomeBreakdown]:
-    """Compute item-vs-call coverage, 4-way partition, 2x2 transitions, and optional bounds."""
-    base_calls = _physical_call_count(baseline)
-    cur_calls = _physical_call_count(current)
+    """Compute item-vs-call coverage, 4-way partition, 2x2 transitions, and optional bounds.
 
-    base_dedup, _ = deduplicate_attempt_records(baseline, scope_by_config=True)
-    cur_dedup, _ = deduplicate_attempt_records(current, scope_by_config=True)
+    When called from a comparison mode (legacy, model, runtime, product), pass
+    the comparator's resolved ``key_fn`` and deduplicated rows (``deduplicate=False``)
+    so headline and paired statistics share one authoritative population owner.
+    """
+    if deduplicate:
+        base_dedup, _ = deduplicate_attempt_records(baseline, scope_by_config=True)
+        cur_dedup, _ = deduplicate_attempt_records(current, scope_by_config=True)
+    else:
+        base_dedup = list(baseline)
+        cur_dedup = list(current)
 
-    base_by_item: dict[str, list[EvidenceRecord]] = {}
+    base_calls = _physical_call_count(base_dedup)
+    cur_calls = _physical_call_count(cur_dedup)
+
+    resolved_key_fn: Callable[[EvidenceRecord], Hashable] = (
+        key_fn if key_fn is not None else _item_id_for_record
+    )
+
+    if planned_item_ids is not None:
+        planned_set = set(planned_item_ids)
+        out_of_plan = sorted(
+            {_item_id_for_record(r) for r in (*base_dedup, *cur_dedup)} - planned_set
+        )
+        if out_of_plan:
+            raise ComparisonError(
+                f"observed items outside declared planned_item_ids: {out_of_plan}"
+            )
+        keys_by_item: dict[str, set[Hashable]] = {}
+        for r in (*base_dedup, *cur_dedup):
+            keys_by_item.setdefault(_item_id_for_record(r), set()).add(resolved_key_fn(r))
+        mismatched = sorted(iid for iid, ks in keys_by_item.items() if len(ks) > 1)
+        if mismatched:
+            raise ComparisonError(
+                "declared planned items have incompatible comparison keys across sides: "
+                f"{mismatched}"
+            )
+        effective_key_fn: Callable[[EvidenceRecord], Hashable] = _item_id_for_record
+    else:
+        planned_set = set()
+        effective_key_fn = resolved_key_fn
+
+    base_by_item: dict[Hashable, list[EvidenceRecord]] = {}
     for row in base_dedup:
-        base_by_item.setdefault(_item_id_for_record(row), []).append(row)
-    cur_by_item: dict[str, list[EvidenceRecord]] = {}
+        base_by_item.setdefault(effective_key_fn(row), []).append(row)
+    cur_by_item: dict[Hashable, list[EvidenceRecord]] = {}
     for row in cur_dedup:
-        cur_by_item.setdefault(_item_id_for_record(row), []).append(row)
+        cur_by_item.setdefault(effective_key_fn(row), []).append(row)
 
     observed_union = set(base_by_item) | set(cur_by_item)
     if planned_item_ids is not None:
-        planned_set = set(planned_item_ids)
-        universe = planned_set | observed_union
+        universe: set[Hashable] = set(planned_set)
         universe_kind: Literal["declared_plan", "observed_union"] = "declared_plan"
         planned_total: int | None = len(planned_set)
         note = (
@@ -976,16 +1014,16 @@ def build_paired_item_accounting(
             "(cannot reveal items absent from both)."
         )
 
-    base_elig_by_item: dict[str, list[EvidenceRecord]] = {
+    base_elig_by_item: dict[Hashable, list[EvidenceRecord]] = {
         iid: [r for r in rows if eligible_for_pass_at_k(r)] for iid, rows in base_by_item.items()
     }
-    cur_elig_by_item: dict[str, list[EvidenceRecord]] = {
+    cur_elig_by_item: dict[Hashable, list[EvidenceRecord]] = {
         iid: [r for r in rows if eligible_for_pass_at_k(r)] for iid, rows in cur_by_item.items()
     }
     base_elig_ids = {iid for iid, rows in base_elig_by_item.items() if rows}
     cur_elig_ids = {iid for iid, rows in cur_elig_by_item.items() if rows}
 
-    eligible_both_ids = sorted(base_elig_ids & cur_elig_ids)
+    eligible_both_ids = sorted(base_elig_ids & cur_elig_ids, key=repr)
     eligible_left_only = len(base_elig_ids - cur_elig_ids)
     eligible_right_only = len(cur_elig_ids - base_elig_ids)
     eligible_neither = len(universe - (base_elig_ids | cur_elig_ids))

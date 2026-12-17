@@ -527,9 +527,11 @@ def compare_runtime_evidence(
     all_caveats = validity.caveats
 
     coverage, paired_outcomes = build_paired_item_accounting(
-        baseline,
-        current,
+        list(base_by_inst.values()),
+        list(cur_by_inst.values()),
         planned_item_ids=planned_item_ids,
+        key_fn=_instance_key,
+        deduplicate=False,
     )
 
     return RuntimeComparisonReport(

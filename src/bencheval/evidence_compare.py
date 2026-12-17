@@ -448,9 +448,11 @@ def compare_evidence_runs(
     base_rate = _pass_rate(eligible_baseline)
     cur_rate = _pass_rate(eligible_current)
     coverage, paired_outcomes = build_paired_item_accounting(
-        baseline,
-        current,
+        list(base_index.values()),
+        list(cur_index.values()),
         planned_item_ids=planned_item_ids,
+        key_fn=_record_key,
+        deduplicate=False,
     )
     return EvidenceComparisonReport(
         baseline_count=len(baseline),
