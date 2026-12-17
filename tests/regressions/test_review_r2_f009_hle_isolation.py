@@ -388,7 +388,12 @@ def test_sv21_hle_adapter_captures_budget_zero_usage_empty_responses_and_prelaun
         run_id=run_id_full,
     )[0]
     assert full_out.adapter_metadata["hle_token_usage_coverage"] == "complete"
+    assert full_out.adapter_metadata["hle_token_usage_scope"] == "prediction_only_judge_unmetered"
+    assert full_out.native_score["token_usage_scope"] == "prediction_only_judge_unmetered"
     assert full_out.token_usage == {"input_tokens": 120, "output_tokens": 20, "total_tokens": 140}
+
+    from bencheval.application.operations import _build_operational_summary
+    from bencheval.report import generate_evidence_report
 
     sheet = PricingSheet(
         version="2026-12-17",
@@ -406,7 +411,11 @@ def test_sv21_hle_adapter_captures_budget_zero_usage_empty_responses_and_prelaun
         run_id=run_id_full,
         task_id=full_out.instance_id,
         instance_id=full_out.instance_id,
+        benchmark_id="hle",
+        slice_id="smoke",
+        adapter_id="hle",
         model_id=plan.model_id,
+        judge_model_id=plan.judge_model_id,
         execution_profile="E3",
         backend="inspect",
         primary_pass=False,
@@ -419,9 +428,15 @@ def test_sv21_hle_adapter_captures_budget_zero_usage_empty_responses_and_prelaun
         created_at=datetime(2026, 12, 17, tzinfo=UTC),
     )
     complete_est = estimate_record_cost(complete_rec, sheet)
-    assert complete_est.basis == "reference_rate_estimate"
+    assert complete_est.basis == "partial_reference_estimate"
+    assert complete_est.pricing_version == "2026-12-17"
     assert complete_est.estimated_usd is not None and complete_est.estimated_usd > 0.0
     assert complete_est.priced_records == 1
+    assert estimate_records_cost([complete_rec], sheet).basis == "partial_reference_estimate"
+    complete_md = generate_evidence_report([complete_rec], pricing_sheet=sheet)
+    assert "basis: `partial_reference_estimate`" in complete_md
+    assert "prediction-only, excludes unmetered judge phase" in complete_md
+    assert "prediction-only, judge usage unmetered" in complete_md
 
     archived_partial_rec = complete_rec.model_copy(
         update={
@@ -441,12 +456,24 @@ def test_sv21_hle_adapter_captures_budget_zero_usage_empty_responses_and_prelaun
     assert partial_est.estimated_usd is None
     assert partial_est.priced_records == 0
     assert partial_est.unpriced_records == 1
+    assert partial_est.prompt_tokens == 50
+    assert partial_est.total_tokens == 50
+
+    archived_md = generate_evidence_report([archived_partial_rec], pricing_sheet=sheet)
+    assert "- Tokens: 50 total" in archived_md
+    assert "- Tokens: 0 total" not in archived_md
+    assert "partial item usage coverage" in archived_md
+    op_summary = _build_operational_summary([archived_partial_rec], pricing_sheet=sheet)
+    assert op_summary is not None
+    assert op_summary.total_tokens == 50
+    assert op_summary.estimated_cost_usd is None
+    assert op_summary.estimated_cost_basis == "unavailable"
 
     combined_est = estimate_records_cost([complete_rec, archived_partial_rec], sheet)
     assert combined_est.basis == "partial_reference_estimate"
     assert combined_est.priced_records == 1
     assert combined_est.unpriced_records == 1
-    assert combined_est.prompt_tokens == 120
+    assert combined_est.prompt_tokens == 170
 
     # Run 2: prelaunch drift (divergent dataset env) must NOT stamp requested cap.
     monkeypatch.setenv("BENCHEVAL_HLE_DATASET", "untrusted/mirror")

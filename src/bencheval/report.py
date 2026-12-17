@@ -15,7 +15,13 @@ from bencheval.evidence import (
     extract_record_token_usage,
 )
 from bencheval.exceptions import ComparisonError, EvidenceValidationError
-from bencheval.pricing import PricingSheet, estimate_records_cost, load_default_pricing
+from bencheval.pricing import (
+    PricingSheet,
+    estimate_records_cost,
+    has_incomplete_aggregate_token_usage,
+    has_unmetered_judge_usage,
+    load_default_pricing,
+)
 from bencheval.redaction import env_secret_values, redact_string
 from bencheval.runtime_compare import (
     compare_runtime_evidence,
@@ -101,6 +107,12 @@ def _summary_extensions(
     if has_tokens or has_native_cost:
         sheet = pricing_sheet if pricing_sheet is not None else load_default_pricing()
         est = estimate_records_cost(records, sheet)
+        any_partial_item_usage = any(
+            has_incomplete_aggregate_token_usage(r, u)
+            for r, (u, _) in zip(records, extracted, strict=True)
+            if u
+        )
+        any_unmetered_judge = any(has_unmetered_judge_usage(r) for r in records)
         if has_tokens:
             token_parts = (
                 f"{est.prompt_tokens:,} input, {est.visible_completion_tokens:,} output"
@@ -111,11 +123,23 @@ def _summary_extensions(
                     f"{est.unattributed_tokens:,} unattributed"
                 )
             )
-            extra.append(f"- Tokens: {est.total_tokens:,} total ({token_parts})")
+            token_qualifiers: list[str] = []
+            if any_partial_item_usage:
+                token_qualifiers.append("partial item usage coverage")
+            if any_unmetered_judge:
+                token_qualifiers.append("prediction-only, judge usage unmetered")
+            qual_suffix = f"; {', '.join(token_qualifiers)}" if token_qualifiers else ""
+            extra.append(f"- Tokens: {est.total_tokens:,} total ({token_parts}{qual_suffix})")
         if est.estimated_usd is not None:
             ver = f", pricing: `{est.pricing_version}`" if est.pricing_version else ""
+            judge_note = (
+                "; prediction-only, excludes unmetered judge phase"
+                if any_unmetered_judge and est.basis == "partial_reference_estimate"
+                else ""
+            )
             extra.append(
-                f"- Estimated cost (USD): {est.estimated_usd:.4f} (basis: `{est.basis}`{ver})",
+                f"- Estimated cost (USD): {est.estimated_usd:.4f} "
+                f"(basis: `{est.basis}`{ver}{judge_note})",
             )
         else:
             extra.append(f"- Estimated cost (USD): `unavailable` (basis: `{est.basis}`)")

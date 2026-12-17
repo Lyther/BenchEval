@@ -1861,10 +1861,12 @@ def run_hle_slice(
                 native["completion_tokens_at_limit_denominator"] = (
                     dec.completion_tokens_at_limit_denominator
                 )
+                native["token_usage_scope"] = "prediction_only_judge_unmetered"
                 meta["hle_response_non_empty_count"] = str(dec.non_empty_response_count)
                 meta["hle_response_empty_count"] = str(dec.empty_or_whitespace_response_count)
                 meta["hle_response_missing_count"] = str(dec.missing_response_count)
                 meta["hle_usage_rows_present"] = str(dec.usable_usage_row_count)
+                meta["hle_token_usage_scope"] = "prediction_only_judge_unmetered"
                 complete_billing_usage = (
                     dec.total > 0
                     and dec.prompt_tokens_row_count == dec.total
