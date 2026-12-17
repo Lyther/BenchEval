@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Self
 
@@ -100,8 +101,10 @@ def default_models_path() -> Path:
     return _repo_root() / "config" / "models.yaml"
 
 
-def load_model_registry(path: Path | str | None = None) -> ModelRegistry:
-    p = Path(path) if path is not None else default_models_path()
+@lru_cache(maxsize=8)
+def _load_model_registry_cached(path_str: str, mtime_ns: int, size: int) -> ModelRegistry:
+    del mtime_ns, size
+    p = Path(path_str)
     try:
         raw = yaml.safe_load(p.read_text(encoding="utf-8-sig"))
     except OSError as e:
@@ -118,6 +121,20 @@ def load_model_registry(path: Path | str | None = None) -> ModelRegistry:
         raise BenchEvalError(f"{p.name}: {e}") from e
 
 
+def clear_model_registry_cache() -> None:
+    _load_model_registry_cached.cache_clear()
+
+
+def load_model_registry(path: Path | str | None = None) -> ModelRegistry:
+    p = Path(path) if path is not None else default_models_path()
+    try:
+        resolved = p.resolve()
+        st = resolved.stat()
+    except OSError as e:
+        raise BenchEvalError(f"cannot read model registry {p}: {e}") from e
+    return _load_model_registry_cached(str(resolved), st.st_mtime_ns, st.st_size)
+
+
 __all__ = [
     "BackendBindings",
     "BfclBackendBinding",
@@ -125,6 +142,7 @@ __all__ = [
     "BfclHandlerKey",
     "ModelRegistry",
     "ModelRegistryEntry",
+    "clear_model_registry_cache",
     "default_models_path",
     "load_model_registry",
 ]
