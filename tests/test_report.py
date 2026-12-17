@@ -548,3 +548,160 @@ def test_r3_02_hle_judge_provenance_tracks_judge_phase_independently() -> None:
     )
     (snap_ok,) = extract_run_protocol_snapshots([judged_ok])
     assert snap_ok.fields["effective_judge_model_id"].source == "dispatched"
+
+
+def test_r5_01_retrieval_disclosure_requires_explicit_usable_coverage() -> None:
+    """R5-01 / ADR-SV-04: negative disclosure requires explicit usable coverage metadata."""
+    from bencheval.score_summary import build_four_field_disclosure
+
+    legacy_fail = _record(
+        run_id="legacy-fail",
+        task_id="fix-git",
+        benchmark_id="terminal-bench",
+        slice_id="tier1-one",
+        adapter_id="terminal-bench-harbor",
+        primary_pass=False,
+        partial_score=0.0,
+        failure_class="runtime_launch_failure",
+        counts_toward_pass_at_k=False,
+        egress_control="uncontrolled",
+        retrieval_audit="no_retrieval_observed",
+        adapter_metadata={"retrieval_audit_sha256": "abc123"},
+    )
+    legacy_real = legacy_fail.model_copy(
+        update={
+            "run_id": "legacy-real",
+            "failure_class": "model_wrong_solution",
+            "counts_toward_pass_at_k": True,
+        }
+    )
+    current_usable = legacy_real.model_copy(
+        update={
+            "run_id": "current-usable",
+            "adapter_metadata": {
+                "retrieval_audit_sha256": "def456",
+                "retrieval_audit_coverage": "usable",
+            },
+        }
+    )
+    current_not_run = legacy_fail.model_copy(
+        update={
+            "run_id": "current-not-run",
+            "retrieval_audit": "not_run",
+            "adapter_metadata": {
+                "retrieval_audit_sha256": "ghi789",
+                "retrieval_audit_coverage": "no_agent_material",
+            },
+        }
+    )
+    current_alert_usable = current_usable.model_copy(
+        update={
+            "run_id": "current-alert",
+            "retrieval_audit": "retrieval_observed",
+        }
+    )
+    current_alert_incomplete = legacy_fail.model_copy(
+        update={
+            "run_id": "current-alert-incomplete",
+            "retrieval_audit": "retrieval_observed",
+            "adapter_metadata": {
+                "retrieval_audit_sha256": "jkl012",
+                "retrieval_audit_coverage": "no_agent_material",
+            },
+        }
+    )
+    legacy_alert = legacy_real.model_copy(
+        update={
+            "run_id": "legacy-alert",
+            "retrieval_audit": "retrieval_observed",
+        }
+    )
+    model_only = _record(
+        run_id="hle-model-only",
+        task_id="hle-smoke-aggregate",
+        benchmark_id="hle",
+        slice_id="smoke",
+        adapter_id="hle",
+        egress_control="not_applicable",
+        retrieval_audit="not_run",
+        adapter_metadata={},
+    )
+    inconsistent_usable = current_not_run.model_copy(
+        update={
+            "run_id": "inconsistent-usable",
+            "adapter_metadata": {"retrieval_audit_coverage": "usable"},
+        }
+    )
+
+    # 1. Historical negative verdicts lacking coverage stay unverifiable and keep recorded verdict.
+    for row in (legacy_fail, legacy_real):
+        ev_ctrl = build_four_field_disclosure([row]).exposure_controls["evaluation_time_exposure"]
+        assert not ev_ctrl.startswith("observed:"), ev_ctrl
+        assert "unverifiable" in ev_ctrl
+        assert "no_retrieval_observed" in ev_ctrl
+        assert "observation coverage unknown: 0/1 usable, 1/1 missing coverage metadata" in ev_ctrl
+        assert ev_ctrl in generate_evidence_report([row])
+
+    # 2. Mixed legacy + current usable reports partial coverage with usable denominator.
+    mixed_ctrl = build_four_field_disclosure([legacy_fail, current_usable]).exposure_controls[
+        "evaluation_time_exposure"
+    ]
+    assert not mixed_ctrl.startswith("observed:"), mixed_ctrl
+    assert "unverifiable" in mixed_ctrl
+    assert "partial observation coverage: 1/2 usable, 1/2 missing coverage metadata" in mixed_ctrl
+
+    # 3. Current all-usable negative survives as observed.
+    usable_ctrl = build_four_field_disclosure([current_usable]).exposure_controls[
+        "evaluation_time_exposure"
+    ]
+    assert usable_ctrl.startswith("observed: retrieval_audit=no_retrieval_observed")
+    assert "coverage=usable (1/1 rows)" in usable_ctrl
+    assert "unverifiable" not in usable_ctrl
+
+    # 4. Current not_run and mixed current usable + not_run stay unverifiable with coverage detail.
+    not_run_ctrl = build_four_field_disclosure([current_not_run]).exposure_controls[
+        "evaluation_time_exposure"
+    ]
+    assert not not_run_ctrl.startswith("observed:")
+    assert "unverifiable" in not_run_ctrl
+    assert "non-usable=no_agent_material" in not_run_ctrl
+
+    cur_partial_ctrl = build_four_field_disclosure(
+        [current_usable, current_not_run]
+    ).exposure_controls["evaluation_time_exposure"]
+    assert not cur_partial_ctrl.startswith("observed:")
+    assert (
+        "partial observation coverage: 1/2 usable, non-usable=no_agent_material" in cur_partial_ctrl
+    )
+
+    # 5. Positive alerts always survive; incomplete or legacy coverage discloses the limitation.
+    alert_ok = build_four_field_disclosure([current_alert_usable]).exposure_controls[
+        "evaluation_time_exposure"
+    ]
+    assert alert_ok == "alert: retrieval_observed in trial audit"
+
+    alert_inc = build_four_field_disclosure([current_alert_incomplete]).exposure_controls[
+        "evaluation_time_exposure"
+    ]
+    assert alert_inc.startswith("alert: retrieval_observed in trial audit")
+    assert "0/1 usable" in alert_inc
+    assert "non-usable=no_agent_material" in alert_inc
+    assert alert_inc in generate_evidence_report([current_alert_incomplete])
+
+    alert_leg = build_four_field_disclosure([legacy_alert]).exposure_controls[
+        "evaluation_time_exposure"
+    ]
+    assert alert_leg.startswith("alert: retrieval_observed in trial audit")
+    assert "observation coverage unknown: 0/1 usable, 1/1 missing coverage metadata" in alert_leg
+
+    # 6. Model-only not_applicable stays unchanged; inconsistent not_run+usable fails closed.
+    assert (
+        build_four_field_disclosure([model_only]).exposure_controls["evaluation_time_exposure"]
+        == "not_applicable (model-only host lane; no container agent)"
+    )
+
+    inconsistent_ctrl = build_four_field_disclosure([inconsistent_usable]).exposure_controls[
+        "evaluation_time_exposure"
+    ]
+    assert not inconsistent_ctrl.startswith("observed:")
+    assert "inconsistent:not_run" in inconsistent_ctrl

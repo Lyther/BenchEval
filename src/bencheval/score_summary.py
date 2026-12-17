@@ -1812,6 +1812,63 @@ def diff_run_protocol_snapshots(
     return tuple(diffs)
 
 
+def _retrieval_audit_coverage(record: EvidenceRecord) -> str | None:
+    """Return explicit retrieval observation coverage from adapter_metadata, if present."""
+    if not isinstance(record.adapter_metadata, Mapping):
+        return None
+    raw = record.adapter_metadata.get("retrieval_audit_coverage")
+    if raw is None:
+        return None
+    val = str(raw).strip()
+    return val or None
+
+
+def _summarize_retrieval_coverage(records: Sequence[EvidenceRecord]) -> tuple[int, int, list[str]]:
+    """Return (usable_rows, missing_coverage_rows, sorted_non_usable_coverages)."""
+    usable_rows = 0
+    missing_rows = 0
+    non_usable: set[str] = set()
+    for record in records:
+        cov = _retrieval_audit_coverage(record)
+        if cov is None:
+            missing_rows += 1
+        elif cov == "usable" and record.retrieval_audit in (
+            "no_retrieval_observed",
+            "retrieval_observed",
+        ):
+            usable_rows += 1
+        elif cov == "usable":
+            non_usable.add(f"inconsistent:{record.retrieval_audit or 'unaudited'}")
+        else:
+            non_usable.add(cov)
+    return usable_rows, missing_rows, sorted(non_usable)
+
+
+def _format_incomplete_coverage_detail(
+    *,
+    total_rows: int,
+    usable_rows: int,
+    missing_rows: int,
+    non_usable: Sequence[str],
+    unaudited_rows: int = 0,
+) -> str:
+    """Format ADR-SV-04 incomplete or unknown retrieval observation coverage detail."""
+    details = [f"{usable_rows}/{total_rows} usable"]
+    if non_usable:
+        details.append(f"non-usable={','.join(non_usable)}")
+    if missing_rows > 0:
+        details.append(f"{missing_rows}/{total_rows} missing coverage metadata")
+    if unaudited_rows > 0:
+        details.append(f"{unaudited_rows}/{total_rows} unaudited")
+    if usable_rows > 0:
+        prefix = "partial observation coverage"
+    elif missing_rows == total_rows and not non_usable:
+        prefix = "observation coverage unknown"
+    else:
+        prefix = "observation coverage incomplete"
+    return f"{prefix}: {', '.join(details)}"
+
+
 def build_four_field_disclosure(
     records: Sequence[EvidenceRecord],
     summaries: Sequence[RunNativeScoreSummary] | None = None,
@@ -1890,6 +1947,7 @@ def build_four_field_disclosure(
     retrieval_vals = sorted({r.retrieval_audit for r in records if r.retrieval_audit})
     retrieval_present = sum(1 for r in records if r.retrieval_audit is not None)
     has_unaudited_retrieval = retrieval_present < len(records)
+    usable_cov_rows, missing_cov_rows, non_usable_covs = _summarize_retrieval_coverage(records)
     egress_vals = sorted({r.egress_control for r in records if r.egress_control})
     egress_present = sum(1 for r in records if r.egress_control is not None)
     has_missing_egress = egress_present < len(records)
@@ -1903,9 +1961,26 @@ def build_four_field_disclosure(
         )
     )
     if "retrieval_observed" in retrieval_vals:
-        eval_time_ctrl = "alert: retrieval_observed in trial audit"
-    elif retrieval_vals == ["no_retrieval_observed"] and not has_unaudited_retrieval:
-        eval_time_ctrl = f"observed: retrieval_audit=no_retrieval_observed, egress={egress_txt}"
+        if usable_cov_rows == len(records) and not has_unaudited_retrieval:
+            eval_time_ctrl = "alert: retrieval_observed in trial audit"
+        else:
+            obs_detail = _format_incomplete_coverage_detail(
+                total_rows=len(records),
+                usable_rows=usable_cov_rows,
+                missing_rows=missing_cov_rows,
+                non_usable=non_usable_covs,
+                unaudited_rows=len(records) - retrieval_present,
+            )
+            eval_time_ctrl = f"alert: retrieval_observed in trial audit ({obs_detail})"
+    elif (
+        retrieval_vals == ["no_retrieval_observed"]
+        and not has_unaudited_retrieval
+        and usable_cov_rows == len(records)
+    ):
+        eval_time_ctrl = (
+            f"observed: retrieval_audit=no_retrieval_observed, "
+            f"coverage=usable ({usable_cov_rows}/{len(records)} rows), egress={egress_txt}"
+        )
     elif (
         retrieval_vals == ["not_run"]
         and not has_unaudited_retrieval
@@ -1919,9 +1994,18 @@ def build_four_field_disclosure(
             if has_unaudited_retrieval
             else ""
         )
+        obs_suffix = ""
+        if usable_cov_rows < len(records):
+            obs_detail = _format_incomplete_coverage_detail(
+                total_rows=len(records),
+                usable_rows=usable_cov_rows,
+                missing_rows=missing_cov_rows,
+                non_usable=non_usable_covs,
+            )
+            obs_suffix = f"; {obs_detail}"
         eval_time_ctrl = (
-            f"unverifiable (retrieval_audit={','.join(retrieval_vals)}{cov_suffix}, "
-            f"egress={egress_txt})"
+            f"unverifiable (retrieval_audit={','.join(retrieval_vals)}{cov_suffix}"
+            f"{obs_suffix}, egress={egress_txt})"
         )
     else:
         eval_time_ctrl = "unassessed"
