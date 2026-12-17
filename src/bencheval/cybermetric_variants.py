@@ -113,15 +113,19 @@ def execute_items_ordered[ItemT, ResultT](
             yield item, worker_fn(item)
         return
     pool_size = min(max_workers, len(items))
-    with concurrent.futures.ThreadPoolExecutor(max_workers=pool_size) as executor:
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=pool_size)
+    try:
         future_to_idx = {executor.submit(worker_fn, item): idx for idx, item in enumerate(items)}
-        ordered: list[ResultT | None] = [None] * len(items)
+        ready: dict[int, ResultT] = {}
+        next_idx = 0
         for fut in concurrent.futures.as_completed(future_to_idx):
             idx = future_to_idx[fut]
-            ordered[idx] = fut.result()
-    for item, result in zip(items, ordered, strict=True):
-        assert result is not None
-        yield item, result
+            ready[idx] = fut.result()
+            while next_idx in ready:
+                yield items[next_idx], ready.pop(next_idx)
+                next_idx += 1
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
 
 
 @dataclass(frozen=True, slots=True)

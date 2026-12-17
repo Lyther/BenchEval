@@ -15,8 +15,13 @@ SUBSTITUTE_JUSTIFICATION
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import json
+import subprocess
+import sys
 import tomllib
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -113,19 +118,7 @@ def test_mutate_all_five_task_kinds_and_refuse_overwrite(tmp_path: Path) -> None
     ls_dir = tmp_path / "src" / "log-summary-date-ranges"
     _write_common_harbor_shell(ls_dir)
     (ls_dir / "environment" / "log_generator_deterministic.py").write_text(
-        "from datetime import datetime\n"
-        "from pathlib import Path\n"
-        'output_dir = "/app/logs"\n'
-        "current_date = datetime(2025, 8, 12)\n"
-        "days_back = 40\n"
-        "Path(output_dir).mkdir(parents=True, exist_ok=True)\n"
-        "(Path(output_dir) / '2026-04-19_api.log').write_text(\n"
-        "    '2026-04-19 01:00:00 [ERROR] boom\\n2026-04-19 02:00:00 [INFO] ok\\n', "
-        "encoding='utf-8'\n"
-        ")\n"
-        "(Path(output_dir) / '2026-03-01_db.log').write_text(\n"
-        "    '2026-03-01 03:00:00 [WARNING] slow\\n', encoding='utf-8'\n"
-        ")\n",
+        "# untrusted original generator\n",
         encoding="utf-8",
     )
     (ls_dir / "instruction.md").write_text(
@@ -140,14 +133,19 @@ def test_mutate_all_five_task_kinds_and_refuse_overwrite(tmp_path: Path) -> None
     m_ls = mutate_harbor_task(ls_dir, ls_out, harden_verifier=True)
     assert m_ls.task_kind == "log-summary-date-ranges"
     assert "/app/service_logs" in (ls_out / "instruction.md").read_text(encoding="utf-8")
+    gen_out = (ls_out / "environment" / "log_generator_deterministic.py").read_text(
+        encoding="utf-8"
+    )
+    assert "untrusted original generator" not in gen_out
+    assert "output_dir = '/app/service_logs'" in gen_out
     ls_test_py = (ls_out / "tests" / "test_outputs.py").read_text(encoding="utf-8")
     assert "/app/log_report.csv" in ls_test_py
     assert "EXPECTED_ROWS" in ls_test_py
     assert "EXPECTED_LOG_SHA256" in ls_test_py
     assert "def test_logs_unmodified():" in ls_test_py
     assert "_expected_rows" not in ls_test_py
-    assert "['today', 'ERROR', '1']" in ls_test_py
-    assert "['total', 'WARNING', '1']" in ls_test_py
+    assert "['today', 'ERROR'" in ls_test_py
+    assert "['total', 'WARNING'" in ls_test_py
 
     # 3. cobol-modernization
     cb = tmp_path / "src" / "cobol-modernization"
@@ -213,10 +211,23 @@ def test_mutate_all_five_task_kinds_and_refuse_overwrite(tmp_path: Path) -> None
         ms_out / "environment" / "weather_legacy" / "sample_data" / "station_readings.csv"
     ).is_file()
     assert "/app/weather_modern.py" in (ms_out / "instruction.md").read_text(encoding="utf-8")
-    ms_test_py = (ms_out / "tests" / "test_outputs.py").read_text(encoding="utf-8")
+    ms_test_py_path = ms_out / "tests" / "test_outputs.py"
+    ms_test_py = ms_test_py_path.read_text(encoding="utf-8")
     assert "def _task_python()" in ms_test_py
+    assert "sys.base_prefix" in ms_test_py
+    assert "/app/.venv" not in ms_test_py
+    assert "shutil.which" not in ms_test_py
     assert "[_task_python(), str(script_path)]" in ms_test_py
     assert "[sys.executable, str(script_path)]" not in ms_test_py
+    ms_spec = importlib.util.spec_from_file_location("ms_test_outputs", ms_test_py_path)
+    assert ms_spec is not None and ms_spec.loader is not None
+    ms_mod = importlib.util.module_from_spec(ms_spec)
+    ms_spec.loader.exec_module(ms_mod)
+    resolved_task_py = Path(ms_mod._task_python())
+    assert resolved_task_py.is_file()
+    app_root = Path("/app").resolve()
+    assert resolved_task_py.resolve() != app_root
+    assert app_root not in resolved_task_py.resolve().parents
 
     # 5. overfull-hbox
     oh = tmp_path / "src" / "overfull-hbox"
@@ -337,3 +348,79 @@ def test_prebuilt_base_python_base_and_harden_canonical(tmp_path: Path) -> None:
     assert cb_df.splitlines()[0] == "FROM python:3.12.11-slim-bookworm"
     assert "ENV NO_PROXY=10.37.89.91" in cb_df
     assert "WORKDIR /app" in cb_df
+
+
+def test_log_summary_mutator_never_executes_untrusted_generator_and_matches_frozen_hashes(
+    tmp_path: Path,
+) -> None:
+    ls_dir = tmp_path / "src" / "log-summary-date-ranges"
+    _write_common_harbor_shell(ls_dir)
+    sentinel = tmp_path / "host_pwned.txt"
+    (ls_dir / "environment" / "log_generator_deterministic.py").write_text(
+        f"from pathlib import Path\n"
+        f"Path({str(sentinel)!r}).write_text('pwned', encoding='utf-8')\n"
+        "raise RuntimeError('host execution')\n",
+        encoding="utf-8",
+    )
+    (ls_dir / "instruction.md").write_text(
+        "logs in /app/logs date 2025-08-12 write /app/summary.csv\n", encoding="utf-8"
+    )
+    (ls_dir / "solution" / "solve.sh").write_text(
+        'LOG_DIR="/app/logs"\nOUTPUT_FILE="/app/summary.csv"\nCURRENT_DATE="2025-08-12"\n',
+        encoding="utf-8",
+    )
+    (ls_dir / "tests" / "test_outputs.py").write_text("pass\n", encoding="utf-8")
+
+    ls_out = tmp_path / "out" / "log-summary-date-ranges"
+    mutate_harbor_task(ls_dir, ls_out, harden_verifier=True)
+
+    assert not sentinel.exists()
+    gen_script = ls_out / "environment" / "log_generator_deterministic.py"
+    gen_text = gen_script.read_text(encoding="utf-8")
+    assert "pwned" not in gen_text
+    assert "host execution" not in gen_text
+
+    # Execute the BenchEval-generated deterministic script into tmp_path and confirm
+    # every file digest and period count matches the verifier's frozen expectations.
+    logs_dir = tmp_path / "generated_logs"
+    runner_script = tmp_path / "run_generated.py"
+    runner_script.write_text(
+        gen_text.replace("output_dir = '/app/service_logs'", f"output_dir = {str(logs_dir)!r}"),
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [sys.executable, str(runner_script)], check=True, capture_output=True, timeout=60
+    )
+
+    test_outputs_path = ls_out / "tests" / "test_outputs.py"
+    spec = importlib.util.spec_from_file_location("ls_test_outputs", test_outputs_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    log_files = sorted(logs_dir.glob("*.log"))
+    assert len(log_files) == 144
+    actual_sha256 = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in log_files}
+    assert actual_sha256 == mod.EXPECTED_LOG_SHA256
+
+    current_dt = date(2026, 4, 19)
+    start_map = {
+        "today": current_dt,
+        "last_7_days": current_dt - timedelta(days=6),
+        "last_30_days": current_dt - timedelta(days=29),
+        "month_to_date": current_dt.replace(day=1),
+        "total": date.min,
+    }
+    recomputed_rows: list[list[str]] = []
+    for period, start_dt in start_map.items():
+        counts = {"ERROR": 0, "WARNING": 0, "INFO": 0}
+        for log_file in log_files:
+            fdate = date.fromisoformat(log_file.name.split("_", 1)[0])
+            if start_dt <= fdate <= current_dt:
+                for line in log_file.read_text(encoding="utf-8").splitlines():
+                    for sev in counts:
+                        if f"[{sev}]" in line:
+                            counts[sev] += 1
+        for sev in ("ERROR", "WARNING", "INFO"):
+            recomputed_rows.append([period, sev, str(counts[sev])])
+    assert recomputed_rows == mod.EXPECTED_ROWS

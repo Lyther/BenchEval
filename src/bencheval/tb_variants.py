@@ -5,14 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import stat
-import subprocess
-import sys
-import tempfile
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -39,6 +37,57 @@ _VERIFIER_VENV_DIR = "/opt/bencheval-verifier"
 _BASE_FROM_RE = re.compile(r"^FROM\s+python:[^\s]+", re.MULTILINE)
 _PREBUILT_SUPPORTED_KINDS: frozenset[TbTaskKind] = frozenset(
     {"fix-git", "log-summary-date-ranges", "overfull-hbox"}
+)
+_LOG_SOURCES: tuple[str, ...] = ("db", "app", "auth", "api")
+_LOG_LINES_MIN = 200
+_LOG_LINES_MAX = 1000
+_LOG_INFO_MESSAGES: tuple[str, ...] = (
+    "User login successful for user: {user}",
+    "Scheduled backup completed successfully",
+    "Service {service} started",
+    "Database connection established",
+    "File uploaded: {file}",
+    "Cache cleared successfully",
+)
+_LOG_WARNING_MESSAGES: tuple[str, ...] = (
+    "Slow query detected: execution time {n}ms",
+    "Disk space low: {n} remaining",
+    "High memory usage detected",
+    "API response time exceeded threshold",
+    "Configuration file deprecated: {file}",
+    "Failed login attempt for user: {user}. Retrying...",
+    "Second failed login attempt for user: {user}. Next attempt will ERROR. Retrying...",
+)
+_LOG_ERROR_MESSAGES: tuple[str, ...] = (
+    "Deadlock detected in transaction ID {n}",
+    "Database connection lost",
+    "File write failed: {file}",
+    "Service {service} crashed",
+    "Unhandled exception: {exception}",
+    "Email sending failed to recipient: {email}",
+)
+_LOG_DEBUG_MESSAGES: tuple[str, ...] = (
+    "Entering function {func} with arguments: {args}",
+    "Variable x has value: {n}",
+    "Session token generated for user: {user}",
+    "Query executed: {query}",
+    "Temporary file created at: {file}",
+)
+_LOG_USERS: tuple[str, ...] = ("alice", "bob", "charlie", "diana", "eve")
+_LOG_SERVICES: tuple[str, ...] = ("auth", "payment", "inventory", "notification")
+_LOG_FILES: tuple[str, ...] = ("report.pdf", "data.csv", "config.yml", "backup.zip")
+_LOG_EXCEPTIONS: tuple[str, ...] = ("NullPointerException", "TimeoutError", "FileNotFoundError")
+_LOG_EMAILS: tuple[str, ...] = ("user@gmail.com", "admin@google.com", "support@amazon.com")
+_LOG_FUNCTIONS: tuple[str, ...] = ("process_payment", "generate_report", "send_email")
+_LOG_QUERIES: tuple[str, ...] = (
+    "SELECT * FROM users",
+    "UPDATE orders SET status='shipped' WHERE id=42",
+)
+_LOG_SEVERITIES: tuple[tuple[str, tuple[str, ...], float], ...] = (
+    ("INFO", _LOG_INFO_MESSAGES, 0.6),
+    ("WARNING", _LOG_WARNING_MESSAGES, 0.2),
+    ("ERROR", _LOG_ERROR_MESSAGES, 0.15),
+    ("DEBUG", _LOG_DEBUG_MESSAGES, 0.05),
 )
 
 
@@ -454,6 +503,138 @@ def _mutate_fix_git(task_dir: Path, *, prebuilt_image: str | None = None) -> tup
     )
 
 
+def _iter_generated_log_files(
+    *, current_dt: date, days_back: int
+) -> Iterator[tuple[date, str, str]]:
+    """Yield ``(log_date, filename, content)`` matching the deterministic container generator."""
+    weights = [s[2] for s in _LOG_SEVERITIES]
+    for day_offset in range(days_back, -1, -1):
+        dt = current_dt - timedelta(days=day_offset)
+        date_prefix = dt.strftime("%Y-%m-%d")
+        for idx, source in enumerate(_LOG_SOURCES):
+            rng = random.Random(dt.year * 10000 + dt.month * 100 + dt.day + idx)
+            num_lines = rng.randint(_LOG_LINES_MIN, _LOG_LINES_MAX)
+            lines: list[str] = []
+            for _ in range(num_lines):
+                severity, messages, _ = rng.choices(_LOG_SEVERITIES, weights=weights)[0]
+                message = rng.choice(messages).format(
+                    user=rng.choice(_LOG_USERS),
+                    service=rng.choice(_LOG_SERVICES),
+                    file=rng.choice(_LOG_FILES),
+                    n=rng.randint(1, 5000),
+                    exception=rng.choice(_LOG_EXCEPTIONS),
+                    email=rng.choice(_LOG_EMAILS),
+                    func=rng.choice(_LOG_FUNCTIONS),
+                    args=rng.randint(1, 10),
+                    query=rng.choice(_LOG_QUERIES),
+                )
+                timestamp = (
+                    f"{date_prefix} "
+                    f"{rng.randint(0, 23):02}:{rng.randint(0, 59):02}:{rng.randint(0, 59):02}"
+                )
+                lines.append(f"{timestamp} [{severity}] {message}\n")
+            yield dt, f"{date_prefix}_{source}.log", "".join(lines)
+
+
+def _compute_log_summary_expectations(
+    *, current_dt: date, days_back: int
+) -> tuple[list[list[str]], dict[str, str]]:
+    """Compute frozen CSV rows and log SHA-256 digests purely in-process."""
+    start_map = {
+        "today": current_dt,
+        "last_7_days": current_dt - timedelta(days=6),
+        "last_30_days": current_dt - timedelta(days=29),
+        "month_to_date": current_dt.replace(day=1),
+        "total": date.min,
+    }
+    period_counts: dict[str, dict[str, int]] = {
+        period: {"ERROR": 0, "WARNING": 0, "INFO": 0} for period in start_map
+    }
+    generated_files: list[tuple[str, str]] = []
+    for fdate, fname, content in _iter_generated_log_files(
+        current_dt=current_dt, days_back=days_back
+    ):
+        generated_files.append((fname, content))
+        file_counts = {sev: content.count(f"[{sev}]") for sev in ("ERROR", "WARNING", "INFO")}
+        for period, start_dt in start_map.items():
+            if start_dt <= fdate <= current_dt:
+                for sev, cnt in file_counts.items():
+                    period_counts[period][sev] += cnt
+
+    expected_log_sha256 = {
+        fname: hashlib.sha256(content.encode("utf-8")).hexdigest()
+        for fname, content in sorted(generated_files)
+    }
+    expected_rows = [
+        [period, sev, str(period_counts[period][sev])]
+        for period in start_map
+        for sev in ("ERROR", "WARNING", "INFO")
+    ]
+    return expected_rows, expected_log_sha256
+
+
+def _render_log_generator_script(*, output_dir: str, current_dt: date, days_back: int) -> str:
+    """Render a self-contained deterministic log generator without executing task code."""
+    weights = [s[2] for s in _LOG_SEVERITIES]
+    return "\n".join(
+        [
+            "#!/usr/bin/env python3",
+            "import os",
+            "import random",
+            "from datetime import datetime, timedelta",
+            "",
+            f"output_dir = {output_dir!r}",
+            f"current_date = datetime({current_dt.year}, {current_dt.month}, {current_dt.day})",
+            f"days_back = {days_back!r}",
+            f"lines_per_file_min = {_LOG_LINES_MIN!r}",
+            f"lines_per_file_max = {_LOG_LINES_MAX!r}",
+            f"sources = {_LOG_SOURCES!r}",
+            f"users = {_LOG_USERS!r}",
+            f"services = {_LOG_SERVICES!r}",
+            f"files = {_LOG_FILES!r}",
+            f"exceptions = {_LOG_EXCEPTIONS!r}",
+            f"emails = {_LOG_EMAILS!r}",
+            f"functions = {_LOG_FUNCTIONS!r}",
+            f"queries = {_LOG_QUERIES!r}",
+            f"severities = {_LOG_SEVERITIES!r}",
+            f"weights = {weights!r}",
+            "",
+            "os.makedirs(output_dir, exist_ok=True)",
+            "",
+            "for day_offset in range(days_back, -1, -1):",
+            "    date = current_date - timedelta(days=day_offset)",
+            "    for i, source in enumerate(sources):",
+            "        seed = date.year * 10000 + date.month * 100 + date.day + i",
+            "        rng = random.Random(seed)",
+            "        file_name = f\"{date.strftime('%Y-%m-%d')}_{source}.log\"",
+            "        file_path = os.path.join(output_dir, file_name)",
+            "        num_lines = rng.randint(lines_per_file_min, lines_per_file_max)",
+            '        with open(file_path, "w", encoding="utf-8", newline="\\n") as f:',
+            "            for _ in range(num_lines):",
+            "                severity, messages, _ = rng.choices(severities, weights=weights)[0]",
+            "                message = rng.choice(messages).format(",
+            "                    user=rng.choice(users),",
+            "                    service=rng.choice(services),",
+            "                    file=rng.choice(files),",
+            "                    n=rng.randint(1, 5000),",
+            "                    exception=rng.choice(exceptions),",
+            "                    email=rng.choice(emails),",
+            "                    func=rng.choice(functions),",
+            "                    args=rng.randint(1, 10),",
+            "                    query=rng.choice(queries),",
+            "                )",
+            "                timestamp = date.strftime('%Y-%m-%d') + (",
+            '                    f" {rng.randint(0, 23):02}:{rng.randint(0, 59):02}:"',
+            '                    + f"{rng.randint(0, 59):02}"',
+            "                )",
+            '                f.write(f"{timestamp} [{severity}] {message}\\n")',
+            "",
+            'print(f"Generated logs in {output_dir}")',
+            "",
+        ]
+    )
+
+
 def _mutate_log_summary_date_ranges(
     task_dir: Path, *, prebuilt_image: str | None = None
 ) -> tuple[str, ...]:
@@ -462,19 +643,25 @@ def _mutate_log_summary_date_ranges(
     instruction = task_dir / "instruction.md"
     solve_sh = task_dir / "solution" / "solve.sh"
     test_py = task_dir / "tests" / "test_outputs.py"
+    if not gen_path.is_file():
+        raise BenchEvalError(f"log-summary-date-ranges missing generator: {gen_path}")
 
     new_date_str = "2026-04-19"
+    current_dt = date.fromisoformat(new_date_str)
     days_back = 35
     new_log_dir = "/app/service_logs"
     new_output = "/app/log_report.csv"
 
-    gen_text = gen_path.read_text(encoding="utf-8")
-    gen_text = gen_text.replace('output_dir = "/app/logs"', f'output_dir = "{new_log_dir}"')
-    gen_text = gen_text.replace(
-        "current_date = datetime(2025, 8, 12)", "current_date = datetime(2026, 4, 19)"
+    # Overwrite the container-time generator without ever reading or executing
+    # task-supplied Python on the operator host.
+    gen_path.write_text(
+        _render_log_generator_script(
+            output_dir=new_log_dir,
+            current_dt=current_dt,
+            days_back=days_back,
+        ),
+        encoding="utf-8",
     )
-    gen_text = gen_text.replace("days_back = 40", f"days_back = {days_back}")
-    gen_path.write_text(gen_text, encoding="utf-8")
     if prebuilt_image:
         dockerfile.write_text(
             f"FROM {prebuilt_image}\n\n"
@@ -503,46 +690,10 @@ def _mutate_log_summary_date_ranges(
     solve_text = solve_text.replace('CURRENT_DATE="2025-08-12"', f'CURRENT_DATE="{new_date_str}"')
     solve_sh.write_text(solve_text, encoding="utf-8")
 
-    # Run the deterministic log generator now so both expected counts and SHA-256
-    # log digests are frozen in the read-only verifier test suite before execution.
-    with tempfile.TemporaryDirectory(prefix="bencheval-log-gen-") as tmpdir:
-        tmp_path = Path(tmpdir)
-        logs_tmp = tmp_path / "service_logs"
-        logs_tmp.mkdir(parents=True, exist_ok=True)
-        gen_tmp = tmp_path / "gen.py"
-        gen_tmp.write_text(
-            gen_text.replace(f'output_dir = "{new_log_dir}"', f"output_dir = {str(logs_tmp)!r}"),
-            encoding="utf-8",
-        )
-        subprocess.run([sys.executable, str(gen_tmp)], check=True, capture_output=True, timeout=60)
-        log_files = sorted(logs_tmp.glob("*.log"))
-        if not log_files:
-            raise BenchEvalError("log_generator_deterministic.py produced no .log files")
-
-        current_dt = date.fromisoformat(new_date_str)
-        start_map = {
-            "today": current_dt,
-            "last_7_days": current_dt - timedelta(days=6),
-            "last_30_days": current_dt - timedelta(days=29),
-            "month_to_date": current_dt.replace(day=1),
-            "total": date.min,
-        }
-        expected_log_sha256: dict[str, str] = {
-            log_file.name: hashlib.sha256(log_file.read_bytes()).hexdigest()
-            for log_file in log_files
-        }
-        expected_rows: list[list[str]] = []
-        for period, start_dt in start_map.items():
-            counts = {"ERROR": 0, "WARNING": 0, "INFO": 0}
-            for log_file in log_files:
-                fdate = date.fromisoformat(log_file.name.split("_", 1)[0])
-                if start_dt <= fdate <= current_dt:
-                    for line in log_file.read_text(encoding="utf-8").splitlines():
-                        for sev in counts:
-                            if f"[{sev}]" in line:
-                                counts[sev] += 1
-            for sev in ("ERROR", "WARNING", "INFO"):
-                expected_rows.append([period, sev, str(counts[sev])])
+    expected_rows, expected_log_sha256 = _compute_log_summary_expectations(
+        current_dt=current_dt,
+        days_back=days_back,
+    )
 
     test_py.write_text(
         "import csv\n"
@@ -757,17 +908,23 @@ def _mutate_modernize_scientific_stack(
     test_py.write_text(
         "import os\n"
         "import re\n"
-        "import shutil\n"
         "import subprocess\n"
         "import sys\n"
         "from pathlib import Path\n\n"
         "def _task_python() -> str:\n"
-        "    venv_py = Path('/app/.venv/bin/python')\n"
-        "    if venv_py.is_file() and os.access(venv_py, os.X_OK):\n"
-        "        return str(venv_py)\n"
-        "    for cand in (shutil.which('python3'), '/usr/local/bin/python3'):\n"
-        "        if cand and Path(cand).is_file() and os.access(cand, os.X_OK):\n"
-        "            return cand\n"
+        "    workspace = Path('/app').resolve()\n"
+        "    candidates = (\n"
+        "        Path(sys.base_prefix) / 'bin' / 'python3',\n"
+        "        Path('/usr/local/bin/python3'),\n"
+        "        Path('/usr/bin/python3'),\n"
+        "    )\n"
+        "    for cand in candidates:\n"
+        "        if not (cand.is_file() and os.access(cand, os.X_OK)):\n"
+        "            continue\n"
+        "        resolved = cand.resolve()\n"
+        "        if resolved == workspace or workspace in resolved.parents:\n"
+        "            continue\n"
+        "        return str(cand)\n"
         "    return sys.executable\n\n"
         "def test_modernized_code_runs():\n"
         "    script_path = Path('/app/weather_modern.py')\n"

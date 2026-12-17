@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
+
+import pytest
 
 from bencheval.benchmark_registry import HfDatasetSnapshotIdentity
 from bencheval.cybermetric_adapter import (
@@ -18,6 +22,7 @@ from bencheval.cybermetric_variants import (
     NOTA_TEXT,
     build_nota_variant,
     build_optperm_variant,
+    execute_items_ordered,
     is_self_referential_question,
     run_cybermetric_variant_eval,
     stratified_cybermetric_sample,
@@ -198,3 +203,92 @@ def test_run_cybermetric_variants_emits_diagnostic_evidence_and_detects_echo(
     )
     assert manifest["variant_kind"] == "nota-v1"
     assert manifest["item_count"] == 8
+
+
+def test_execute_items_ordered_streams_completed_prefix_in_order() -> None:
+    item_1_started = threading.Event()
+    allow_item_1 = threading.Event()
+    item_2_done = threading.Event()
+
+    def _worker(idx: int) -> str:
+        if idx == 0:
+            return "r0"
+        if idx == 1:
+            item_1_started.set()
+            if not allow_item_1.wait(timeout=5.0):
+                raise TimeoutError("item 1 was not released")
+            return "r1"
+        item_2_done.set()
+        return "r2"
+
+    gen = execute_items_ordered([0, 1, 2], worker_fn=_worker, max_workers=3)
+    try:
+        assert next(gen) == (0, "r0")
+        assert item_1_started.wait(timeout=5.0)
+        assert item_2_done.wait(timeout=5.0)
+        allow_item_1.set()
+        assert list(gen) == [(1, "r1"), (2, "r2")]
+    finally:
+        allow_item_1.set()
+
+    none_results = list(execute_items_ordered([0, 1, 2], worker_fn=lambda _: None, max_workers=2))
+    assert none_results == [(0, None), (1, None), (2, None)]
+
+
+def test_run_cybermetric_variant_eval_persists_completed_prefix_before_later_failure(
+    tmp_path: Path,
+) -> None:
+    ds = _sample_dataset()
+    q0, q1 = ds.questions[0], ds.questions[1]
+    attr_dir = tmp_path / "attr"
+    attr_dir.mkdir()
+    readme = attr_dir / "README.md"
+    lic = attr_dir / "LICENSE-2.0.txt"
+    readme.write_text("card\n", encoding="utf-8")
+    lic.write_text("Apache-2.0\n", encoding="utf-8")
+    attribution = {"README.md": readme, "LICENSE-2.0.txt": lic}
+
+    output_path = tmp_path / "partial.jsonl"
+    artifacts_dir = tmp_path / "art-partial"
+
+    def flaky_runner(
+        request: ChatRequest,
+        *,
+        launch: OpenAICompatibleLaunch,
+        timeout_sec: float,
+    ) -> ChatResponse:
+        del launch, timeout_sec
+        user_msg = request.messages[-1]["content"]
+        if q0.question in user_msg:
+            return ChatResponse(
+                content=f"ANSWER: {q0.solution}",
+                served_model="mock-model",
+                usage={"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+                latency_sec=0.01,
+                raw={},
+            )
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if output_path.is_file() and output_path.read_text(encoding="utf-8").strip():
+                break
+            time.sleep(0.01)
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        run_cybermetric_variant_eval(
+            dataset=ds,
+            attribution=attribution,
+            variant_kind="optperm-v1",
+            model_id="gemini-3-flash-preview",
+            instance_ids=[q0.instance_id, q1.instance_id],
+            output_path=output_path,
+            artifacts_dir=artifacts_dir,
+            repo_root=tmp_path,
+            run_id="run-partial",
+            request_runner=flaky_runner,
+            max_workers=2,
+        )
+
+    persisted = read_evidence_jsonl(output_path)
+    assert [r.task_id for r in persisted] == [q0.instance_id]
+    assert (artifacts_dir / "cybermetric" / "attempts" / f"{q0.instance_id}.json").is_file()
