@@ -40,6 +40,8 @@ _HLE_HOME_ENV = "BENCHEVAL_HLE_HOME"
 _MIN_HLE_WORKERS = 2
 _SAFE_TOKEN_RE = re.compile(r"[^A-Za-z0-9._+-]+")
 _HLE_CALIBRATION_BIN_SIZE = 100
+HLE_CALIBRATION_BIN_SIZE = _HLE_CALIBRATION_BIN_SIZE
+HLE_POST_ARTIFACT_CALIBRATION_INTERPRETATION = "known_post_artifact_small_slice_calibration_failure"
 _HLE_SMALL_SLICE_CALIBRATION_MARKERS = (
     "run_judge_results.py",
     "in dump_metrics",
@@ -47,6 +49,7 @@ _HLE_SMALL_SLICE_CALIBRATION_MARKERS = (
     "bins[-1]",
     "IndexError: list index out of range",
 )
+HLE_SMALL_SLICE_CALIBRATION_MARKERS = _HLE_SMALL_SLICE_CALIBRATION_MARKERS
 
 
 def _path_is_under(child: Path, parent: Path) -> bool:
@@ -72,6 +75,24 @@ class HleOfficialScore:
     correct: int
     total: int
     source: str
+
+
+@dataclass(frozen=True, slots=True)
+class HleDecodedJudgments:
+    """Safe, text-free summary decoded directly from an official HLE judged JSON."""
+
+    accuracy: float
+    correct: int
+    total: int
+    observed_native_ids_count: int
+    non_empty_response_count: int
+    empty_or_whitespace_response_count: int
+    missing_response_count: int
+    usable_usage_row_count: int
+    total_prompt_tokens: int | None = None
+    total_completion_tokens: int | None = None
+    total_tokens: int | None = None
+    max_completion_tokens_observed: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -912,6 +933,177 @@ def materialize_hle_predictions(paths: HleRunPaths) -> Path:
     )
 
 
+def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise BenchEvalError(f"ambiguous duplicate JSON key in HLE judged artifact: {key!r}")
+        result[key] = value
+    return result
+
+
+def _as_non_negative_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def decode_hle_judged_bytes(raw: bytes, *, max_samples: int) -> HleDecodedJudgments:
+    """Strictly decode an official HLE judged JSON artifact into safe counts.
+
+    Shared between live scoring (`parse_hle_official_score`) and offline proof
+    replay (`explain_private_proof`). Never emits raw prompts, model responses,
+    or judge rationales. Rejects duplicate JSON keys, malformed entries, invalid
+    verdict literals, and sample count disagreements with ``max_samples``.
+    """
+    if isinstance(max_samples, bool) or not isinstance(max_samples, int) or max_samples <= 0:
+        raise BenchEvalError(f"HLE max_samples must be a positive integer, got {max_samples!r}")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise BenchEvalError(f"HLE judged artifact is not valid UTF-8: {exc}") from exc
+    try:
+        parsed = json.loads(text, object_pairs_hook=_reject_duplicate_json_keys)
+    except json.JSONDecodeError as exc:
+        raise BenchEvalError(f"HLE judged artifact is not valid JSON: {exc}") from exc
+    if not isinstance(parsed, dict) or not parsed:
+        raise BenchEvalError("HLE judged artifact must be a non-empty JSON object")
+
+    correct = 0
+    total = 0
+    non_empty_responses = 0
+    empty_or_whitespace_responses = 0
+    missing_responses = 0
+    usable_usage_rows = 0
+    prompt_tokens_sum = 0
+    prompt_tokens_seen = 0
+    completion_tokens_sum = 0
+    completion_tokens_seen = 0
+    total_tokens_sum = 0
+    total_tokens_seen = 0
+    max_completion_observed: int | None = None
+
+    for item_id, row in parsed.items():
+        if not isinstance(item_id, str) or not item_id.strip():
+            raise BenchEvalError("HLE judged artifact contains an empty or non-string item key")
+        if not isinstance(row, dict):
+            raise BenchEvalError(
+                f"HLE judged artifact entry for item {item_id!r} must be a JSON object",
+            )
+        judge = row.get("judge_response")
+        if not isinstance(judge, dict):
+            raise BenchEvalError(
+                f"HLE judged artifact entry for item {item_id!r} is missing judge_response",
+            )
+        answer = judge.get("correct")
+        if not isinstance(answer, str) or answer not in ("yes", "no"):
+            raise BenchEvalError(
+                f"HLE judged artifact entry for item {item_id!r} has invalid judge verdict "
+                f"(expected 'yes' or 'no')",
+            )
+        total += 1
+        if answer == "yes":
+            correct += 1
+
+        if "response" not in row or row["response"] is None:
+            missing_responses += 1
+        elif isinstance(row["response"], str):
+            if row["response"].strip() == "":
+                empty_or_whitespace_responses += 1
+            else:
+                non_empty_responses += 1
+        else:
+            raise BenchEvalError(
+                f"HLE judged artifact entry for item {item_id!r} has non-string response",
+            )
+
+        usage = row.get("usage")
+        if isinstance(usage, dict):
+            p_tok = _as_non_negative_int(usage.get("prompt_tokens"))
+            c_tok = _as_non_negative_int(usage.get("completion_tokens"))
+            t_tok = _as_non_negative_int(usage.get("total_tokens"))
+            if p_tok is not None or c_tok is not None or t_tok is not None:
+                usable_usage_rows += 1
+                if p_tok is not None:
+                    prompt_tokens_sum += p_tok
+                    prompt_tokens_seen += 1
+                if c_tok is not None:
+                    completion_tokens_sum += c_tok
+                    completion_tokens_seen += 1
+                    if max_completion_observed is None or c_tok > max_completion_observed:
+                        max_completion_observed = c_tok
+                if t_tok is not None:
+                    total_tokens_sum += t_tok
+                    total_tokens_seen += 1
+
+    if total != max_samples:
+        raise BenchEvalError(
+            f"HLE judged artifact item count {total} disagrees with planned sample slots "
+            f"{max_samples}",
+        )
+    return HleDecodedJudgments(
+        accuracy=correct / total,
+        correct=correct,
+        total=total,
+        observed_native_ids_count=total,
+        non_empty_response_count=non_empty_responses,
+        empty_or_whitespace_response_count=empty_or_whitespace_responses,
+        missing_response_count=missing_responses,
+        usable_usage_row_count=usable_usage_rows,
+        total_prompt_tokens=prompt_tokens_sum if prompt_tokens_seen > 0 else None,
+        total_completion_tokens=completion_tokens_sum if completion_tokens_seen > 0 else None,
+        total_tokens=total_tokens_sum if total_tokens_seen > 0 else None,
+        max_completion_tokens_observed=max_completion_observed,
+    )
+
+
+def validate_hle_calibration_exception_replay(
+    *,
+    max_samples: int,
+    judged_total: int,
+    harness_version: str | None,
+    judge_command: str | None,
+    metadata_interpretation: str | None,
+    native_interpretation: str | None,
+    stderr_text: str | None,
+) -> list[str]:
+    """Validate whether a nonzero HLE judge exit satisfies the pinned calibration exception.
+
+    Returns a list of deterministic failure reasons (empty when valid).
+    """
+    errors: list[str] = []
+    if metadata_interpretation != HLE_POST_ARTIFACT_CALIBRATION_INTERPRETATION:
+        errors.append("adapter_metadata judge_exit_interpretation does not match exception")
+    if native_interpretation != HLE_POST_ARTIFACT_CALIBRATION_INTERPRETATION:
+        errors.append("native_score judge_exit_interpretation does not match exception")
+    if max_samples <= 0 or max_samples >= _HLE_CALIBRATION_BIN_SIZE:
+        errors.append(
+            f"calibration exception applies only to small slices (< {_HLE_CALIBRATION_BIN_SIZE}), "
+            f"got {max_samples}",
+        )
+    if judged_total != max_samples:
+        errors.append(
+            f"judged item count {judged_total} disagrees with planned slots {max_samples}",
+        )
+    if not is_captured_harness_version(harness_version):
+        errors.append("captured HLE harness_version is required for calibration exception")
+    tokens = judge_command.split() if isinstance(judge_command, str) else []
+    if len(tokens) < 2 or Path(tokens[1]).name != "run_judge_results.py":
+        errors.append("captured hle_command does not name run_judge_results.py")
+    if stderr_text is None:
+        errors.append("inventoried stderr.log is required to verify calibration exception markers")
+    else:
+        missing_markers = [
+            marker for marker in _HLE_SMALL_SLICE_CALIBRATION_MARKERS if marker not in stderr_text
+        ]
+        if missing_markers:
+            errors.append(
+                "inventoried stderr.log is missing required calibration traceback markers: "
+                + ", ".join(missing_markers),
+            )
+    return errors
+
+
 def parse_hle_official_score(
     *,
     eval_dir: Path,
@@ -955,37 +1147,22 @@ def parse_hle_official_score(
         try:
             if judged_dir_fd is not None and path == judged_path:
                 judged_fd = open_untrusted_regular_leaf(path.name, dir_fd=judged_dir_fd)
-                with os.fdopen(judged_fd, encoding="utf-8") as handle:
-                    parsed = json.load(handle)
+                with os.fdopen(judged_fd, "rb") as handle:
+                    raw = handle.read()
             else:
-                parsed = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                raw = path.read_bytes()
+        except OSError:
             continue
-        if isinstance(parsed, dict) and parsed:
-            correct = 0
-            total = 0
-            for row in parsed.values():
-                if not isinstance(row, dict):
-                    continue
-                judge = row.get("judge_response")
-                if not isinstance(judge, dict):
-                    # Missing judge response shrinks the denominator → reject.
-                    return None
-                answer = judge.get("correct")
-                # Official HLE judge literals are exactly "yes" / "no".
-                if answer not in ("yes", "no"):
-                    return None
-                total += 1
-                if answer == "yes":
-                    correct += 1
-            if total <= 0 or total != max_samples:
-                return None
-            return HleOfficialScore(
-                accuracy=correct / total,
-                correct=correct,
-                total=total,
-                source=str(resolved),
-            )
+        try:
+            decoded = decode_hle_judged_bytes(raw, max_samples=max_samples)
+        except BenchEvalError:
+            return None
+        return HleOfficialScore(
+            accuracy=decoded.accuracy,
+            correct=decoded.correct,
+            total=decoded.total,
+            source=str(resolved),
+        )
     return None
 
 
@@ -1520,7 +1697,11 @@ def run_hle_slice(
 
 __all__ = [
     "HLE_ADAPTER_ID",
+    "HLE_CALIBRATION_BIN_SIZE",
+    "HLE_POST_ARTIFACT_CALIBRATION_INTERPRETATION",
+    "HLE_SMALL_SLICE_CALIBRATION_MARKERS",
     "HleCliResult",
+    "HleDecodedJudgments",
     "HleHarnessPin",
     "HleInstanceOutcome",
     "HleOfficialScore",
@@ -1528,6 +1709,7 @@ __all__ = [
     "HleRunPaths",
     "build_hle_run_commands",
     "capture_hle_benchmark_identity",
+    "decode_hle_judged_bytes",
     "hle_datasets_cache_error",
     "hle_harness_version",
     "hle_output_stem",
@@ -1538,5 +1720,6 @@ __all__ = [
     "prepare_hle_work_dir",
     "remaining_timeout_sec",
     "run_hle_slice",
+    "validate_hle_calibration_exception_replay",
     "verify_hle_snapshot_files",
 ]

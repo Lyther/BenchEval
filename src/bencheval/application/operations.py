@@ -27,6 +27,7 @@ from bencheval.application.dto import (
     OperationalSummaryDTO,
     PlanPreviewDTO,
     PlanRequestDTO,
+    ProofExplanationDTO,
     ProofViewDTO,
     QualificationViewDTO,
     ReadinessItemDTO,
@@ -97,6 +98,7 @@ from bencheval.product_compare import (
 )
 from bencheval.proof_bundle import (
     default_proofs_dir,
+    explain_private_proof,
     export_private_proof,
     import_private_proof,
     inspect_private_proof,
@@ -1428,6 +1430,46 @@ class OperatorOperations:
             classification_reason=summary.classification_reason,
             verified=True,
             benchmark_id=summary.benchmark_id,
+        )
+
+    def proof_explain(self, path: Path, expected: str | None = None) -> ProofExplanationDTO:
+        symlink = _symlink_component(path)
+        if symlink is not None:
+            raise BenchEvalError(f"proof path contains a symlink component: {symlink}")
+        explained = explain_private_proof(path, expected_proof_id=expected)
+        return ProofExplanationDTO(
+            proof_id=explained.proof_id,
+            run_id=explained.run_id,
+            classification=explained.classification,
+            benchmark_id=explained.benchmark_id,
+            slice_id=explained.slice_id,
+            benchmark_version=explained.benchmark_version,
+            adapter_id=explained.adapter_id,
+            model_id=explained.model_id,
+            effective_model_id=explained.effective_model_id,
+            judge_model_id=explained.judge_model_id,
+            effective_judge_model_id=explained.effective_judge_model_id,
+            interpretation_label=explained.interpretation_label,
+            scoring_authority=explained.scoring_authority,
+            evidence_shape=explained.evidence_shape,
+            score_status=explained.score_status,
+            unit=explained.unit,
+            planned_slots=explained.planned_slots,
+            native_correct=explained.native_correct,
+            native_total=explained.native_total,
+            native_accuracy=explained.native_accuracy,
+            whole_slice_outcome=explained.whole_slice_outcome,
+            observed_coverage=dict(explained.observed_coverage),
+            protocol_capture=dict(explained.protocol_capture),
+            source_artifact_relpath=explained.source_artifact_relpath,
+            source_artifact_sha256=explained.source_artifact_sha256,
+            stderr_artifact_relpath=explained.stderr_artifact_relpath,
+            stderr_artifact_sha256=explained.stderr_artifact_sha256,
+            failure_classes=explained.failure_classes,
+            caveats=explained.caveats,
+            reason_codes=explained.reason_codes,
+            limitations=explained.limitations,
+            summary_line=explained.summary_line,
         )
 
     def proof_import(self, path: Path, store: Path | None = None) -> ProofViewDTO:

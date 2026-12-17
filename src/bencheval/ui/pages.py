@@ -843,16 +843,39 @@ def proofs_page() -> None:
         {"name": "verified", "label": "Integrity", "field": "verified"},
     ]
     ui.table(columns=columns, rows=rows, row_key="proof_id", pagination=20).classes("w-full")
-    with ui.expansion("Verify or import proof", icon="verified_user").classes(
+    proof_by_id = {row.proof_id: row for row in proofs}
+    with ui.expansion("Explain, verify, or import proof", icon="verified_user", value=True).classes(
         "be-card w-full mt-5 p-2"
     ):
+        if proof_by_id:
+            selected_proof = ui.select(
+                {
+                    pid: f"{row.benchmark_id or 'unknown'} · {row.run_id} · {pid[:19]}…"
+                    for pid, row in proof_by_id.items()
+                },
+                label="Select inventoried proof (optional)",
+            ).classes("w-full")
+        else:
+            selected_proof = None
         source = ui.input("Proof directory or archive").classes("w-full")
         expected = ui.input("Expected sha256 proof ID (optional)").classes("w-full")
         store = ui.input("Store root (optional)", value=str(default_proofs_dir())).classes("w-full")
+        if selected_proof is not None:
+
+            def _sync_selected_proof() -> None:
+                pid = selected_proof.value
+                if isinstance(pid, str) and pid in proof_by_id:
+                    chosen = proof_by_id[pid]
+                    source.value = chosen.path
+                    expected.value = chosen.proof_id
+
+            selected_proof.on_value_change(lambda _: _sync_selected_proof())
+        explain_summary = ui.label("").classes("text-sm font-medium mt-2")
         _, result = _json_panel("Proof operation")
 
         def verify_action() -> None:
             try:
+                explain_summary.text = ""
                 _set_json(
                     result,
                     OPS.proof_verify(
@@ -862,13 +885,29 @@ def proofs_page() -> None:
             except (BenchEvalError, OSError, ValueError) as exc:
                 _notify_error(exc)
 
+        def explain_action() -> None:
+            try:
+                explained = OPS.proof_explain(
+                    Path(str(source.value)), str(expected.value) if expected.value else None
+                )
+                explain_summary.text = (
+                    f"{explained.score_status.upper()}: {explained.summary_line} "
+                    f"(whole slice: {explained.whole_slice_outcome})"
+                )
+                _set_json(result, explained)
+            except (BenchEvalError, OSError, ValueError) as exc:
+                explain_summary.text = ""
+                _notify_error(exc)
+
         def import_action() -> None:
             try:
+                explain_summary.text = ""
                 _set_json(result, OPS.proof_import(Path(str(source.value)), Path(str(store.value))))
             except (BenchEvalError, OSError, ValueError) as exc:
                 _notify_error(exc)
 
         with ui.row().classes("gap-3"):
+            ui.button("Explain proof", on_click=explain_action).props("color=primary")
             ui.button("Verify", on_click=verify_action).props("color=teal")
             ui.button("Import permanent proof", on_click=import_action).props("color=orange")
         ui.label(

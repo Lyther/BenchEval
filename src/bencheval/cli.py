@@ -460,6 +460,14 @@ def _proof_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _proof_explain(args: argparse.Namespace) -> int:
+    from bencheval.proof_bundle import explain_private_proof
+
+    explained = explain_private_proof(Path(args.path), expected_proof_id=args.expected)
+    sys.stdout.write(json.dumps(explained.to_dict(), indent=2, sort_keys=True) + "\n")
+    return 0
+
+
 def _proof_import(args: argparse.Namespace) -> int:
     from bencheval.proof_bundle import default_proofs_dir, import_private_proof
 
@@ -1210,7 +1218,7 @@ def _build_parser() -> argparse.ArgumentParser:
     export_run.add_argument("--compare-report", default=None, type=Path)
     export_run.set_defaults(handler=_export_run_bundle)
 
-    proof = sub.add_parser("proof", help="Export, verify, or import a private proof")
+    proof = sub.add_parser("proof", help="Export, verify, explain, or import a private proof")
     proof_sub = proof.add_subparsers(dest="proof_command", required=True)
     proof_export = proof_sub.add_parser("export", help="Export a private_proof_v1 directory")
     proof_export.add_argument("--run-id", required=True)
@@ -1224,6 +1232,13 @@ def _build_parser() -> argparse.ArgumentParser:
     proof_verify.add_argument("path")
     proof_verify.add_argument("--expected", default=None)
     proof_verify.set_defaults(handler=_proof_verify)
+    proof_explain = proof_sub.add_parser(
+        "explain",
+        help="Verify a private_proof_v1 directory and explain its native score offline",
+    )
+    proof_explain.add_argument("path")
+    proof_explain.add_argument("--expected", default=None)
+    proof_explain.set_defaults(handler=_proof_explain)
     proof_import = proof_sub.add_parser("import", help="Verify and install a private proof")
     proof_import.add_argument("path")
     proof_import.add_argument("--store", default=None)

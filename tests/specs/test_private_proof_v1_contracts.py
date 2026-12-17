@@ -43,6 +43,7 @@ from bencheval.proof_bundle import (
     InventoryEntry,
     _canonical_inventory_bytes,
     _write_inventory,
+    explain_private_proof,
     export_private_proof,
     import_private_proof,
     verify_private_proof,
@@ -967,3 +968,564 @@ def test_import_reverifies_the_exact_copied_snapshot(
     monkeypatch.setattr("bencheval.proof_bundle.shutil.copytree", mutate_then_copy)
     with pytest.raises(BenchEvalError, match=r"digest|private_proof|proof"):
         import_private_proof(exported.root, store_root=tmp_path / "store")
+
+
+# --- SV1.3 verified offline proof explain contracts ---------------------------
+
+_HLE_CAL_STDERR = (
+    "Traceback (most recent call last):\n"
+    '  File "/opt/hle/hle_eval/run_judge_results.py", line 142, in dump_metrics\n'
+    "    ece = calib_err(confidence, correct, p='2', beta=100)\n"
+    '  File "/opt/hle/hle_eval/run_judge_results.py", line 78, in calib_err\n'
+    "    bins[-1] += 1\n"
+    "IndexError: list index out of range\n"
+)
+
+
+def _rebuild_consistent_proof_inventory(proof_root: Path) -> str:
+    """Rebuild canonical inventory.json after mutating a disposable proof copy."""
+    _write_inventory(proof_root)
+    return verify_private_proof(proof_root)
+
+
+def _export_hle_scored_proof(
+    root: Path,
+    *,
+    run_id: str,
+    judged_raw: bytes,
+    correct: int,
+    total: int,
+    returncode: int = 1,
+    stderr_text: str = _HLE_CAL_STDERR,
+    judge_exit_interpretation: str | None = "known_post_artifact_small_slice_calibration_failure",
+    hle_command: str = (
+        "/usr/bin/python3 /opt/hle/hle_eval/run_judge_results.py --dataset cais/hle --num_workers 2"
+    ),
+) -> tuple[Path, str]:
+    plan = plan_control_plane(
+        benchmark_id="hle",
+        slice_id="smoke",
+        runtime_id=None,
+        model_id="gpt-5.2-2025-12-11",
+    )
+    raw = root / "raw"
+    work = raw / "hle-work"
+    work.mkdir(parents=True)
+    judged_path = work / f"judged_hle_{run_id}.json.json"
+    judged_path.write_bytes(judged_raw)
+    stdout_path = raw / "stdout.log"
+    stderr_path = raw / "stderr.log"
+    stdout_path.write_text("judge stdout\n", encoding="utf-8")
+    stderr_path.write_text(stderr_text, encoding="utf-8")
+    (raw / "run-plan.json").write_text(plan.model_dump_json() + "\n", encoding="utf-8")
+
+    accuracy = correct / total
+    primary_pass = correct == total
+    native: dict[str, object] = {
+        "returncode": returncode,
+        "planned_sample_slots": len(plan.instances),
+        "effective_model_id": plan.model_id,
+        "judge_model_id": plan.judge_model_id,
+        "accuracy": accuracy,
+        "correct": correct,
+        "total": total,
+        "score_source": "/host/private/secret-path/judged.json",
+        "work_dir": "/host/private/secret-path/work",
+        "cost_basis": "unmeasured_no_provider_metering",
+    }
+    meta: dict[str, str] = {
+        "adapter_id": "hle",
+        "harness_kind": "hle-native",
+        "hle_command": hle_command,
+        "interpretation": "adapter_smoke",
+        "score_source": "official",
+        "evidence_shape": "aggregate_slice",
+        "effective_model_id": plan.model_id,
+        "judge_model_id": str(plan.judge_model_id),
+        "hle_dataset": "cais/hle",
+        "harness_version": "hle@73ae974b1844c3ffa64c3f4343d9f1f259575700+scripts-f4140a1479c381b8",
+        "benchmark_version": str(plan.benchmark_version),
+    }
+    if judge_exit_interpretation is not None:
+        native["judge_exit_interpretation"] = judge_exit_interpretation
+        meta["judge_exit_interpretation"] = judge_exit_interpretation
+
+    record = EvidenceRecord(
+        run_id=run_id,
+        task_id="hle-smoke-aggregate",
+        instance_id="hle-smoke-aggregate",
+        benchmark_id=plan.benchmark_id,
+        slice_id=plan.slice_id,
+        benchmark_version=plan.benchmark_version,
+        adapter_id=plan.adapter_id,
+        harness_kind=plan.harness_kind,
+        provider_id=plan.provider_id,
+        model_id=plan.model_id,
+        judge_model_id=plan.judge_model_id,
+        execution_profile="E3",
+        backend="inspect",
+        primary_pass=primary_pass,
+        partial_score=accuracy,
+        cost_usd=0.0,
+        latency_sec=12.5,
+        failure_class=None if primary_pass else "model_wrong_solution",
+        failure_labels=[] if primary_pass else ["model_wrong_solution"],
+        interpretation_label="adapter_smoke",
+        verifier_integrity_label="native",
+        counts_toward_pass_at_k=True,
+        artifact_paths=[
+            str(judged_path.relative_to(raw)),
+            "stdout.log",
+            "stderr.log",
+        ],
+        verifier_log_path=str(judged_path.relative_to(raw)),
+        native_score=native,
+        adapter_metadata=meta,
+        created_at=_TS,
+    )
+    ev_path = root / "evidence.jsonl"
+    JsonlEvidenceSink().append_jsonl(ev_path, record)
+    manifest = root / "runs.jsonl"
+    append_live_run(
+        manifest,
+        LiveRunRecord(
+            run_id=run_id,
+            host="dev-box-cpu",
+            benchmark=plan.benchmark_id,
+            slice_id=plan.slice_id,
+            runtime=None,
+            model_id=plan.model_id,
+            evidence_path=str(ev_path),
+            status="completed",
+            generated_at=_TS,
+        ),
+    )
+    exported = export_private_proof(
+        run_id=run_id,
+        evidence_path=ev_path,
+        artifacts_dir=raw,
+        manifest_path=manifest,
+        output_dir=root / "proof",
+    )
+    return exported.root, exported.proof_id
+
+
+def _export_hle_prelaunch_proof(root: Path, *, run_id: str) -> tuple[Path, str]:
+    plan = plan_control_plane(
+        benchmark_id="hle",
+        slice_id="smoke",
+        runtime_id=None,
+        model_id="gpt-5.2-2025-12-11",
+    )
+    raw = root / "raw"
+    raw.mkdir(parents=True)
+    (raw / "adapter_failure.json").write_text(
+        json.dumps({"error": "dataset cache missing", "failure_class": "runtime_config_drift"})
+        + "\n",
+        encoding="utf-8",
+    )
+    (raw / "run-plan.json").write_text(plan.model_dump_json() + "\n", encoding="utf-8")
+    ev_path = root / "evidence.jsonl"
+    for inst in plan.instances:
+        JsonlEvidenceSink().append_jsonl(
+            ev_path,
+            EvidenceRecord(
+                run_id=run_id,
+                task_id=inst.instance_id,
+                instance_id=inst.instance_id,
+                benchmark_id=plan.benchmark_id,
+                slice_id=plan.slice_id,
+                benchmark_version="provisional:hle/cais",
+                adapter_id=plan.adapter_id,
+                harness_kind=plan.harness_kind,
+                provider_id=plan.provider_id,
+                model_id=plan.model_id,
+                judge_model_id=plan.judge_model_id,
+                execution_profile="E3",
+                backend="inspect",
+                primary_pass=False,
+                partial_score=0.0,
+                cost_usd=0.0,
+                latency_sec=0.1,
+                failure_class="runtime_config_drift",
+                failure_labels=["runtime_config_drift"],
+                interpretation_label="adapter_smoke",
+                verifier_integrity_label=None,
+                counts_toward_pass_at_k=False,
+                artifact_paths=[],
+                verifier_log_path="adapter_failure.json",
+                native_score=None,
+                adapter_metadata={"adapter_id": "hle"},
+                created_at=_TS,
+            ),
+        )
+    manifest = root / "runs.jsonl"
+    append_live_run(
+        manifest,
+        LiveRunRecord(
+            run_id=run_id,
+            host="dev-box-cpu",
+            benchmark=plan.benchmark_id,
+            slice_id=plan.slice_id,
+            runtime=None,
+            model_id=plan.model_id,
+            evidence_path=str(ev_path),
+            status="failed",
+            generated_at=_TS,
+        ),
+    )
+    exported = export_private_proof(
+        run_id=run_id,
+        evidence_path=ev_path,
+        artifacts_dir=raw,
+        manifest_path=manifest,
+        output_dir=root / "proof",
+    )
+    return exported.root, exported.proof_id
+
+
+def test_sv13_proof_explain_hle_verified_relocated_and_no_text_leak(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    judged = json.dumps(
+        {
+            "q-alpha": {
+                "response": "SECRET_MODEL_ANSWER_ALPHA",
+                "usage": {"prompt_tokens": 100, "completion_tokens": 42, "total_tokens": 142},
+                "judge_response": {
+                    "correct": "yes",
+                    "reasoning": "SECRET_JUDGE_RATIONALE_ALPHA",
+                },
+            },
+            "q-beta": {
+                "response": "   ",
+                "usage": {"prompt_tokens": 80, "completion_tokens": 0, "total_tokens": 80},
+                "judge_response": {
+                    "correct": "no",
+                    "reasoning": "SECRET_JUDGE_RATIONALE_BETA",
+                },
+            },
+        },
+    ).encode("utf-8")
+    proof_root, proof_id = _export_hle_scored_proof(
+        tmp_path / "src",
+        run_id="run-sv13-hle-a",
+        judged_raw=judged,
+        correct=1,
+        total=2,
+    )
+    relocated = tmp_path / "relocated-proof"
+    shutil.copytree(proof_root, relocated)
+    shutil.rmtree(tmp_path / "src")
+
+    explained = explain_private_proof(relocated, expected_proof_id=proof_id)
+    assert explained.proof_id == proof_id
+    assert explained.score_status == "verified"
+    assert explained.unit == "judgments"
+    assert (explained.native_correct, explained.native_total) == (1, 2)
+    assert explained.native_accuracy == pytest.approx(0.5)
+    assert explained.whole_slice_outcome == "failed"
+    assert explained.observed_coverage["planned_sample_slots"] == 2
+    assert explained.observed_coverage["planned_item_identity"] == "unknown_limit_slots"
+    assert explained.observed_coverage["observed_native_ids_count"] == 2
+    assert explained.observed_coverage["non_empty_response_count"] == 1
+    assert explained.observed_coverage["empty_or_whitespace_response_count"] == 1
+    assert explained.observed_coverage["missing_response_count"] == 0
+    assert explained.observed_coverage["usable_usage_row_count"] == 2
+    assert explained.observed_coverage["total_completion_tokens"] == 42
+    assert explained.protocol_capture["calibration_exception_verified"] is True
+    assert explained.protocol_capture["requested_max_completion_tokens"] is None
+    assert (
+        explained.protocol_capture["requested_max_completion_tokens_status"]
+        == "unknown_not_captured"
+    )
+    assert explained.protocol_capture["stderr_scope_note"] is not None
+    assert explained.source_artifact_sha256 is not None
+    assert explained.stderr_artifact_sha256 is not None
+
+    rc = main(["proof", "explain", str(relocated), "--expected", proof_id])
+    assert rc == 0
+    out = capsys.readouterr().out
+    payload = json.loads(out)
+    assert payload["score_status"] == "verified"
+    assert payload["native_correct"] == 1
+    assert payload["native_total"] == 2
+    for forbidden in (
+        "SECRET_MODEL_ANSWER_ALPHA",
+        "SECRET_JUDGE_RATIONALE_ALPHA",
+        "SECRET_JUDGE_RATIONALE_BETA",
+        "/host/private/secret-path",
+    ):
+        assert forbidden not in out
+
+
+def test_sv13_proof_explain_hle_prelaunch_unavailable(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    proof_root, proof_id = _export_hle_prelaunch_proof(
+        tmp_path / "src-c",
+        run_id="run-sv13-hle-c",
+    )
+    rc = main(["proof", "explain", str(proof_root), "--expected", proof_id])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["score_status"] == "unavailable"
+    assert payload["whole_slice_outcome"] == "no_verdict"
+    assert payload["planned_slots"] == 2
+    assert payload["native_correct"] is None
+    assert payload["native_total"] is None
+    assert "runtime_config_drift" in payload["failure_classes"]
+    assert payload["observed_coverage"]["observed_native_ids_count"] == 0
+
+
+def test_sv13_proof_explain_rejects_wrong_expected_digest_and_missing_artifact(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    judged = json.dumps(
+        {
+            "q1": {"response": "ans1", "judge_response": {"correct": "no"}},
+            "q2": {"response": "ans2", "judge_response": {"correct": "no"}},
+        },
+    ).encode("utf-8")
+    proof_root, proof_id = _export_hle_scored_proof(
+        tmp_path / "src-b",
+        run_id="run-sv13-hle-b",
+        judged_raw=judged,
+        correct=0,
+        total=2,
+    )
+    wrong_id = "sha256:" + ("0" * 64)
+    rc = main(["proof", "explain", str(proof_root), "--expected", wrong_id])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out == ""
+
+    # Delete referenced judged artifact -> verification and explanation must fail.
+    vpath = read_evidence_jsonl(proof_root / "evidence.jsonl")[0].verifier_log_path
+    assert vpath is not None
+    (proof_root / vpath).unlink()
+    with pytest.raises(BenchEvalError, match=r"mismatch|missing|inventoried"):
+        explain_private_proof(proof_root, expected_proof_id=proof_id)
+
+
+def test_sv13_proof_explain_rejects_duplicate_json_keys_with_consistent_inventory(
+    tmp_path: Path,
+) -> None:
+    judged = (
+        b'{"q1": {"response": "a", "judge_response": {"correct": "yes"}}, '
+        b'"q1": {"response": "b", "judge_response": {"correct": "no"}}, '
+        b'"q2": {"response": "c", "judge_response": {"correct": "yes"}}}'
+    )
+    proof_root, _ = _export_hle_scored_proof(
+        tmp_path / "src-dup",
+        run_id="run-sv13-hle-dup",
+        judged_raw=judged,
+        correct=1,
+        total=2,
+    )
+    with pytest.raises(BenchEvalError, match=r"duplicate JSON key"):
+        explain_private_proof(proof_root)
+
+
+def test_sv13_proof_explain_rejects_conflicting_totals_with_consistent_inventory(
+    tmp_path: Path,
+) -> None:
+    judged = json.dumps(
+        {
+            "q1": {"response": "a", "judge_response": {"correct": "yes"}},
+            "q2": {"response": "b", "judge_response": {"correct": "no"}},
+        },
+    ).encode("utf-8")
+    proof_root, _ = _export_hle_scored_proof(
+        tmp_path / "src-conflict",
+        run_id="run-sv13-hle-conflict",
+        judged_raw=judged,
+        correct=1,
+        total=2,
+    )
+    # Tamper judged artifact to 2/2 while keeping evidence.jsonl at 1/2, then rebuild inventory.
+    vpath = read_evidence_jsonl(proof_root / "evidence.jsonl")[0].verifier_log_path
+    assert vpath is not None
+    (proof_root / vpath).write_text(
+        json.dumps(
+            {
+                "q1": {"response": "a", "judge_response": {"correct": "yes"}},
+                "q2": {"response": "b", "judge_response": {"correct": "yes"}},
+            },
+        ),
+        encoding="utf-8",
+    )
+    rebuilt_id = _rebuild_consistent_proof_inventory(proof_root)
+    with pytest.raises(BenchEvalError, match=r"correct count.*disagrees"):
+        explain_private_proof(proof_root, expected_proof_id=rebuilt_id)
+
+
+def test_sv13_proof_explain_invalidates_when_calibration_marker_removed_or_judge_unrelated(
+    tmp_path: Path,
+) -> None:
+    judged = json.dumps(
+        {
+            "q1": {"response": "a", "judge_response": {"correct": "yes"}},
+            "q2": {"response": "b", "judge_response": {"correct": "no"}},
+        },
+    ).encode("utf-8")
+    proof_root, _ = _export_hle_scored_proof(
+        tmp_path / "src-cal",
+        run_id="run-sv13-hle-cal",
+        judged_raw=judged,
+        correct=1,
+        total=2,
+        returncode=1,
+        stderr_text=_HLE_CAL_STDERR,
+    )
+    assert explain_private_proof(proof_root).protocol_capture["calibration_exception_verified"]
+
+    # Remove ONE required marker (`bins[-1]`) and rebuild a consistent inventory.
+    stderr_file = proof_root / "artifacts" / "raw" / "stderr.log"
+    stderr_file.write_text(
+        _HLE_CAL_STDERR.replace("bins[-1]", "bins_removed"),
+        encoding="utf-8",
+    )
+    rebuilt_id = _rebuild_consistent_proof_inventory(proof_root)
+    with pytest.raises(BenchEvalError, match=r"missing required calibration traceback markers"):
+        explain_private_proof(proof_root, expected_proof_id=rebuilt_id)
+
+    # Unrelated failed judge (nonzero exit without calibration exception, claiming score).
+    unrelated_root, unrelated_id = _export_hle_scored_proof(
+        tmp_path / "src-unrelated",
+        run_id="run-sv13-hle-unrelated",
+        judged_raw=judged,
+        correct=1,
+        total=2,
+        returncode=1,
+        stderr_text="RuntimeError: upstream judge HTTP 500\n",
+        judge_exit_interpretation=None,
+    )
+    with pytest.raises(BenchEvalError, match=r"calibration exception"):
+        explain_private_proof(unrelated_root, expected_proof_id=unrelated_id)
+
+
+def test_sv13_proof_explain_refuses_unsupported_gpqa_leaving_verify_intact(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    plan = plan_control_plane(
+        benchmark_id="gpqa-diamond",
+        slice_id="smoke",
+        runtime_id=None,
+        model_id="kimi-k2.7-code",
+    )
+    raw = tmp_path / "raw"
+    raw.mkdir(parents=True)
+    (raw / "gpqa-official-log.json").write_text('{"status": "success"}\n', encoding="utf-8")
+    (raw / "run-plan.json").write_text(plan.model_dump_json() + "\n", encoding="utf-8")
+    ev_path = tmp_path / "gpqa.jsonl"
+    JsonlEvidenceSink().append_jsonl(
+        ev_path,
+        EvidenceRecord(
+            run_id="run-sv13-gpqa",
+            task_id="gpqa-diamond-smoke-aggregate",
+            instance_id="gpqa-diamond-smoke-aggregate",
+            benchmark_id=plan.benchmark_id,
+            slice_id=plan.slice_id,
+            benchmark_version=plan.benchmark_version,
+            adapter_id=plan.adapter_id,
+            harness_kind=plan.harness_kind,
+            provider_id=plan.provider_id,
+            model_id=plan.model_id,
+            execution_profile="E3",
+            backend="inspect",
+            primary_pass=True,
+            partial_score=1.0,
+            cost_usd=0.0,
+            latency_sec=8.0,
+            interpretation_label="adapter_smoke",
+            verifier_integrity_label="native",
+            counts_toward_pass_at_k=True,
+            artifact_paths=["gpqa-official-log.json"],
+            verifier_log_path="gpqa-official-log.json",
+            native_score={
+                "returncode": 0,
+                "planned_sample_slots": 2,
+                "accuracy": 1.0,
+                "correct": 8,
+                "total": 8,
+                "unique_samples": 2,
+                "epochs": 4,
+            },
+            adapter_metadata={"adapter_id": "gpqa", "evidence_shape": "aggregate_slice"},
+            created_at=_TS,
+        ),
+    )
+    manifest = tmp_path / "runs.jsonl"
+    append_live_run(
+        manifest,
+        LiveRunRecord(
+            run_id="run-sv13-gpqa",
+            host="dev-box-cpu",
+            benchmark=plan.benchmark_id,
+            slice_id=plan.slice_id,
+            runtime=None,
+            model_id=plan.model_id,
+            evidence_path=str(ev_path),
+            status="completed",
+            generated_at=_TS,
+        ),
+    )
+    exported = export_private_proof(
+        run_id="run-sv13-gpqa",
+        evidence_path=ev_path,
+        artifacts_dir=raw,
+        manifest_path=manifest,
+        output_dir=tmp_path / "gpqa-proof",
+    )
+    # Ordinary proof verify still passes.
+    assert verify_private_proof(exported.root, expected_proof_id=exported.proof_id) == (
+        exported.proof_id
+    )
+    # proof explain refuses unsupported GPQA cleanly with exit 1 and no stdout payload.
+    rc = main(["proof", "explain", str(exported.root), "--expected", exported.proof_id])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out == ""
+    assert "not supported for adapter 'gpqa'" in captured.err
+
+
+def test_sv13_parse_hle_official_score_rejects_duplicate_json_keys(tmp_path: Path) -> None:
+    from bencheval.hle_adapter import parse_hle_official_score
+
+    judged = tmp_path / "judged_hle_dup.json"
+    judged.write_bytes(
+        b'{"q1": {"judge_response": {"correct": "yes"}}, '
+        b'"q1": {"judge_response": {"correct": "no"}}, '
+        b'"q2": {"judge_response": {"correct": "yes"}}}',
+    )
+    assert (
+        parse_hle_official_score(
+            eval_dir=tmp_path,
+            model_id="gpt-5.2-2025-12-11",
+            judge_stdout="",
+            max_samples=2,
+            work_dir=tmp_path,
+            judged_path=judged,
+        )
+        is None
+    )
+
+
+def test_sv13_proof_explain_rejects_legacy_proof_without_run_plan(tmp_path: Path) -> None:
+    source = _write_source(tmp_path / "legacy-src", with_plan=False)
+    exported = export_private_proof(
+        run_id=_RUN_ID,
+        evidence_path=source["evidence"],
+        artifacts_dir=source["raw"],
+        manifest_path=source["manifest"],
+        output_dir=tmp_path / "legacy-proof",
+    )
+    assert exported.classification == "legacy_unverifiable"
+    assert verify_private_proof(exported.root) == exported.proof_id
+    with pytest.raises(BenchEvalError, match=r"legacy_unverifiable|complete proof"):
+        explain_private_proof(exported.root)

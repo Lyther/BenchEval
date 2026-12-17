@@ -235,6 +235,41 @@ class ProofViewDTO(ViewDTO):
     benchmark_id: str | None = None
 
 
+class ProofExplanationDTO(ViewDTO):
+    proof_id: str
+    run_id: str
+    classification: str
+    benchmark_id: str
+    slice_id: str
+    benchmark_version: str | None = None
+    adapter_id: str
+    model_id: str
+    effective_model_id: str | None = None
+    judge_model_id: str | None = None
+    effective_judge_model_id: str | None = None
+    interpretation_label: str | None = None
+    scoring_authority: str
+    evidence_shape: str
+    score_status: Literal["verified", "unavailable"]
+    unit: str
+    planned_slots: int
+    native_correct: int | None = None
+    native_total: int | None = None
+    native_accuracy: float | None = None
+    whole_slice_outcome: Literal["passed", "failed", "no_verdict"]
+    observed_coverage: dict[str, object]
+    protocol_capture: dict[str, object]
+    source_artifact_relpath: str | None = None
+    source_artifact_sha256: str | None = None
+    stderr_artifact_relpath: str | None = None
+    stderr_artifact_sha256: str | None = None
+    failure_classes: tuple[str, ...] = ()
+    caveats: tuple[str, ...] = ()
+    reason_codes: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = ()
+    summary_line: str = ""
+
+
 class ReadinessItemDTO(ViewDTO):
     benchmark_id: str
     executable: bool

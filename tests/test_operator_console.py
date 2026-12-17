@@ -633,3 +633,35 @@ def test_sv1_console_run_detail_surfaces_native_units_for_hle_and_gpqa(tmp_path:
     assert ns_c.whole_slice_outcome == "no_verdict"
     assert ns_c.planned_slots == 2
     assert "Unavailable" in ns_c.summary_line
+
+
+def test_sv13_console_proof_explain_binds_expected_and_refuses_symlinks(tmp_path: Path) -> None:
+    import json
+
+    from tests.specs.test_private_proof_v1_contracts import _export_hle_scored_proof
+
+    judged = json.dumps(
+        {
+            "q1": {"response": "ok", "judge_response": {"correct": "yes"}},
+            "q2": {"response": "", "judge_response": {"correct": "no"}},
+        },
+    ).encode("utf-8")
+    proof_root, proof_id = _export_hle_scored_proof(
+        tmp_path / "src",
+        run_id="run-console-explain-1",
+        judged_raw=judged,
+        correct=1,
+        total=2,
+    )
+    ops = OperatorOperations()
+    dto = ops.proof_explain(proof_root, expected=proof_id)
+    assert dto.proof_id == proof_id
+    assert dto.score_status == "verified"
+    assert (dto.native_correct, dto.native_total) == (1, 2)
+    assert dto.observed_coverage["empty_or_whitespace_response_count"] == 1
+    assert "1/2 judgments (50.00%)" in dto.summary_line
+
+    link = tmp_path / "proof-link"
+    link.symlink_to(proof_root)
+    with pytest.raises(BenchEvalError, match="symlink"):
+        ops.proof_explain(link, expected=proof_id)

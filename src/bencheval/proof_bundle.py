@@ -22,8 +22,19 @@ from typing import Literal
 from pydantic import ValidationError
 
 from bencheval.domain import RunPlan
-from bencheval.evidence import EvidenceRecord, parse_evidence_jsonl, read_evidence_jsonl
+from bencheval.evidence import (
+    EvidenceRecord,
+    eligible_for_pass_at_k,
+    parse_evidence_jsonl,
+    read_evidence_jsonl,
+)
 from bencheval.exceptions import BenchEvalError
+from bencheval.hle_adapter import (
+    HLE_ADAPTER_ID,
+    HleDecodedJudgments,
+    decode_hle_judged_bytes,
+    validate_hle_calibration_exception_replay,
+)
 from bencheval.live_run_manifest import (
     LiveRunProjection,
     LiveRunRecord,
@@ -38,6 +49,7 @@ from bencheval.run_isolation import (
     open_owned_dir_fd,
     open_untrusted_regular_leaf,
 )
+from bencheval.score_summary import format_native_score_line, summarize_native_scores
 
 PROOF_SCHEMA = "private_proof_v1"
 INVENTORY_SCHEMA = "private_proof_inventory_v1"
@@ -844,17 +856,25 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def load_verified_proof_inputs(root: Path, *, require_complete: bool) -> VerifiedProofInputs:
+def load_verified_proof_inputs(
+    root: Path,
+    *,
+    require_complete: bool,
+    expected_proof_id: str | None = None,
+) -> VerifiedProofInputs:
     """Verify ``root`` then load its evidence and plan from inventory-bound bytes."""
     proof_root = root.resolve()
-    proof_id = verify_private_proof(proof_root)
+    proof_id = verify_private_proof(proof_root, expected_proof_id=expected_proof_id)
     try:
         dir_fd = os.open(proof_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as e:
         raise BenchEvalError(f"cannot hold proof root {proof_root}: {e}") from e
     try:
         inventory_raw = _read_verified_leaf(dir_fd, "inventory.json", None)
-        if f"{PROOF_ID_PREFIX}{_sha256_bytes(inventory_raw)}" != proof_id:
+        rechecked_id = f"{PROOF_ID_PREFIX}{_sha256_bytes(inventory_raw)}"
+        if rechecked_id != proof_id or (
+            expected_proof_id is not None and rechecked_id != expected_proof_id
+        ):
             raise BenchEvalError("proof inventory changed after verification")
         entries = {entry.path: entry for entry in _parse_inventory(inventory_raw)}
         meta_raw = _read_verified_leaf(dir_fd, "proof.json", entries["proof.json"])
@@ -912,6 +932,495 @@ def load_verified_proof_inputs(root: Path, *, require_complete: bool) -> Verifie
         variant_derived_files=derived_files,
         registration_manifest=registration_raw,
     )
+
+
+_LIMIT_SLOT_RE = re.compile(r"^limit-\d+$")
+_EXPLAIN_ACCURACY_TOL = 1e-9
+_EXPLAIN_LIMITATIONS = (
+    "Verification establishes agreement between the retained evidence and the inventoried "
+    "authority bytes inside this private proof.",
+    "It does not authenticate the producer, certify task or answer-key quality, or grant "
+    "admission or model-ranking rights.",
+)
+_STDERR_COMBINED_SCOPE_NOTE = (
+    "Inventoried stderr.log combines prediction and judge phases; this check verifies "
+    "consistency with the recorded post-artifact small-slice calibration exception and "
+    "cannot independently reconstruct process history."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ProofExplanation:
+    """Verified, text-free offline explanation of one complete ``private_proof_v1``."""
+
+    proof_id: str
+    run_id: str
+    classification: str
+    benchmark_id: str
+    slice_id: str
+    benchmark_version: str | None
+    adapter_id: str
+    model_id: str
+    effective_model_id: str | None
+    judge_model_id: str | None
+    effective_judge_model_id: str | None
+    interpretation_label: str | None
+    scoring_authority: str
+    evidence_shape: str
+    score_status: Literal["verified", "unavailable"]
+    unit: str
+    planned_slots: int
+    native_correct: int | None
+    native_total: int | None
+    native_accuracy: float | None
+    whole_slice_outcome: Literal["passed", "failed", "no_verdict"]
+    observed_coverage: dict[str, object]
+    protocol_capture: dict[str, object]
+    source_artifact_relpath: str | None
+    source_artifact_sha256: str | None
+    stderr_artifact_relpath: str | None
+    stderr_artifact_sha256: str | None
+    failure_classes: tuple[str, ...] = ()
+    caveats: tuple[str, ...] = ()
+    reason_codes: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = _EXPLAIN_LIMITATIONS
+    summary_line: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "proof_id": self.proof_id,
+            "run_id": self.run_id,
+            "classification": self.classification,
+            "benchmark_id": self.benchmark_id,
+            "slice_id": self.slice_id,
+            "benchmark_version": self.benchmark_version,
+            "adapter_id": self.adapter_id,
+            "model_id": self.model_id,
+            "effective_model_id": self.effective_model_id,
+            "judge_model_id": self.judge_model_id,
+            "effective_judge_model_id": self.effective_judge_model_id,
+            "interpretation_label": self.interpretation_label,
+            "scoring_authority": self.scoring_authority,
+            "evidence_shape": self.evidence_shape,
+            "score_status": self.score_status,
+            "unit": self.unit,
+            "planned_slots": self.planned_slots,
+            "native_correct": self.native_correct,
+            "native_total": self.native_total,
+            "native_accuracy": self.native_accuracy,
+            "whole_slice_outcome": self.whole_slice_outcome,
+            "observed_coverage": dict(self.observed_coverage),
+            "protocol_capture": dict(self.protocol_capture),
+            "source_artifact_relpath": self.source_artifact_relpath,
+            "source_artifact_sha256": self.source_artifact_sha256,
+            "stderr_artifact_relpath": self.stderr_artifact_relpath,
+            "stderr_artifact_sha256": self.stderr_artifact_sha256,
+            "failure_classes": list(self.failure_classes),
+            "caveats": list(self.caveats),
+            "reason_codes": list(self.reason_codes),
+            "limitations": list(self.limitations),
+            "summary_line": self.summary_line,
+        }
+
+
+def _hle_record_claims_score(record: EvidenceRecord) -> bool:
+    native = record.native_score if isinstance(record.native_score, Mapping) else {}
+    meta = record.adapter_metadata if isinstance(record.adapter_metadata, Mapping) else {}
+    return bool(
+        any(key in native for key in ("accuracy", "correct", "total"))
+        or meta.get("score_source") == "official"
+        or meta.get("judge_exit_interpretation") is not None
+        or native.get("judge_exit_interpretation") is not None
+        or record.primary_pass
+        or eligible_for_pass_at_k(record)
+    )
+
+
+def _planned_item_identity_kind(plan: RunPlan) -> str:
+    if all(_LIMIT_SLOT_RE.match(inst.instance_id) for inst in plan.instances):
+        return "unknown_limit_slots"
+    return "declared_instance_ids"
+
+
+def _requested_hle_budget_info(
+    plan: RunPlan,
+    meta: Mapping[str, str],
+) -> tuple[int | None, str]:
+    plan_cap = getattr(plan, "max_completion_tokens", None)
+    meta_raw = meta.get("hle_requested_max_completion_tokens")
+    meta_cap: int | None = None
+    if meta_raw is not None:
+        try:
+            parsed = int(meta_raw)
+        except ValueError as exc:
+            raise BenchEvalError(
+                f"invalid adapter_metadata.hle_requested_max_completion_tokens: {meta_raw!r}",
+            ) from exc
+        if parsed <= 0:
+            raise BenchEvalError(
+                f"adapter_metadata.hle_requested_max_completion_tokens must be > 0, got {parsed}",
+            )
+        meta_cap = parsed
+    if plan_cap is not None and meta_cap is not None and plan_cap != meta_cap:
+        raise BenchEvalError(
+            f"plan.max_completion_tokens ({plan_cap}) disagrees with "
+            f"adapter_metadata.hle_requested_max_completion_tokens ({meta_cap})",
+        )
+    if meta_cap is not None:
+        return meta_cap, "captured_from_launch_and_plan" if plan_cap is not None else "captured"
+    if plan_cap is not None:
+        return plan_cap, "declared_in_plan_not_launched"
+    return None, "unknown_not_captured"
+
+
+def _optional_str_val(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def explain_private_proof(
+    root: Path,
+    *,
+    expected_proof_id: str | None = None,
+) -> ProofExplanation:
+    """Verify a copied private proof and explain its native score from inventoried bytes.
+
+    Currently supports complete HLE proofs (architecture §25.2). Reuses
+    ``verify_private_proof`` (without altering its verdict or bytes), binds any
+    ``expected_proof_id`` to the same held directory descriptor and inventory,
+    and reads only explicitly referenced inventoried artifacts on demand.
+    """
+    proof_root = root.resolve()
+    proof_id = verify_private_proof(proof_root, expected_proof_id=expected_proof_id)
+    try:
+        dir_fd = os.open(proof_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise BenchEvalError(f"cannot hold proof root {proof_root}: {exc}") from exc
+    try:
+        inventory_raw = _read_verified_leaf(dir_fd, "inventory.json", None)
+        rechecked_id = f"{PROOF_ID_PREFIX}{_sha256_bytes(inventory_raw)}"
+        if rechecked_id != proof_id or (
+            expected_proof_id is not None and rechecked_id != expected_proof_id
+        ):
+            raise BenchEvalError("proof inventory changed after verification")
+        entries = {entry.path: entry for entry in _parse_inventory(inventory_raw)}
+        meta_raw = _read_verified_leaf(dir_fd, "proof.json", entries["proof.json"])
+        meta = json.loads(meta_raw.decode("utf-8"))
+        classification = str(meta.get("classification"))
+        run_id = meta.get("run_id")
+        if not isinstance(run_id, str):
+            raise BenchEvalError("proof.json is missing run_id")
+        if classification != "complete":
+            raise BenchEvalError(
+                f"proof {proof_id} is {classification}; a complete proof with a captured "
+                "run plan is required for proof explain",
+            )
+        if "run-plan.json" not in entries:
+            raise BenchEvalError(f"complete proof {proof_id} is missing run-plan.json")
+        plan_raw = _read_verified_leaf(dir_fd, "run-plan.json", entries["run-plan.json"])
+        try:
+            plan = RunPlan.model_validate_json(plan_raw)
+        except ValidationError as exc:
+            raise BenchEvalError(f"proof run-plan.json is invalid: {exc}") from exc
+        if plan.adapter_id != HLE_ADAPTER_ID:
+            raise BenchEvalError(
+                f"proof explain is not supported for adapter {plan.adapter_id!r} "
+                "(currently supported: 'hle'); use `bencheval proof verify` and "
+                "`bencheval report` for recorded units",
+            )
+
+        evidence_raw = _read_verified_leaf(dir_fd, "evidence.jsonl", entries["evidence.jsonl"])
+        try:
+            evidence_text = evidence_raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise BenchEvalError(f"proof evidence.jsonl is not UTF-8: {exc}") from exc
+        records = parse_evidence_jsonl(evidence_text, source="evidence.jsonl")
+        if not records:
+            raise BenchEvalError("proof evidence.jsonl contains no records")
+
+        summaries = summarize_native_scores(records)
+        if len(summaries) != 1:
+            raise BenchEvalError(
+                f"expected a single run configuration in proof evidence, found {len(summaries)}",
+            )
+        summary = summaries[0]
+        if summary.score_status == "invalid_or_conflicting":
+            raise BenchEvalError(
+                "recorded evidence is inconsistent: " + ", ".join(summary.reason_codes),
+            )
+
+        planned_slots = len(plan.instances)
+        planned_id_kind = _planned_item_identity_kind(plan)
+
+        # Case 1: Complete proof of a failed / unscored HLE run (e.g. prelaunch drift C & D,
+        # or a clean unscored harness failure where no score was claimed).
+        if not any(_hle_record_claims_score(row) for row in records):
+            if summary.score_status != "unavailable":
+                raise BenchEvalError(
+                    f"unexpected score_status {summary.score_status!r} for unscored HLE proof",
+                )
+            first_meta = (
+                records[0].adapter_metadata
+                if isinstance(records[0].adapter_metadata, Mapping)
+                else {}
+            )
+            first_native = (
+                records[0].native_score if isinstance(records[0].native_score, Mapping) else {}
+            )
+            req_cap, req_cap_status = _requested_hle_budget_info(plan, first_meta)
+            raw_rc = first_native.get("returncode")
+            judge_rc = raw_rc if isinstance(raw_rc, int) and not isinstance(raw_rc, bool) else None
+            reasons = list(summary.reason_codes)
+            if judge_rc is not None and judge_rc != 0:
+                reasons.append("nonzero_judge_exit_unscored")
+            elif len(records) == planned_slots and not is_bound_aggregate_population(plan, records):
+                reasons.append("prelaunch_or_launch_failure")
+            return ProofExplanation(
+                proof_id=proof_id,
+                run_id=run_id,
+                classification=classification,
+                benchmark_id=plan.benchmark_id,
+                slice_id=plan.slice_id,
+                benchmark_version=summary.benchmark_version,
+                adapter_id=plan.adapter_id,
+                model_id=plan.model_id,
+                effective_model_id=_optional_str_val(first_meta.get("effective_model_id")),
+                judge_model_id=plan.judge_model_id,
+                effective_judge_model_id=_optional_str_val(
+                    first_meta.get("effective_judge_model_id"),
+                ),
+                interpretation_label=summary.interpretation_label,
+                scoring_authority=summary.scoring_authority,
+                evidence_shape=summary.evidence_shape,
+                score_status="unavailable",
+                unit="judgments",
+                planned_slots=planned_slots,
+                native_correct=None,
+                native_total=None,
+                native_accuracy=None,
+                whole_slice_outcome="no_verdict",
+                observed_coverage={
+                    "planned_sample_slots": planned_slots,
+                    "planned_item_identity": planned_id_kind,
+                    "observed_native_ids_count": 0,
+                    "native_item_identity": "unavailable",
+                    "non_empty_response_count": None,
+                    "empty_or_whitespace_response_count": None,
+                    "missing_response_count": None,
+                    "usable_usage_row_count": None,
+                    "total_prompt_tokens": None,
+                    "total_completion_tokens": None,
+                    "total_tokens": None,
+                    "max_completion_tokens_observed": None,
+                },
+                protocol_capture={
+                    "harness_version": _optional_str_val(first_meta.get("harness_version")),
+                    "hle_dataset": _optional_str_val(first_meta.get("hle_dataset")),
+                    "requested_max_completion_tokens": req_cap,
+                    "requested_max_completion_tokens_status": req_cap_status,
+                    "judge_returncode": judge_rc,
+                    "judge_exit_interpretation": None,
+                    "calibration_exception_verified": False,
+                    "stderr_scope_note": None,
+                },
+                source_artifact_relpath=None,
+                source_artifact_sha256=None,
+                stderr_artifact_relpath=None,
+                stderr_artifact_sha256=None,
+                failure_classes=summary.failure_classes,
+                caveats=summary.caveats,
+                reason_codes=tuple(dict.fromkeys(reasons)),
+                summary_line=format_native_score_line(summary),
+            )
+
+        # Case 2: Complete proof claiming a scored HLE aggregate result.
+        if len(records) != 1 or not is_bound_aggregate_population(plan, records):
+            raise BenchEvalError(
+                "scored HLE proof must contain exactly one plan-bound aggregate evidence record",
+            )
+        record = records[0]
+        if summary.score_status != "scored" or not eligible_for_pass_at_k(record):
+            raise BenchEvalError(
+                "scored HLE proof evidence is not eligible or failed native score consistency",
+            )
+        if record.verifier_integrity_label != "native":
+            raise BenchEvalError(
+                f"scored HLE proof requires verifier_integrity_label='native', got "
+                f"{record.verifier_integrity_label!r}",
+            )
+        native = record.native_score
+        rec_meta = record.adapter_metadata
+        if not isinstance(native, Mapping) or not isinstance(rec_meta, Mapping):
+            raise BenchEvalError("scored HLE proof is missing native_score or adapter_metadata")
+        if rec_meta.get("score_source") != "official":
+            raise BenchEvalError(
+                f"scored HLE proof requires adapter_metadata.score_source='official', got "
+                f"{rec_meta.get('score_source')!r}",
+            )
+
+        vpath = record.verifier_log_path
+        if not isinstance(vpath, str) or not vpath.strip():
+            raise BenchEvalError("scored HLE proof is missing verifier_log_path")
+        if Path(vpath).name == "hle_summary.json":
+            raise BenchEvalError(
+                "hle_summary.json is never scoring authority; official judged artifact required",
+            )
+        if vpath not in entries:
+            raise BenchEvalError(
+                f"referenced HLE judged artifact is not in verified inventory: {vpath}",
+            )
+        judged_entry = entries[vpath]
+        judged_bytes = _read_verified_nested(dir_fd, vpath, judged_entry)
+        decoded: HleDecodedJudgments = decode_hle_judged_bytes(
+            judged_bytes,
+            max_samples=planned_slots,
+        )
+
+        # Reconcile decoded native authority against recorded evidence fields.
+        if decoded.correct != summary.native_correct:
+            raise BenchEvalError(
+                f"judged artifact correct count ({decoded.correct}) disagrees with "
+                f"recorded native_score.correct ({summary.native_correct})",
+            )
+        if decoded.total != summary.native_total or decoded.total != planned_slots:
+            raise BenchEvalError(
+                f"judged artifact total ({decoded.total}) disagrees with recorded "
+                f"native_score.total ({summary.native_total}) or planned slots ({planned_slots})",
+            )
+        if (
+            summary.native_accuracy is None
+            or abs(decoded.accuracy - summary.native_accuracy) > _EXPLAIN_ACCURACY_TOL
+        ):
+            raise BenchEvalError(
+                f"judged artifact accuracy ({decoded.accuracy}) disagrees with recorded "
+                f"native_score.accuracy ({summary.native_accuracy})",
+            )
+        if abs(decoded.accuracy - record.partial_score) > _EXPLAIN_ACCURACY_TOL:
+            raise BenchEvalError(
+                f"judged artifact accuracy ({decoded.accuracy}) disagrees with recorded "
+                f"partial_score ({record.partial_score})",
+            )
+        expected_whole_pass = decoded.correct == decoded.total
+        if record.primary_pass != expected_whole_pass:
+            raise BenchEvalError(
+                f"judged artifact whole-slice pass ({expected_whole_pass}) disagrees with "
+                f"recorded primary_pass ({record.primary_pass})",
+            )
+
+        raw_rc = native.get("returncode")
+        if isinstance(raw_rc, bool) or not isinstance(raw_rc, int):
+            raise BenchEvalError("scored HLE proof is missing integer native_score.returncode")
+
+        meta_interp = _optional_str_val(rec_meta.get("judge_exit_interpretation"))
+        native_interp = _optional_str_val(native.get("judge_exit_interpretation"))
+        calibration_verified = False
+        stderr_relpath: str | None = None
+        stderr_sha256: str | None = None
+        stderr_scope_note: str | None = None
+
+        if raw_rc == 0:
+            if meta_interp is not None or native_interp is not None:
+                raise BenchEvalError(
+                    "contradictory HLE exit metadata: returncode is 0 but "
+                    "judge_exit_interpretation is set",
+                )
+        else:
+            stderr_candidates = [
+                path for path in record.artifact_paths if Path(path).name == "stderr.log"
+            ]
+            if len(stderr_candidates) != 1 or stderr_candidates[0] not in entries:
+                raise BenchEvalError(
+                    "nonzero HLE judge exit requires a single inventoried stderr.log "
+                    "referenced in artifact_paths",
+                )
+            stderr_relpath = stderr_candidates[0]
+            stderr_entry = entries[stderr_relpath]
+            stderr_bytes = _read_verified_nested(dir_fd, stderr_relpath, stderr_entry)
+            stderr_text = stderr_bytes.decode("utf-8", errors="replace")
+            cal_errors = validate_hle_calibration_exception_replay(
+                max_samples=planned_slots,
+                judged_total=decoded.total,
+                harness_version=_optional_str_val(rec_meta.get("harness_version")),
+                judge_command=_optional_str_val(rec_meta.get("hle_command")),
+                metadata_interpretation=meta_interp,
+                native_interpretation=native_interp,
+                stderr_text=stderr_text,
+            )
+            if cal_errors:
+                raise BenchEvalError(
+                    "nonzero HLE judge exit cannot be verified under the pinned calibration "
+                    "exception: " + "; ".join(cal_errors),
+                )
+            calibration_verified = True
+            stderr_sha256 = f"{PROOF_ID_PREFIX}{stderr_entry.sha256}"
+            stderr_scope_note = _STDERR_COMBINED_SCOPE_NOTE
+
+        req_cap, req_cap_status = _requested_hle_budget_info(plan, rec_meta)
+        whole_outcome: Literal["passed", "failed", "no_verdict"] = (
+            "passed" if record.primary_pass else "failed"
+        )
+        caveats = list(summary.caveats)
+        if stderr_scope_note is not None:
+            caveats.append(stderr_scope_note)
+
+        return ProofExplanation(
+            proof_id=proof_id,
+            run_id=run_id,
+            classification=classification,
+            benchmark_id=plan.benchmark_id,
+            slice_id=plan.slice_id,
+            benchmark_version=summary.benchmark_version,
+            adapter_id=plan.adapter_id,
+            model_id=plan.model_id,
+            effective_model_id=_optional_str_val(rec_meta.get("effective_model_id")),
+            judge_model_id=plan.judge_model_id,
+            effective_judge_model_id=_optional_str_val(
+                rec_meta.get("effective_judge_model_id"),
+            ),
+            interpretation_label=summary.interpretation_label,
+            scoring_authority=summary.scoring_authority,
+            evidence_shape=summary.evidence_shape,
+            score_status="verified",
+            unit="judgments",
+            planned_slots=planned_slots,
+            native_correct=decoded.correct,
+            native_total=decoded.total,
+            native_accuracy=decoded.accuracy,
+            whole_slice_outcome=whole_outcome,
+            observed_coverage={
+                "planned_sample_slots": planned_slots,
+                "planned_item_identity": planned_id_kind,
+                "observed_native_ids_count": decoded.observed_native_ids_count,
+                "native_item_identity": "observed_in_judged_artifact",
+                "non_empty_response_count": decoded.non_empty_response_count,
+                "empty_or_whitespace_response_count": decoded.empty_or_whitespace_response_count,
+                "missing_response_count": decoded.missing_response_count,
+                "usable_usage_row_count": decoded.usable_usage_row_count,
+                "total_prompt_tokens": decoded.total_prompt_tokens,
+                "total_completion_tokens": decoded.total_completion_tokens,
+                "total_tokens": decoded.total_tokens,
+                "max_completion_tokens_observed": decoded.max_completion_tokens_observed,
+            },
+            protocol_capture={
+                "harness_version": _optional_str_val(rec_meta.get("harness_version")),
+                "hle_dataset": _optional_str_val(rec_meta.get("hle_dataset")),
+                "requested_max_completion_tokens": req_cap,
+                "requested_max_completion_tokens_status": req_cap_status,
+                "judge_returncode": raw_rc,
+                "judge_exit_interpretation": meta_interp,
+                "calibration_exception_verified": calibration_verified,
+                "stderr_scope_note": stderr_scope_note,
+            },
+            source_artifact_relpath=vpath,
+            source_artifact_sha256=f"{PROOF_ID_PREFIX}{judged_entry.sha256}",
+            stderr_artifact_relpath=stderr_relpath,
+            stderr_artifact_sha256=stderr_sha256,
+            failure_classes=summary.failure_classes,
+            caveats=tuple(dict.fromkeys(caveats)),
+            reason_codes=summary.reason_codes,
+            summary_line=format_native_score_line(summary),
+        )
+    finally:
+        os.close(dir_fd)
 
 
 def _safe_extract(archive: tarfile.TarFile, dest: Path) -> None:
@@ -1360,8 +1869,10 @@ __all__ = [
     "PrivateProofExport",
     "PrivateProofScan",
     "PrivateProofSummary",
+    "ProofExplanation",
     "VerifiedProofInputs",
     "default_proofs_dir",
+    "explain_private_proof",
     "export_private_proof",
     "import_private_proof",
     "inspect_private_proof",
