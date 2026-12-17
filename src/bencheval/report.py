@@ -22,7 +22,11 @@ from bencheval.runtime_compare import (
     is_runtime_comparison_evidence,
     render_runtime_comparison_markdown,
 )
-from bencheval.score_summary import render_native_score_summary_markdown, summarize_native_scores
+from bencheval.score_summary import (
+    is_aggregate_evidence_record,
+    render_native_score_summary_markdown,
+    summarize_native_scores,
+)
 from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
 
 
@@ -251,26 +255,110 @@ def generate_evidence_report(
         avg_partial_line = "- Average partial score: unavailable (0 eligible)"
 
     native_summaries = summarize_native_scores(records)
-    summary_lines = [
-        "# BenchEval Evidence Report",
-        "",
-        *render_native_score_summary_markdown(native_summaries),
-        "## Summary",
-        "",
-        f"- Runs: {len(run_ids)}",
-        f"- Tasks (attempts): {len(records)}",
-        f"- Unique tasks: {len(task_ids)}",
-        f"- Eligible attempts: {len(eligible_records)} (excluded: {excluded_count})",
-        pass_rate_line,
-    ]
-    if excluded_count > 0 or not eligible_records:
-        summary_lines.append(
-            f"- Execution yield (passed/attempted): {raw_yield:.2%} "
-            f"({raw_pass_count}/{len(records)})"
+    all_aggregate = all(is_aggregate_evidence_record(r) for r in records)
+    any_aggregate = any(is_aggregate_evidence_record(r) for r in records)
+    all_prelaunch_or_unscored = bool(native_summaries) and all(
+        s.evidence_shape == "prelaunch_or_unscored" for s in native_summaries
+    )
+
+    if all_aggregate and all_prelaunch_or_unscored:
+        summary_lines = [
+            "# BenchEval Evidence Report",
+            "",
+            *render_native_score_summary_markdown(native_summaries),
+            "## Summary",
+            "",
+            f"- Runs: {len(run_ids)}",
+            f"- Planned slots (prelaunch / unscored): {len(records)} (0 executed attempts)",
+            f"- Eligible attempts: 0 (excluded: {excluded_count})",
+            pass_rate_line,
+            avg_partial_line,
+        ]
+    elif all_aggregate:
+        whole_pass_line = (
+            f"- Whole-slice pass rows: {eligible_pass_count}/{len(eligible_records)} eligible"
+            if eligible_records
+            else (
+                f"- Whole-slice pass rows: unavailable "
+                f"(0 eligible; {excluded_count}/{len(records)} excluded)"
+            )
         )
+        summary_lines = [
+            "# BenchEval Evidence Report",
+            "",
+            *render_native_score_summary_markdown(native_summaries),
+            "## Summary",
+            "",
+            f"- Runs: {len(run_ids)}",
+            f"- Aggregate slice records: {len(records)} "
+            "(whole-slice rows; see Native Score Summary above)",
+            f"- Whole-slice eligible records: {len(eligible_records)} (excluded: {excluded_count})",
+            whole_pass_line,
+            "- Pooled aggregate score: not pooled across whole-slice records "
+            "(see Native Score Summary above)",
+        ]
+    elif any_aggregate:
+        per_instance_records = [r for r in records if not is_aggregate_evidence_record(r)]
+        agg_count = len(records) - len(per_instance_records)
+        pi_eligible = [r for r in per_instance_records if eligible_for_pass_at_k(r)]
+        pi_excluded = len(per_instance_records) - len(pi_eligible)
+        pi_pass = sum(1 for r in pi_eligible if r.primary_pass)
+        pi_raw_pass = sum(1 for r in per_instance_records if r.primary_pass)
+        pi_pass_line = (
+            f"- Pass rate (per-instance): {pi_pass / len(pi_eligible):.2%} "
+            f"({pi_pass}/{len(pi_eligible)} eligible)"
+            if pi_eligible
+            else (
+                f"- Pass rate (per-instance): unavailable "
+                f"(0 eligible; {pi_excluded}/{len(per_instance_records)} excluded)"
+            )
+        )
+        pi_avg_line = (
+            f"- Average partial score (per-instance): "
+            f"{sum(r.partial_score for r in pi_eligible) / len(pi_eligible):.4f}"
+            if pi_eligible
+            else "- Average partial score (per-instance): unavailable (0 eligible)"
+        )
+        summary_lines = [
+            "# BenchEval Evidence Report",
+            "",
+            *render_native_score_summary_markdown(native_summaries),
+            "## Summary",
+            "",
+            f"- Runs: {len(run_ids)}",
+            f"- Per-instance tasks (attempts): {len(per_instance_records)} "
+            f"(plus {agg_count} whole-slice aggregate record(s) excluded from pooling)",
+            f"- Eligible per-instance attempts: {len(pi_eligible)} (excluded: {pi_excluded})",
+            pi_pass_line,
+        ]
+        if pi_excluded > 0 or not pi_eligible:
+            summary_lines.append(
+                f"- Execution yield (per-instance passed/attempted): "
+                f"{pi_raw_pass / len(per_instance_records):.2%} "
+                f"({pi_raw_pass}/{len(per_instance_records)})"
+            )
+        summary_lines.append(pi_avg_line)
+    else:
+        summary_lines = [
+            "# BenchEval Evidence Report",
+            "",
+            *render_native_score_summary_markdown(native_summaries),
+            "## Summary",
+            "",
+            f"- Runs: {len(run_ids)}",
+            f"- Tasks (attempts): {len(records)}",
+            f"- Unique tasks: {len(task_ids)}",
+            f"- Eligible attempts: {len(eligible_records)} (excluded: {excluded_count})",
+            pass_rate_line,
+        ]
+        if excluded_count > 0 or not eligible_records:
+            summary_lines.append(
+                f"- Execution yield (passed/attempted): {raw_yield:.2%} "
+                f"({raw_pass_count}/{len(records)})"
+            )
+        summary_lines.append(avg_partial_line)
     summary_lines.extend(
         [
-            avg_partial_line,
             total_cost_line,
             f"- Total latency (sec): {total_latency:.2f}",
             *_summary_extensions(records, pricing_sheet),

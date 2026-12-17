@@ -216,15 +216,23 @@ def aggregate_pass_hat_k(
     *,
     ks: Sequence[int] | None = None,
 ) -> dict[int, tuple[float, int]]:
-    """Average ``pass^k`` across tasks with at least ``k`` distinct eligible attempts."""
+    """Average ``pass^k`` across per-instance tasks with at least ``k`` eligible attempts.
+
+    Whole-slice aggregate records (e.g. ``hle``/``gpqa`` ``*-aggregate`` rows) are
+    excluded so separate aggregate slice runs are never treated as repeated attempts
+    of a single task.
+    """
     from bencheval.evidence import eligible_for_pass_at_k
+    from bencheval.score_summary import is_aggregate_evidence_record
 
     deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
     if conflicts:
         raise EvidenceValidationError(
             f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
         )
-    eligible = [r for r in deduped if eligible_for_pass_at_k(r)]
+    eligible = [
+        r for r in deduped if eligible_for_pass_at_k(r) and not is_aggregate_evidence_record(r)
+    ]
     if not eligible:
         return {}
     by_task: dict[tuple[tuple[object, ...], str], tuple[int, int]] = {}

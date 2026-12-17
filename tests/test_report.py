@@ -227,3 +227,64 @@ def test_sv1_native_score_summary_flags_conflicting_counts_and_mixed_authority()
     assert "total_unique_epochs_mismatch" in md
     assert "mixed_scoring_authority" in md
     assert "Invalid/conflicting" in md
+
+
+def test_sv1_aggregate_reports_never_pool_partial_scores_or_emit_pass_hat_k() -> None:
+    from bencheval.stats import aggregate_pass_hat_k
+
+    hle_a = _record(
+        run_id="hle-a",
+        task_id="hle-smoke-aggregate",
+        instance_id="hle-smoke-aggregate",
+        benchmark_id="hle",
+        slice_id="smoke",
+        adapter_id="hle",
+        primary_pass=False,
+        partial_score=0.5,
+        failure_class="model_wrong_solution",
+        failure_labels=["model_wrong_solution"],
+        verifier_integrity_label="native",
+        counts_toward_pass_at_k=True,
+        native_score={"accuracy": 0.5, "correct": 1, "total": 2, "planned_sample_slots": 2},
+        adapter_metadata={"evidence_shape": "aggregate_slice"},
+    )
+    hle_b = hle_a.model_copy(
+        update={
+            "run_id": "hle-b",
+            "partial_score": 0.0,
+            "native_score": {"accuracy": 0.0, "correct": 0, "total": 2, "planned_sample_slots": 2},
+        },
+    )
+
+    assert aggregate_pass_hat_k([hle_a, hle_b]) == {}
+    combined_md = generate_evidence_report([hle_a, hle_b])
+    assert "1/2 judgments (50.00%)" in combined_md
+    assert "0/2 judgments (0.00%)" in combined_md
+    assert "Repeat reliability (pass^k)" not in combined_md
+    assert "Average partial score: 0.2500" not in combined_md
+    assert "Tasks (attempts):" not in combined_md
+    assert "not pooled across whole-slice records" in combined_md
+
+    hle_c = [
+        _record(
+            run_id="hle-c",
+            task_id=f"limit-{i}",
+            instance_id=f"limit-{i}",
+            benchmark_id="hle",
+            slice_id="smoke",
+            adapter_id="hle",
+            primary_pass=False,
+            partial_score=0.0,
+            failure_class="runtime_config_drift",
+            failure_labels=["runtime_config_drift"],
+            verifier_integrity_label=None,
+            counts_toward_pass_at_k=False,
+            native_score=None,
+            adapter_metadata={"adapter_id": "hle"},
+        )
+        for i in (1, 2)
+    ]
+    prelaunch_md = generate_evidence_report(hle_c)
+    assert "Planned slots (prelaunch / unscored): 2 (0 executed attempts)" in prelaunch_md
+    assert "Tasks (attempts):" not in prelaunch_md
+    assert "Execution yield (passed/attempted):" not in prelaunch_md

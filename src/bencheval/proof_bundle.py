@@ -434,6 +434,41 @@ def planned_population_mismatch(
     return None
 
 
+def planned_identity_mismatch(
+    plan: RunPlan,
+    records: Sequence[EvidenceRecord],
+) -> str | None:
+    """Return a deterministic reason when any record disagrees with ``plan`` axes.
+
+    Shared between ``_assert_complete_identity`` (private proof verification/export)
+    and ``qualify_planned_evidence`` (live-run registration) so both paths enforce
+    the same plan-to-record execution identity contract.
+    """
+    for record in records:
+        for axis, actual, expected in (
+            ("benchmark", record.benchmark_id, plan.benchmark_id),
+            ("slice", record.slice_id, plan.slice_id),
+            ("model", record.model_id, plan.model_id),
+            ("adapter", record.adapter_id, plan.adapter_id),
+            ("harness", record.harness_kind, plan.harness_kind),
+            ("provider", record.provider_id, plan.provider_id),
+        ):
+            if not isinstance(actual, str) or not isinstance(expected, str):
+                return f"is missing required axis {axis}"
+            if actual != expected:
+                return f"{axis} disagrees: {actual!r} != {expected!r}"
+        for axis, actual, expected in (
+            ("runtime", record.runtime_id, plan.runtime_id),
+            ("agent", record.agent_id, plan.agent_id),
+        ):
+            if expected is None:
+                if actual is not None:
+                    return f"{axis} disagrees: {actual!r} != {expected!r}"
+            elif not isinstance(actual, str) or actual != expected:
+                return f"{axis} disagrees: {actual!r} != {expected!r}"
+    return None
+
+
 def _assert_complete_identity(
     *,
     plan: RunPlan,
@@ -446,15 +481,9 @@ def _assert_complete_identity(
         raise BenchEvalError("complete proof plan contains duplicate instance ids")
     if not records:
         raise BenchEvalError("complete proof is missing required axis evidence")
-    for record in records:
-        _require_axis(record.benchmark_id, plan.benchmark_id, axis="benchmark")
-        _require_axis(record.slice_id, plan.slice_id, axis="slice")
-        _require_axis(record.model_id, plan.model_id, axis="model")
-        _require_axis(record.adapter_id, plan.adapter_id, axis="adapter")
-        _require_axis(record.harness_kind, plan.harness_kind, axis="harness")
-        _require_axis(record.provider_id, plan.provider_id, axis="provider")
-        _require_optional_axis(record.runtime_id, plan.runtime_id, axis="runtime")
-        _require_optional_axis(record.agent_id, plan.agent_id, axis="agent")
+    identity_err = planned_identity_mismatch(plan, records)
+    if identity_err is not None:
+        raise BenchEvalError(f"complete proof {identity_err}")
     observed_ids = [record.instance_id for record in records]
     if any(instance_id is None for instance_id in observed_ids):
         raise BenchEvalError("complete proof instance is not in the planned population")
@@ -1879,6 +1908,7 @@ __all__ = [
     "is_bound_aggregate_population",
     "list_private_proofs",
     "load_verified_proof_inputs",
+    "planned_identity_mismatch",
     "planned_population_mismatch",
     "scan_private_proofs",
     "variant_derived_proof_path",

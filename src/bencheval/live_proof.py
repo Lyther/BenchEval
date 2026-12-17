@@ -500,6 +500,7 @@ def qualify_planned_evidence(
     """
     from bencheval.proof_bundle import (
         is_bound_aggregate_population,
+        planned_identity_mismatch,
         planned_population_mismatch,
     )
 
@@ -523,12 +524,20 @@ def qualify_planned_evidence(
     if len(lane.eligible_rows) < lane.row_count:
         rejected = lane.row_count - len(lane.eligible_rows)
         reasons.append(f"{rejected}/{lane.row_count} rows failed qualification")
+    id_mismatch = planned_identity_mismatch(plan, rows)
+    if id_mismatch is not None:
+        reasons.append(f"plan identity mismatch: {id_mismatch}")
     pop_mismatch = planned_population_mismatch(plan, list(lane.eligible_rows))
     if pop_mismatch is not None:
         reasons.append(pop_mismatch)
     deduped_reasons = tuple(dict.fromkeys(reasons))
     return Qualification(
-        ok=(lane.ok and len(lane.eligible_rows) == lane.row_count and pop_mismatch is None),
+        ok=(
+            lane.ok
+            and len(lane.eligible_rows) == lane.row_count
+            and id_mismatch is None
+            and pop_mismatch is None
+        ),
         reasons=deduped_reasons,
         eligible_rows=lane.eligible_rows,
         row_count=lane.row_count,

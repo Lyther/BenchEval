@@ -505,3 +505,113 @@ def test_sv0_cli_passed_registration_validates_bound_aggregate_slot_count(
         == 1
     )
     assert not bad_manifest.exists()
+
+
+@pytest.mark.parametrize("entry", ["cli", "console"])
+@pytest.mark.parametrize(
+    ("case", "change", "should_pass"),
+    [
+        ("complete", {}, True),
+        (
+            "wrong-answer",
+            {"primary_pass": False, "partial_score": 0.0, "failure_class": "model_wrong_solution"},
+            True,
+        ),
+        ("wrong-adapter", {"adapter_id": "gpqa"}, False),
+        ("wrong-harness", {"harness_kind": "inspect-evals"}, False),
+        ("wrong-provider", {"provider_id": "ollama-cloud"}, False),
+        ("extra-agent", {"agent_id": "terminus-2"}, False),
+    ],
+)
+def test_sv0_registration_enforces_complete_plan_identity_matching_proof_export(
+    tmp_path: Path,
+    entry: str,
+    case: str,
+    change: dict[str, object],
+    should_pass: bool,
+) -> None:
+    """F-SV0-01: registration and complete proof export must enforce identical plan axes."""
+    from bencheval.application import OperatorOperations
+    from bencheval.benchmark_plan import plan_control_plane
+    from bencheval.exceptions import BenchEvalError
+    from bencheval.live_run_manifest import LiveRunRecord, append_live_run, read_live_runs
+    from bencheval.proof_bundle import export_private_proof
+
+    plan = plan_control_plane(
+        benchmark_id="terminal-bench",
+        slice_id="smoke-5",
+        model_id="kimi-k2.7-code",
+        runtime_id="codex-cli",
+    )
+    planned = [item.instance_id for item in plan.instances]
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "run-plan.json").write_text(plan.model_dump_json() + "\n", encoding="utf-8")
+    rows: list[EvidenceRecord] = []
+    for idx, task in enumerate(planned):
+        artifact = raw / task / "result.json"
+        artifact.parent.mkdir()
+        kwargs: dict[str, object] = {"task_id": task, "instance_id": task}
+        if idx == len(planned) - 1:
+            kwargs.update(change)
+        row = _native_terminal_bench_record(artifact, **kwargs)
+        artifact.write_text(
+            '{"resolved": true}\n' if row.primary_pass else '{"resolved": false}\n',
+            encoding="utf-8",
+        )
+        rows.append(row)
+
+    ev_path = tmp_path / "evidence.jsonl"
+    _write_evidence(ev_path, *rows)
+    manifest = tmp_path / "runs.jsonl"
+    first = rows[0]
+    append_live_run(
+        manifest,
+        LiveRunRecord(
+            run_id=first.run_id,
+            model_id=first.model_id,
+            host="dev-box",
+            benchmark=plan.benchmark_id,
+            slice_id=plan.slice_id,
+            runtime=plan.runtime_id,
+            status="registered",
+            generated_at=first.created_at,
+        ),
+    )
+    before = manifest.read_bytes()
+
+    if entry == "cli":
+        accepted = _register_passed(manifest=manifest, evidence=ev_path) == 0
+    else:
+        try:
+            OperatorOperations().register(
+                status="passed",
+                run_id=first.run_id,
+                model_id=first.model_id,
+                host="dev-box",
+                benchmark_id=plan.benchmark_id,
+                slice_id=plan.slice_id,
+                runtime_id=plan.runtime_id,
+                evidence_path=ev_path,
+                manifest_path=manifest,
+            )
+        except BenchEvalError:
+            accepted = False
+        else:
+            accepted = True
+
+    if not should_pass:
+        assert not accepted, f"{entry} unexpectedly accepted {case}"
+        assert manifest.read_bytes() == before
+        return
+
+    assert accepted, f"{entry} unexpectedly rejected {case}"
+    assert [row.status for row in read_live_runs(manifest)] == ["registered", "passed"]
+    exported = export_private_proof(
+        run_id=first.run_id,
+        evidence_path=ev_path,
+        artifacts_dir=raw,
+        manifest_path=manifest,
+        output_dir=tmp_path / "proof",
+    )
+    assert exported.classification == "complete"
