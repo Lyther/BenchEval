@@ -1031,13 +1031,25 @@ def build_paired_item_accounting(
                 f"observed items outside declared planned_item_ids: {out_of_plan}"
             )
         keys_by_item: dict[str, set[Hashable]] = {}
+        items_by_key: dict[Hashable, set[str]] = {}
         for r in (*base_dedup, *cur_dedup):
-            keys_by_item.setdefault(_item_id_for_record(r), set()).add(resolved_key_fn(r))
+            iid = _item_id_for_record(r)
+            k = resolved_key_fn(r)
+            keys_by_item.setdefault(iid, set()).add(k)
+            items_by_key.setdefault(k, set()).add(iid)
         mismatched = sorted(iid for iid, ks in keys_by_item.items() if len(ks) > 1)
         if mismatched:
             raise ComparisonError(
                 "declared planned items have incompatible comparison keys across sides: "
                 f"{mismatched}"
+            )
+        mismatched_keys = sorted(
+            (repr(k), sorted(iids)) for k, iids in items_by_key.items() if len(iids) > 1
+        )
+        if mismatched_keys:
+            raise ComparisonError(
+                "comparison keys map to incompatible declared planned item IDs across sides: "
+                f"{mismatched_keys}"
             )
         effective_key_fn: Callable[[EvidenceRecord], Hashable] = _item_id_for_record
     else:
@@ -1178,14 +1190,42 @@ def build_paired_item_accounting(
         else:
             regressed += 1
 
+    base_source_items = [
+        _item_id_for_record(base_elig_by_item[iid][0]) for iid in eligible_both_ids
+    ]
+    cur_source_items = [_item_id_for_record(cur_elig_by_item[iid][0]) for iid in eligible_both_ids]
+    repeated_source_items = n_paired > 0 and (
+        len(set(base_source_items)) < n_paired or len(set(cur_source_items)) < n_paired
+    )
+    mismatched_source_items = n_paired > 0 and any(
+        b_item != c_item for b_item, c_item in zip(base_source_items, cur_source_items, strict=True)
+    )
+
     if n_paired == 0:
         delta: float | None = None
         disagreement: float | None = None
+        sign_test_name: str | None = "exact_binomial_two_sided"
+        sign_denominator: int | None = 0
         p_val: float | None = None
+        outcome_reason: str | None = "zero_paired_items"
+    elif repeated_source_items or mismatched_source_items:
+        delta = (recovered - regressed) / n_paired
+        disagreement = (recovered + regressed) / n_paired
+        sign_test_name = None
+        sign_denominator = None
+        p_val = None
+        outcome_reason = (
+            "repeated_source_item_identities_across_pairs"
+            if repeated_source_items
+            else "mismatched_source_item_identities_across_sides"
+        )
     else:
         delta = (recovered - regressed) / n_paired
         disagreement = (recovered + regressed) / n_paired
+        sign_test_name = "exact_binomial_two_sided"
+        sign_denominator = recovered + regressed
         p_val = exact_binomial_two_sided(regressed, recovered)
+        outcome_reason = None
 
     hm_bounds: dict[str, object] | None = None
     if planned_item_ids is not None and planned_total is not None and planned_total > 0:
@@ -1218,7 +1258,7 @@ def build_paired_item_accounting(
 
     outcomes = PairedOutcomeBreakdown(
         applicable=True,
-        reason="zero_paired_items" if n_paired == 0 else None,
+        reason=outcome_reason,
         paired_items=n_paired,
         wins_both=wins_both,
         losses_both=losses_both,
@@ -1226,8 +1266,8 @@ def build_paired_item_accounting(
         regressed=regressed,
         success_rate_delta=delta,
         disagreement_rate=disagreement,
-        exact_sign_test="exact_binomial_two_sided",
-        exact_sign_denominator=recovered + regressed,
+        exact_sign_test=sign_test_name,
+        exact_sign_denominator=sign_denominator,
         exact_sign_p_value=p_val,
         exact_sign_p_display=format_exact_p_value(p_val),
         horowitz_manski_bounds=hm_bounds,
@@ -1296,11 +1336,17 @@ def render_paired_accounting_markdown(
                 f"wins-both={outcomes.wins_both}, losses-both={outcomes.losses_both}, "
                 f"recovered={outcomes.recovered}, regressed={outcomes.regressed}",
             )
+            if outcomes.exact_sign_test is None:
+                suppressed_reason = outcomes.reason or "non_independent_pairs"
+                sign_part = f"independent-pair test suppressed ({suppressed_reason})"
+            else:
+                sign_part = (
+                    f"{outcomes.exact_sign_test} (discordant={outcomes.exact_sign_denominator}): "
+                    f"p={outcomes.exact_sign_p_display}"
+                )
             lines.append(
                 f"- Paired change: {outcomes.success_rate_delta:+.2%}; "
-                f"disagreement rate: {outcomes.disagreement_rate:.2%}; "
-                f"{outcomes.exact_sign_test} (discordant={outcomes.exact_sign_denominator}): "
-                f"p={outcomes.exact_sign_p_display}",
+                f"disagreement rate: {outcomes.disagreement_rate:.2%}; {sign_part}",
             )
             hm_line = _format_hm_bounds_line(outcomes.horowitz_manski_bounds)
             if hm_line is not None:

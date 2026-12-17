@@ -860,3 +860,55 @@ def test_fsv01_legacy_backend_key_and_declared_plan_target_parity(
         argv = shlex.split(cmd)
         assert "--output" in argv
         assert main(argv[1:]) == 0
+
+
+def test_r2_01_r2_02_repeated_question_suppresses_sign_test_and_plan_bijection() -> None:
+    """R2-01 & R2-02: repeated source questions suppress sign test; plan mapping is 1-to-1."""
+    # 1. One source question across 18 models cannot yield an independent-pair p-value.
+    left_shared = [
+        _record(task_id="q-shared", primary_pass=False).model_copy(
+            update={"model_id": f"m-{i}", "run_id": "left"}
+        )
+        for i in range(18)
+    ]
+    right_shared = [
+        _record(task_id="q-shared", primary_pass=True).model_copy(
+            update={"model_id": f"m-{i}", "run_id": "right"}
+        )
+        for i in range(18)
+    ]
+    rep_shared = compare_evidence_runs(left_shared, right_shared)
+    assert rep_shared.paired_outcomes is not None
+    assert rep_shared.paired_outcomes.recovered == 18
+    assert rep_shared.paired_outcomes.success_rate_delta == 1.0
+    assert rep_shared.paired_outcomes.exact_sign_p_value is None
+    assert rep_shared.paired_outcomes.exact_sign_test is None
+    assert rep_shared.paired_outcomes.reason == "repeated_source_item_identities_across_pairs"
+    assert "independent-pair test suppressed" in render_comparison_markdown(rep_shared)
+
+    # Control: 18 distinct questions on one model retain the exact sign-test p-value.
+    left_distinct = [
+        _record(task_id=f"q-{i}", primary_pass=False).model_copy(
+            update={"model_id": "m-0", "run_id": "left"}
+        )
+        for i in range(18)
+    ]
+    right_distinct = [
+        _record(task_id=f"q-{i}", primary_pass=True).model_copy(
+            update={"model_id": "m-0", "run_id": "right"}
+        )
+        for i in range(18)
+    ]
+    rep_distinct = compare_evidence_runs(left_distinct, right_distinct)
+    assert rep_distinct.paired_outcomes is not None
+    assert rep_distinct.paired_outcomes.exact_sign_p_value == 2 / 2**18
+
+    # 2. Same comparator key mapping to different declared planned item IDs fails closed.
+    left_a = _record(task_id="q-shared", primary_pass=False).model_copy(
+        update={"instance_id": "A", "model_id": "m-0", "run_id": "left"}
+    )
+    right_b = _record(task_id="q-shared", primary_pass=True).model_copy(
+        update={"instance_id": "B", "model_id": "m-0", "run_id": "right"}
+    )
+    with pytest.raises(ComparisonError, match="incompatible declared planned item IDs"):
+        compare_evidence_runs([left_a], [right_b], planned_item_ids=["A", "B"])
