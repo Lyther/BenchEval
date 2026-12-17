@@ -75,6 +75,7 @@ class HleOfficialScore:
     correct: int
     total: int
     source: str
+    decoded: HleDecodedJudgments | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +111,7 @@ class HleInstanceOutcome:
     adapter_metadata: dict[str, str]
     counts_toward_pass_at_k: bool
     access_evidence: EffectiveAccessEvidence = field(default_factory=model_only_access)
+    token_usage: dict[str, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -831,6 +833,29 @@ def build_hle_run_commands(
     )
 
 
+def _require_hle_max_completion_tokens(plan: RunPlan) -> int:
+    cap = plan.max_completion_tokens
+    if cap is None or isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
+        raise BenchEvalError(
+            "hle adapter requires a positive confirmed plan.max_completion_tokens; "
+            "re-plan with an HLE slice declaring budget.max_completion_tokens",
+        )
+    return cap
+
+
+def _extract_max_completion_tokens_arg(command: Sequence[str]) -> int | None:
+    tokens = list(command)
+    for idx, tok in enumerate(tokens[:-1]):
+        if tok == "--max_completion_tokens":
+            raw = tokens[idx + 1]
+            try:
+                val = int(raw)
+            except ValueError:
+                return None
+            return val if val > 0 else None
+    return None
+
+
 def _build_hle_commands(
     *,
     plan: RunPlan,
@@ -842,6 +867,7 @@ def _build_hle_commands(
     pred_script, judge_script = scripts
     n = max(max_samples, 1)
     workers = str(_MIN_HLE_WORKERS)
+    max_completion_tokens = _require_hle_max_completion_tokens(plan)
     candidate_api, judge_api = hle_effective_model_ids(plan)
     pred_cmd = (
         "python",
@@ -851,7 +877,7 @@ def _build_hle_commands(
         "--model",
         candidate_api,
         "--max_completion_tokens",
-        "8192",
+        str(max_completion_tokens),
         "--num_workers",
         workers,
         "--max_samples",
@@ -1162,6 +1188,7 @@ def parse_hle_official_score(
             correct=decoded.correct,
             total=decoded.total,
             source=str(resolved),
+            decoded=decoded,
         )
     return None
 
@@ -1289,6 +1316,7 @@ def run_hle_slice(
 ) -> list[HleInstanceOutcome]:
     if plan.adapter_id != HLE_ADAPTER_ID:
         raise BenchEvalError(f"hle adapter cannot run adapter_id={plan.adapter_id!r}")
+    confirmed_max_completion_tokens = _require_hle_max_completion_tokens(plan)
     for inst in plan.instances:
         validate_control_plane_instance_id(inst.instance_id)
     launch, judge_launch = resolve_hle_phase_launches(plan, require_api_key=process_runner is None)
@@ -1406,6 +1434,20 @@ def run_hle_slice(
         last_rc = 0
         last_cmd: tuple[str, ...] = ()
         last_cli: HleCliResult | None = None
+        prediction_cmd_launched: tuple[str, ...] | None = None
+        judge_cmd_launched: tuple[str, ...] | None = None
+        launched_cap: int | None = None
+
+        def _post_launch_meta(cmd: Sequence[str]) -> dict[str, str]:
+            out = {"hle_command": " ".join(cmd)}
+            if prediction_cmd_launched is not None:
+                out["hle_prediction_command"] = " ".join(prediction_cmd_launched)
+            if launched_cap is not None:
+                out["hle_requested_max_completion_tokens"] = str(launched_cap)
+            if judge_cmd_launched is not None:
+                out["hle_judge_command"] = " ".join(judge_cmd_launched)
+            return out
+
         # Capture provenance before executing the harness; the post-run re-check
         # below proves the source identity never drifted while the harness ran.
         harness_version = _hle_harness_version(root, pin=harness_pin)
@@ -1419,8 +1461,19 @@ def run_hle_slice(
                     f"hle harness timed out after {wall}s",
                     failure_label="runtime_budget_exceeded",
                     latency_sec=total_latency,
-                    adapter_metadata={"hle_command": " ".join(command)},
+                    adapter_metadata=_post_launch_meta(command),
                 )
+            if index == 0:
+                prediction_cmd_launched = tuple(command)
+                launched_cap = _extract_max_completion_tokens_arg(prediction_cmd_launched)
+                if launched_cap != confirmed_max_completion_tokens:
+                    raise AdapterFailureError(
+                        "hle prediction argv --max_completion_tokens drifted from confirmed plan",
+                        failure_label="runtime_config_drift",
+                        latency_sec=total_latency,
+                    )
+            elif index == 1:
+                judge_cmd_launched = tuple(command)
             cli = runner(command, cwd=cwd, timeout_sec=remaining, env=phase_envs[index])
             work_identity_error = dir_identity_error(
                 work_fd,
@@ -1432,7 +1485,7 @@ def run_hle_slice(
                     work_identity_error,
                     failure_label="evidence_corrupt",
                     latency_sec=total_latency + cli.latency_sec,
-                    adapter_metadata={"hle_command": " ".join(cli.command)},
+                    adapter_metadata=_post_launch_meta(cli.command),
                 )
             if datasets_cache_fd is not None:
                 cache_identity_error = dir_identity_error(
@@ -1445,14 +1498,14 @@ def run_hle_slice(
                         cache_identity_error,
                         failure_label="evidence_corrupt",
                         latency_sec=total_latency + cli.latency_sec,
-                        adapter_metadata={"hle_command": " ".join(cli.command)},
+                        adapter_metadata=_post_launch_meta(cli.command),
                     )
                 if pinned_identity is None or datasets_cache_manifest is None:
                     raise AdapterFailureError(
                         "hle datasets cache identity was not captured before launch",
                         failure_label="evidence_corrupt",
                         latency_sec=total_latency + cli.latency_sec,
-                        adapter_metadata={"hle_command": " ".join(cli.command)},
+                        adapter_metadata=_post_launch_meta(cli.command),
                     )
                 cache_content_error = _hle_materialized_cache_manifest_error(
                     datasets_cache=datasets_cache,
@@ -1465,7 +1518,7 @@ def run_hle_slice(
                         cache_content_error,
                         failure_label="evidence_corrupt",
                         latency_sec=total_latency + cli.latency_sec,
-                        adapter_metadata={"hle_command": " ".join(cli.command)},
+                        adapter_metadata=_post_launch_meta(cli.command),
                     )
             stdout_parts.append(cli.stdout)
             stderr_parts.append(cli.stderr)
@@ -1476,7 +1529,18 @@ def run_hle_slice(
             if cli.returncode != 0:
                 break
             if index == 0:
-                materialize_hle_predictions(paths)
+                try:
+                    materialize_hle_predictions(paths)
+                except AdapterFailureError as exc:
+                    raise AdapterFailureError(
+                        str(exc),
+                        failure_label=exc.failure_label,
+                        latency_sec=total_latency,
+                        adapter_metadata={
+                            **exc.adapter_metadata,
+                            **_post_launch_meta(cli.command),
+                        },
+                    ) from exc
 
         copy_error = _hle_script_copies_digest_error(copies, expected_copy_digests)
         if copy_error is not None:
@@ -1486,14 +1550,14 @@ def run_hle_slice(
                 copy_error,
                 failure_label="evidence_corrupt",
                 latency_sec=total_latency,
-                adapter_metadata={"hle_command": " ".join(last_cmd)},
+                adapter_metadata=_post_launch_meta(last_cmd),
             )
         if _hle_harness_version(root, pin=harness_pin) != harness_version:
             raise AdapterFailureError(
                 "hle harness source identity drifted during execution",
                 failure_label="evidence_corrupt",
                 latency_sec=total_latency,
-                adapter_metadata={"hle_command": " ".join(last_cmd)},
+                adapter_metadata=_post_launch_meta(last_cmd),
             )
 
         artifacts_identity_error = dir_identity_error(
@@ -1509,7 +1573,7 @@ def run_hle_slice(
                 artifacts_identity_error,
                 failure_label="evidence_corrupt",
                 latency_sec=total_latency,
-                adapter_metadata={"hle_command": " ".join(last_cmd)},
+                adapter_metadata=_post_launch_meta(last_cmd),
             )
 
         stdout_text = "\n".join(stdout_parts)
@@ -1584,6 +1648,7 @@ def run_hle_slice(
             "primary_pass": primary_pass,
             "partial_score": partial_score,
             "counts_toward_pass_at_k": counts,
+            "requested_max_completion_tokens": launched_cap,
             "commands": [" ".join(c) for c in commands],
         }
         if accepted_post_artifact_failure:
@@ -1609,12 +1674,12 @@ def run_hle_slice(
                 work_identity_final,
                 failure_label="evidence_corrupt",
                 latency_sec=total_latency,
-                adapter_metadata={"hle_command": " ".join(last_cmd)},
+                adapter_metadata=_post_launch_meta(last_cmd),
             )
         meta = {
             "adapter_id": HLE_ADAPTER_ID,
             "harness_kind": "hle-native",
-            "hle_command": " ".join(last_cmd),
+            **_post_launch_meta(last_cmd),
             "interpretation": "adapter_smoke",
             "score_source": "official" if official is not None else "missing",
             "evidence_shape": "aggregate_slice",
@@ -1645,6 +1710,9 @@ def run_hle_slice(
             "judge_model_id": plan.judge_model_id,
             "effective_judge_model_id": hle_effective_model_ids(plan)[1],
         }
+        if launched_cap is not None:
+            native["requested_max_completion_tokens"] = launched_cap
+        outcome_token_usage: dict[str, int] | None = None
         if official is not None:
             native.update(
                 {
@@ -1654,6 +1722,30 @@ def run_hle_slice(
                     "score_source": official.source,
                 },
             )
+            if official.decoded is not None:
+                dec = official.decoded
+                native["non_empty_response_count"] = dec.non_empty_response_count
+                native["empty_or_whitespace_response_count"] = (
+                    dec.empty_or_whitespace_response_count
+                )
+                native["missing_response_count"] = dec.missing_response_count
+                native["usable_usage_row_count"] = dec.usable_usage_row_count
+                if dec.usable_usage_row_count > 0:
+                    tu: dict[str, int] = {}
+                    if dec.total_prompt_tokens is not None:
+                        native["total_prompt_tokens"] = dec.total_prompt_tokens
+                        tu["input_tokens"] = dec.total_prompt_tokens
+                    if dec.total_completion_tokens is not None:
+                        native["total_completion_tokens"] = dec.total_completion_tokens
+                        tu["output_tokens"] = dec.total_completion_tokens
+                    if dec.total_tokens is not None:
+                        native["total_tokens"] = dec.total_tokens
+                        tu["total_tokens"] = dec.total_tokens
+                    if dec.max_completion_tokens_observed is not None:
+                        native["max_completion_tokens_observed"] = (
+                            dec.max_completion_tokens_observed
+                        )
+                    outcome_token_usage = tu or None
         if accepted_post_artifact_failure:
             native["judge_exit_interpretation"] = (
                 "known_post_artifact_small_slice_calibration_failure"
@@ -1685,6 +1777,7 @@ def run_hle_slice(
                     "reported_cost_usd": "unavailable",
                 },
                 counts_toward_pass_at_k=counts,
+                token_usage=outcome_token_usage,
             ),
         ]
     finally:

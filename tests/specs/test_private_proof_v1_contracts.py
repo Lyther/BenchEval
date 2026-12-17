@@ -1001,6 +1001,7 @@ def _export_hle_scored_proof(
     hle_command: str = (
         "/usr/bin/python3 /opt/hle/hle_eval/run_judge_results.py --dataset cais/hle --num_workers 2"
     ),
+    historical_unknown_cap: bool = True,
 ) -> tuple[Path, str]:
     plan = plan_control_plane(
         benchmark_id="hle",
@@ -1008,6 +1009,8 @@ def _export_hle_scored_proof(
         runtime_id=None,
         model_id="gpt-5.2-2025-12-11",
     )
+    if historical_unknown_cap:
+        plan = plan.model_copy(update={"max_completion_tokens": None})
     raw = root / "raw"
     work = raw / "hle-work"
     work.mkdir(parents=True)
@@ -1049,6 +1052,9 @@ def _export_hle_scored_proof(
     if judge_exit_interpretation is not None:
         native["judge_exit_interpretation"] = judge_exit_interpretation
         meta["judge_exit_interpretation"] = judge_exit_interpretation
+    if not historical_unknown_cap and plan.max_completion_tokens is not None:
+        meta["hle_requested_max_completion_tokens"] = str(plan.max_completion_tokens)
+        native["requested_max_completion_tokens"] = plan.max_completion_tokens
 
     record = EvidenceRecord(
         run_id=run_id,
@@ -1241,6 +1247,22 @@ def test_sv13_proof_explain_hle_verified_relocated_and_no_text_leak(
         == "unknown_not_captured"
     )
     assert explained.protocol_capture["stderr_scope_note"] is not None
+
+    # Post-SV2.1 proof with captured max_completion_tokens reports exact launch+plan capture.
+    sv21_root, sv21_id = _export_hle_scored_proof(
+        tmp_path / "src-sv21",
+        run_id="run-sv21-hle-cap",
+        judged_raw=judged,
+        correct=1,
+        total=2,
+        historical_unknown_cap=False,
+    )
+    sv21_explained = explain_private_proof(sv21_root, expected_proof_id=sv21_id)
+    assert sv21_explained.protocol_capture["requested_max_completion_tokens"] == 8192
+    assert (
+        sv21_explained.protocol_capture["requested_max_completion_tokens_status"]
+        == "captured_from_launch_and_plan"
+    )
     assert explained.source_artifact_sha256 is not None
     assert explained.stderr_artifact_sha256 is not None
 

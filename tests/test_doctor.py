@@ -252,3 +252,39 @@ def test_inspect_doctor_docker_requirement_matches_profile(
 
     docker = next(check for check in report.checks if check.name == "docker")
     assert docker.status == expected_status
+
+
+def test_sv21_plan_doctor_exposes_hle_max_completion_tokens_and_omits_on_non_hle() -> None:
+    from bencheval.benchmark_plan import plan_control_plane
+    from bencheval.doctor import plan_selection, run_plan_doctor
+
+    hle_plan = plan_control_plane(
+        benchmark_id="hle",
+        slice_id="smoke",
+        runtime_id=None,
+        model_id="kimi-k2.7-code",
+    )
+    assert hle_plan.max_completion_tokens == 8192
+    hle_sel = plan_selection(hle_plan)
+    assert hle_sel["max_completion_tokens"] == 8192
+    hle_report = run_plan_doctor(hle_plan)
+    cap_check = next(c for c in hle_report.checks if c.name == "hle_max_completion_tokens")
+    assert cap_check.status == "pass"
+    assert "8192" in cap_check.message
+
+    legacy_hle_plan = hle_plan.model_copy(update={"max_completion_tokens": None})
+    legacy_report = run_plan_doctor(legacy_hle_plan)
+    legacy_cap_check = next(
+        c for c in legacy_report.checks if c.name == "hle_max_completion_tokens"
+    )
+    assert legacy_cap_check.status == "fail"
+    assert legacy_report.ok is False
+
+    tb_plan = plan_control_plane(
+        benchmark_id="terminal-bench",
+        slice_id="tier1-one",
+        runtime_id="codex-cli",
+        model_id="kimi-k2.7-code",
+    )
+    assert tb_plan.max_completion_tokens is None
+    assert "max_completion_tokens" not in plan_selection(tb_plan)

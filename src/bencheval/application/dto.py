@@ -81,6 +81,7 @@ class PlanPreviewDTO(ViewDTO):
     model_id: str
     max_cost_usd: float
     max_wall_clock_sec: int
+    max_completion_tokens: int | None = None
     network_policy: str
     diagnostic: bool
     executable: bool

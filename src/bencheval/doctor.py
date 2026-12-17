@@ -636,7 +636,7 @@ def _swebench_launch_identity_check(plan: RunPlan) -> DoctorCheck:
 
 def plan_selection(plan: RunPlan) -> dict[str, object]:
     """The non-secret identity the plan resolved; what doctor and evidence share."""
-    return {
+    selection: dict[str, object] = {
         "benchmark_id": plan.benchmark_id,
         "slice_id": plan.slice_id,
         "harness_kind": plan.harness_kind,
@@ -655,6 +655,9 @@ def plan_selection(plan: RunPlan) -> dict[str, object]:
             plan.actor_binding_snapshot.sha256 if plan.actor_binding_snapshot else None
         ),
     }
+    if plan.max_completion_tokens is not None:
+        selection["max_completion_tokens"] = plan.max_completion_tokens
+    return selection
 
 
 def _preparation_hint(recipe: PreparationRecipe, context: str, root: Path) -> str:
@@ -738,6 +741,18 @@ def run_plan_doctor(plan: RunPlan) -> DoctorReport:
         checks = _bfcl_native_checks(plan.model_id)
     elif harness == "hle-native":
         checks = _hle_native_checks()
+        checks.append(
+            DoctorCheck(
+                "hle_max_completion_tokens",
+                "pass" if plan.max_completion_tokens is not None else "fail",
+                (
+                    f"requested prediction max_completion_tokens={plan.max_completion_tokens}"
+                    if plan.max_completion_tokens is not None
+                    else "HLE plan is missing positive max_completion_tokens; re-plan with "
+                    "budget.max_completion_tokens declared on the slice"
+                ),
+            ),
+        )
     elif harness == "cybermetric-native":
         checks = _cybermetric_native_checks(plan)
     else:

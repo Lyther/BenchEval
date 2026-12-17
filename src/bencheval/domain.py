@@ -25,7 +25,15 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Literal, NewType, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from bencheval.actor_binding import ActorBinding
 from bencheval.model_binding import ModelBinding
@@ -358,6 +366,26 @@ class SliceBudget(BaseModel):
     max_instances: int = Field(gt=0, le=100_000)
     max_wall_clock_sec_per_instance: int = Field(gt=0, le=86_400)
     max_total_cost_usd: Decimal = Field(gt=0)
+    max_completion_tokens: int | None = None
+
+    @field_validator("max_completion_tokens", mode="before")
+    @classmethod
+    def _validate_max_completion_tokens(cls, value: object) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError("max_completion_tokens must be a positive integer")
+        return value
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_max_completion_tokens(
+        self,
+        handler: SerializerFunctionWrapHandler,
+    ) -> object:
+        data = handler(self)
+        if isinstance(data, dict) and self.max_completion_tokens is None:
+            data.pop("max_completion_tokens", None)
+        return data
 
 
 class SliceLabels(BaseModel):
@@ -462,6 +490,29 @@ class RunPlan(BaseModel):
     max_cost_usd: float = Field(ge=0.0)
     max_wall_clock_sec: int = Field(gt=0)
     max_wall_clock_sec_per_instance: int = Field(gt=0)
+    # Optional protocol-neutral completion token budget (architecture §25.5).
+    # Omitted from serialization when None so unrelated plan bytes/fingerprints
+    # remain identical and historical plans without the key stay readable.
+    max_completion_tokens: int | None = None
+
+    @field_validator("max_completion_tokens", mode="before")
+    @classmethod
+    def _validate_max_completion_tokens(cls, value: object) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError("max_completion_tokens must be a positive integer")
+        return value
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_max_completion_tokens(
+        self,
+        handler: SerializerFunctionWrapHandler,
+    ) -> object:
+        data = handler(self)
+        if isinstance(data, dict) and self.max_completion_tokens is None:
+            data.pop("max_completion_tokens", None)
+        return data
 
     @model_validator(mode="before")
     @classmethod

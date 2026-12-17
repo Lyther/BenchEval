@@ -953,6 +953,7 @@ def _evidence_from_hle_outcome(
         counts_toward_pass_at_k=outcome.counts_toward_pass_at_k,
         cleanup_result=cleanup_result,
         access_evidence=outcome.access_evidence,
+        token_usage=outcome.token_usage,
     )
 
 

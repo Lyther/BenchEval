@@ -577,6 +577,7 @@ class OperatorOperations:
             model_id=plan.model_id,
             max_cost_usd=plan.max_cost_usd,
             max_wall_clock_sec=plan.max_wall_clock_sec,
+            max_completion_tokens=plan.max_completion_tokens,
             network_policy=plan.network_policy,
             diagnostic=plan.diagnostic,
             executable=executable,
