@@ -10,7 +10,8 @@ Product spine: `benchmark → (runtime | agent)? → model via provider → evid
 | --- | --- |
 | [`domain.py`](../../src/bencheval/domain.py) | Shared enums, `RunPlan`, runtime/slice DTOs, failure labels |
 | [`evidence.py`](../../src/bencheval/evidence.py) | `EvidenceRecord` JSONL schema |
-| [`evidence_compare.py`](../../src/bencheval/evidence_compare.py) | Compare two evidence JSONL runs |
+| [`score_summary.py`](../../src/bencheval/score_summary.py) | Pure interpretation of native score units (`judgments`, `scored_samples`, `tasks`), whole-slice pass flags, unavailable runs, and per-instance comparison unit guards (`ADR-SV-02`) |
+| [`evidence_compare.py`](../../src/bencheval/evidence_compare.py) | Compare two per-instance evidence JSONL runs (refuses whole-slice aggregate evidence under `ADR-SV-02`) |
 | [`benchmark_registry.py`](../../src/bencheval/benchmark_registry.py) | `config/benchmarks.yaml` → catalog (8 rows; 4 Tier-0 executables) |
 | [`runtime_registry.py`](../../src/bencheval/runtime_registry.py) | `config/runtimes/*.yaml` |
 | [`agent_registry.py`](../../src/bencheval/agent_registry.py) | `config/agents/*.yaml` |
@@ -36,7 +37,7 @@ bencheval run <benchmark>/<slice> --model <id>
             [--dry-run | -y] [--output …] [--artifacts-dir …]
 bencheval report|compare|export|export-run …
 bencheval evidence register … | list --current
-bencheval proof export|verify|import …
+bencheval proof export|verify|explain|import …
 bencheval ui [--port <loopback-port>] [--no-open]       # optional `ui` extra
 ```
 
@@ -47,6 +48,10 @@ Planning rejects unknown models, provider_route mismatches, runtime/agent XOR vi
 ## Evidence
 
 Primary scoring is `EvidenceRecord` JSONL + `bencheval compare`. Failed adapter attempts must still append a row with a canonical `FailureLabel` (never crash on construct).
+
+- **Native score summaries (`SV1.1`):** `bencheval report` and the console's Run Detail lead with a per-`(run_id, config)` native score summary separating native accuracy (`judgments` for HLE, `scored_samples` with `unique_samples × epochs` for GPQA, `tasks` for per-instance lanes), whole-slice pass flags (`primary_pass`), unavailable/prelaunch runs, and conflicting metadata.
+- **Aggregate comparison refusal (`SV1.2` / `ADR-SV-02`):** `bencheval compare` (including `--mode product`, mixed inputs, and direct library calls) refuses whole-slice aggregate evidence (`gpqa`, `hle`, `evidence_shape: aggregate_slice`, `*-aggregate`) before matching, exiting with code `1` and writing no output artifact. Automation consumers inspecting HLE or GPQA runs must call `bencheval report <evidence.jsonl>` separately for each run rather than comparing whole-slice `primary_pass` flags.
+- **Verified offline proof explanation (`SV1.3`):** `bencheval proof explain PATH [--expected sha256:...]` (and the console Proofs page) verifies a complete `private_proof_v1` directory against its inventory, binds `--expected` to the same held inventory, decodes the explicitly referenced inventoried native authority bytes (currently HLE), and emits a deterministic, text-free JSON explanation (`score_status: "verified"` or `"unavailable"`, exit `0`). Unsupported adapters (such as GPQA), legacy proofs missing `run-plan.json`, integrity mismatches, duplicate keys, conflicting counts, or invalid nonzero-exit exceptions exit `1` with no success payload while leaving `bencheval proof verify` and `bencheval report` intact.
 
 ## Config bundle
 

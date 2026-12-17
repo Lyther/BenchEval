@@ -1090,8 +1090,6 @@ class OperatorOperations:
         require_per_instance_comparison_unit(
             baseline,
             current,
-            baseline_label=str(baseline_path),
-            current_label=str(current_path),
         )
         if mode == "product":
             result = compare_product_evidence(

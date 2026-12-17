@@ -665,3 +665,43 @@ def test_sv13_console_proof_explain_binds_expected_and_refuses_symlinks(tmp_path
     link.symlink_to(proof_root)
     with pytest.raises(BenchEvalError, match="symlink"):
         ops.proof_explain(link, expected=proof_id)
+
+
+def test_sv14_console_compare_refusal_survives_ui_redaction(tmp_path: Path) -> None:
+    from bencheval.redaction import redact_string
+
+    hle_a = tmp_path / "hle-a.jsonl"
+    hle_b = tmp_path / "hle-b.jsonl"
+    for path, rid, acc, correct in ((hle_a, "hle-a", 0.5, 1), (hle_b, "hle-b", 0.0, 0)):
+        row = EvidenceRecord(
+            run_id=rid,
+            task_id="hle-smoke-aggregate",
+            instance_id="hle-smoke-aggregate",
+            benchmark_id="hle",
+            slice_id="smoke",
+            adapter_id="hle",
+            model_id="gpt-5.2-2025-12-11",
+            execution_profile="E3",
+            backend="inspect",
+            primary_pass=False,
+            partial_score=acc,
+            cost_usd=0.0,
+            latency_sec=10.0,
+            verifier_integrity_label="native",
+            counts_toward_pass_at_k=True,
+            artifact_paths=[],
+            verifier_log_path=None,
+            native_score={"accuracy": acc, "correct": correct, "total": 2},
+            adapter_metadata={"evidence_shape": "aggregate_slice"},
+            created_at=datetime.now(tz=UTC),
+        )
+        path.write_text(row.model_dump_json() + "\n", encoding="utf-8")
+
+    out = tmp_path / "out.md"
+    with pytest.raises(BenchEvalError) as exc_info:
+        OperatorOperations().compare(hle_a, hle_b, out, output_format="markdown")
+    assert not out.exists()
+    redacted = redact_string(str(exc_info.value))
+    assert "unsupported comparison unit" in redacted
+    assert "bencheval report" in redacted
+    assert "[redacted-path]" not in redacted
