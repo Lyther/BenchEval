@@ -229,6 +229,73 @@ def extract_token_accounting(
     return (prompt, visible_comp, output_billed, unattributed, total)
 
 
+def has_incomplete_aggregate_token_usage(
+    record: EvidenceRecord,
+    effective_usage: Mapping[str, int] | None = None,
+) -> bool:
+    """Return True when an aggregate record's token usage covers only a subset of items."""
+    if effective_usage is None:
+        from bencheval.evidence import extract_record_token_usage
+
+        effective_usage, _ = extract_record_token_usage(record)
+    meta = record.adapter_metadata if isinstance(record.adapter_metadata, Mapping) else {}
+    if meta.get("hle_token_usage_coverage") in {"partial", "none"}:
+        return True
+    native = record.native_score if isinstance(record.native_score, Mapping) else {}
+    raw_total = native.get("total")
+    if isinstance(raw_total, int) and not isinstance(raw_total, bool) and raw_total > 0:
+        for count_key in (
+            "usable_usage_row_count",
+            "prompt_tokens_row_count",
+            "completion_tokens_row_count",
+        ):
+            cnt = native.get(count_key)
+            if isinstance(cnt, int) and not isinstance(cnt, bool) and cnt < raw_total:
+                return True
+        if effective_usage and "total_tokens" in effective_usage:
+            t_cnt = native.get("total_tokens_row_count")
+            if isinstance(t_cnt, int) and not isinstance(t_cnt, bool) and t_cnt < raw_total:
+                return True
+        raw_present = meta.get("hle_usage_rows_present")
+        if (
+            isinstance(raw_present, str)
+            and raw_present.strip().isdigit()
+            and int(raw_present.strip()) < raw_total
+        ):
+            return True
+    return False
+
+
+def has_unmetered_judge_usage(record: EvidenceRecord) -> bool:
+    """Return True when a separately dispatched judge phase lacks token/cost metering."""
+    meta = record.adapter_metadata if isinstance(record.adapter_metadata, Mapping) else {}
+    native = record.native_score if isinstance(record.native_score, Mapping) else {}
+    if (
+        meta.get("hle_token_usage_scope") == "prediction_only_judge_unmetered"
+        or native.get("token_usage_scope") == "prediction_only_judge_unmetered"
+    ):
+        return True
+    is_hle = (
+        record.adapter_id == "hle"
+        or record.benchmark_id == "hle"
+        or meta.get("adapter_id") == "hle"
+        or record.harness_kind == "hle-native"
+        or meta.get("harness_kind") == "hle-native"
+    )
+    if not is_hle:
+        return False
+    if meta.get("hle_judge_launched") == "false" or native.get("judge_launched") is False:
+        return False
+    return bool(
+        meta.get("hle_judge_launched") == "true"
+        or native.get("judge_launched") is True
+        or record.judge_model_id
+        or meta.get("effective_judge_model_id")
+        or native.get("effective_judge_model_id")
+        or isinstance(native.get("total"), int)
+    )
+
+
 def _record_cost_decimal(
     record: EvidenceRecord,
     sheet: PricingSheet | None,
@@ -246,6 +313,8 @@ def _record_cost_decimal(
     )
     if effective_cost > 0.0 and not reported_unavailable:
         return Decimal(str(effective_cost)), "provider_reported", accounting
+    if has_incomplete_aggregate_token_usage(record, effective_usage):
+        return None, "unavailable", accounting
     if sheet is not None and (prompt > 0 or output_billed > 0):
         candidates: list[str] = [record.model_id]
         api_model = record.adapter_metadata.get("api_model")
@@ -262,7 +331,12 @@ def _record_cost_decimal(
                 Decimal(prompt) * mp.input_usd_per_mtok / _MTOK
                 + Decimal(output_billed) * mp.output_usd_per_mtok / _MTOK
             )
-            return dec, "reference_rate_estimate", accounting
+            row_basis: CostBasis = (
+                "partial_reference_estimate"
+                if has_unmetered_judge_usage(record)
+                else "reference_rate_estimate"
+            )
+            return dec, row_basis, accounting
     return None, "unavailable", accounting
 
 
@@ -276,7 +350,10 @@ def estimate_record_cost(
         estimated_usd=round(float(dec), 8) if dec is not None else None,
         basis=basis,
         pricing_version=(
-            sheet.version if basis == "reference_rate_estimate" and sheet is not None else None
+            sheet.version
+            if basis in ("reference_rate_estimate", "partial_reference_estimate")
+            and sheet is not None
+            else None
         ),
         prompt_tokens=prompt,
         visible_completion_tokens=vis_comp,
@@ -314,6 +391,7 @@ def estimate_records_cost(
     total_sum = 0
     provider_cnt = 0
     ref_cnt = 0
+    partial_ref_cnt = 0
     unpriced_cnt = 0
     total_dec = Decimal(0)
 
@@ -330,10 +408,13 @@ def estimate_records_cost(
         elif row_basis == "reference_rate_estimate" and dec is not None:
             ref_cnt += 1
             total_dec += dec
+        elif row_basis == "partial_reference_estimate" and dec is not None:
+            partial_ref_cnt += 1
+            total_dec += dec
         else:
             unpriced_cnt += 1
 
-    priced_cnt = provider_cnt + ref_cnt
+    priced_cnt = provider_cnt + ref_cnt + partial_ref_cnt
     if priced_cnt == 0:
         basis: CostBasis = "unavailable"
         estimated: float | None = None
@@ -341,14 +422,22 @@ def estimate_records_cost(
     else:
         estimated = round(float(total_dec), 8)
         if unpriced_cnt > 0:
-            basis = "partial_provider_reported" if ref_cnt == 0 else "partial_reference_estimate"
+            basis = (
+                "partial_provider_reported"
+                if (ref_cnt == 0 and partial_ref_cnt == 0)
+                else "partial_reference_estimate"
+            )
+        elif partial_ref_cnt > 0:
+            basis = "partial_reference_estimate"
         elif provider_cnt > 0 and ref_cnt == 0:
             basis = "provider_reported"
         elif ref_cnt > 0 and provider_cnt == 0:
             basis = "reference_rate_estimate"
         else:
             basis = "mixed"
-        pricing_version = sheet.version if ref_cnt > 0 and sheet is not None else None
+        pricing_version = (
+            sheet.version if (ref_cnt + partial_ref_cnt) > 0 and sheet is not None else None
+        )
 
     return CostEstimate(
         estimated_usd=estimated,
@@ -373,6 +462,8 @@ __all__ = [
     "estimate_record_cost",
     "estimate_records_cost",
     "extract_token_accounting",
+    "has_incomplete_aggregate_token_usage",
+    "has_unmetered_judge_usage",
     "load_default_pricing",
     "load_pricing",
 ]

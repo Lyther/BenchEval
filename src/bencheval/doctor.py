@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import Literal
 
 from bencheval.backends import HARBOR_BACKEND, INSPECT_BACKEND, ExecutionBackend
-from bencheval.domain import ExecutionProfile, RunPlan
+from bencheval.domain import (
+    ExecutionProfile,
+    RunPlan,
+    unsupported_max_completion_tokens_reason,
+)
 from bencheval.exceptions import BenchEvalError
 from bencheval.model_registry import ModelRegistry
 from bencheval.paths import describe_config_root, is_project_checkout, results_root
@@ -636,7 +640,7 @@ def _swebench_launch_identity_check(plan: RunPlan) -> DoctorCheck:
 
 def plan_selection(plan: RunPlan) -> dict[str, object]:
     """The non-secret identity the plan resolved; what doctor and evidence share."""
-    return {
+    selection: dict[str, object] = {
         "benchmark_id": plan.benchmark_id,
         "slice_id": plan.slice_id,
         "harness_kind": plan.harness_kind,
@@ -655,6 +659,9 @@ def plan_selection(plan: RunPlan) -> dict[str, object]:
             plan.actor_binding_snapshot.sha256 if plan.actor_binding_snapshot else None
         ),
     }
+    if plan.max_completion_tokens is not None:
+        selection["max_completion_tokens"] = plan.max_completion_tokens
+    return selection
 
 
 def _preparation_hint(recipe: PreparationRecipe, context: str, root: Path) -> str:
@@ -738,11 +745,26 @@ def run_plan_doctor(plan: RunPlan) -> DoctorReport:
         checks = _bfcl_native_checks(plan.model_id)
     elif harness == "hle-native":
         checks = _hle_native_checks()
+        checks.append(
+            DoctorCheck(
+                "hle_max_completion_tokens",
+                "pass" if plan.max_completion_tokens is not None else "fail",
+                (
+                    f"requested prediction max_completion_tokens={plan.max_completion_tokens}"
+                    if plan.max_completion_tokens is not None
+                    else "HLE plan is missing positive max_completion_tokens; re-plan with "
+                    "budget.max_completion_tokens declared on the slice"
+                ),
+            ),
+        )
     elif harness == "cybermetric-native":
         checks = _cybermetric_native_checks(plan)
     else:
         checks = _swebench_native_checks()
         checks.append(_swebench_launch_identity_check(plan))
+    unsupported_cap = unsupported_max_completion_tokens_reason(plan)
+    if unsupported_cap is not None:
+        checks.append(DoctorCheck("max_completion_tokens", "fail", unsupported_cap))
     checks.append(_plan_credentials_check(plan))
     if harness == "hle-native":
         checks.append(_judge_credentials_check(plan))

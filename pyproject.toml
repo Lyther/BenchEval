@@ -51,9 +51,9 @@ eval = [
 ]
 analytics = ["duckdb>=1.2.0", "pyarrow>=18.0.0"]
 ui = [
-    # Optional local operator console. Bounded to the reviewed 3.x API; core
-    # imports remain NiceGUI-free when this extra is not installed.
-    "nicegui>=3.16.0,<4.0.0",
+    # Optional local operator console. NiceGUI >=4.2 replaces orjson with meteorjson;
+    # core imports remain NiceGUI-free when this extra is not installed.
+    "nicegui>=4.2.0,<5.0.0",
 ]
 
 [dependency-groups]

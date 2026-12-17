@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import socket
-from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -24,10 +23,13 @@ from bencheval.application.dto import (
     DoctorCheckDTO,
     DoctorViewDTO,
     EvidenceSummaryDTO,
+    NativeScoreSummaryDTO,
     OperationalSummaryDTO,
     PlanPreviewDTO,
     PlanRequestDTO,
+    ProofExplanationDTO,
     ProofViewDTO,
+    ProtocolDiffDTO,
     QualificationViewDTO,
     ReadinessItemDTO,
     RunDetailDTO,
@@ -63,7 +65,10 @@ from bencheval.evidence_compare import (
 from bencheval.exceptions import BenchEvalError, LiveRunManifestError
 from bencheval.export import export_evidence
 from bencheval.ids import new_run_id
-from bencheval.live_proof import producer_content_ok, qualify_lane, registration_identity_mismatch
+from bencheval.live_proof import (
+    qualify_passed_registration_evidence,
+    qualify_planned_evidence,
+)
 from bencheval.live_run_manifest import (
     LiveRunRecord,
     LiveRunStatus,
@@ -94,10 +99,10 @@ from bencheval.product_compare import (
 )
 from bencheval.proof_bundle import (
     default_proofs_dir,
+    explain_private_proof,
     export_private_proof,
     import_private_proof,
     inspect_private_proof,
-    is_bound_aggregate_population,
     scan_private_proofs,
 )
 from bencheval.provider_registry import load_provider_catalog
@@ -113,6 +118,14 @@ from bencheval.runtime_compare import (
     render_runtime_comparison_markdown,
 )
 from bencheval.runtime_registry import load_runtime_catalog
+from bencheval.score_summary import (
+    build_four_field_disclosure,
+    diff_run_protocol_snapshots,
+    extract_run_protocol_snapshots,
+    format_native_score_line,
+    require_per_instance_comparison_unit,
+    summarize_native_scores,
+)
 from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
 from bencheval.swebench_adapter import SWEBENCH_ADAPTER_ID, default_swebench_process_runner
 
@@ -568,6 +581,7 @@ class OperatorOperations:
             model_id=plan.model_id,
             max_cost_usd=plan.max_cost_usd,
             max_wall_clock_sec=plan.max_wall_clock_sec,
+            max_completion_tokens=plan.max_completion_tokens,
             network_policy=plan.network_policy,
             diagnostic=plan.diagnostic,
             executable=executable,
@@ -779,26 +793,9 @@ class OperatorOperations:
                 eligible_count=0,
                 reasons=(f"current launch admission unavailable: {exc}",),
             )
-        if is_bound_aggregate_population(plan, records):
-            expected = 1
-        elif any(
-            isinstance(row.adapter_metadata, Mapping)
-            and row.adapter_metadata.get("evidence_shape") == "aggregate_slice"
-            for row in records
-        ):
-            return QualificationViewDTO(
-                ok=False,
-                eligible_count=0,
-                reasons=(
-                    "aggregate evidence does not match planned slice population "
-                    f"({len(plan.instances)} planned samples)",
-                ),
-            )
-        else:
-            expected = len(plan.instances)
-        result = qualify_lane(
+        result = qualify_planned_evidence(
             evidence_path,
-            expected_instances=expected,
+            plan=plan,
             benchmark_id=first.benchmark_id,
             slice_id=first.slice_id,
             require_runtime=first.runtime_id is not None,
@@ -886,6 +883,40 @@ class OperatorOperations:
             matched_records,
             pricing_sheet=pricing_sheet,
         )
+        native_score_summaries = (
+            tuple(
+                NativeScoreSummaryDTO(
+                    run_id=s.run_id,
+                    benchmark_id=s.benchmark_id,
+                    slice_id=s.slice_id,
+                    benchmark_version=s.benchmark_version,
+                    adapter_id=s.adapter_id,
+                    model_id=s.model_id,
+                    judge_model_id=s.judge_model_id,
+                    interpretation_label=s.interpretation_label,
+                    scoring_authority=s.scoring_authority,
+                    evidence_shape=s.evidence_shape,
+                    score_status=s.score_status,
+                    unit=s.unit,
+                    planned_slots=s.planned_slots,
+                    native_correct=s.native_correct,
+                    native_total=s.native_total,
+                    native_accuracy=s.native_accuracy,
+                    whole_slice_outcome=s.whole_slice_outcome,
+                    unique_samples=s.unique_samples,
+                    epochs=s.epochs,
+                    eligible_rows=s.eligible_rows,
+                    total_rows=s.total_rows,
+                    failure_classes=s.failure_classes,
+                    caveats=s.caveats,
+                    reason_codes=s.reason_codes,
+                    summary_line=format_native_score_line(s),
+                )
+                for s in summarize_native_scores(matched_records)
+            )
+            if matched_records and not conflicts
+            else ()
+        )
         qualification = self.qualify(Path(summary.evidence_path)) if summary.evidence_path else None
         if qualification is not None and foreign_run_ids:
             if not matched_records:
@@ -934,6 +965,7 @@ class OperatorOperations:
             qualification=qualification,
             actions=actions,
             operational_summary=operational_summary,
+            native_score_summaries=native_score_summaries,
         )
 
     def register(
@@ -979,48 +1011,25 @@ class OperatorOperations:
         )
         if terminal and not records:
             raise BenchEvalError("terminal status requires non-empty EvidenceRecord JSONL")
+        recorded_benchmark = benchmark_id
         if status == "passed":
             if benchmark_id is None or slice_id is None or evidence_path is None:
                 raise BenchEvalError("passed requires benchmark, slice, and evidence")
-            entry = load_benchmark_catalog().by_id_or_alias(benchmark_id)
-            if not entry.executable:
-                raise BenchEvalError("passed requires a catalog-executable benchmark")
-            population_qualification = self.qualify(evidence_path)
-            if not population_qualification.ok:
-                raise BenchEvalError(
-                    "passed registration is not live-proof qualified: "
-                    + "; ".join(population_qualification.reasons),
-                )
-            qualification = qualify_lane(
-                evidence_path,
-                expected_instances=1,
+            err = qualify_passed_registration_evidence(
+                evidence_path=evidence_path,
                 benchmark_id=benchmark_id,
                 slice_id=slice_id,
-                require_runtime=runtime_id is not None,
-            )
-            if not qualification.ok:
-                raise BenchEvalError(
-                    "passed registration is not live-proof qualified: "
-                    + "; ".join(qualification.reasons),
-                )
-            mismatch = registration_identity_mismatch(
-                qualification.eligible_rows,
                 run_id=run_id,
                 model_id=model_id,
                 runtime_id=runtime_id,
             )
-            if mismatch is not None:
-                raise BenchEvalError(f"passed registration identity mismatch: {mismatch}")
-            contents = {
-                row.adapter_metadata.get("producer_content_sha256")
-                for row in qualification.eligible_rows
-            }
-            if len(contents) != 1 or any(not producer_content_ok(value) for value in contents):
-                raise BenchEvalError("passed requires one producer content digest on every row")
+            if err is not None:
+                raise BenchEvalError(err)
+            recorded_benchmark = load_benchmark_catalog().by_id_or_alias(benchmark_id).id
         record = LiveRunRecord(
             run_id=run_id,
             host=host or socket.gethostname(),
-            benchmark=benchmark_id,
+            benchmark=recorded_benchmark,
             slice_id=slice_id,
             runtime=runtime_id,
             model_id=model_id,
@@ -1085,6 +1094,10 @@ class OperatorOperations:
             pricing_sheet = _parse_pricing_text(pricing_text, source=str(pricing_path))
         baseline = _read_console_evidence(baseline_path, role="baseline evidence")
         current = _read_console_evidence(current_path, role="current evidence")
+        require_per_instance_comparison_unit(
+            baseline,
+            current,
+        )
         if mode == "product":
             result = compare_product_evidence(
                 baseline,
@@ -1139,6 +1152,34 @@ class OperatorOperations:
                 "valid": valid,
                 "detail": details or (() if valid else ("comparison is invalid",)),
             },
+        )
+
+    def protocol_diff(
+        self,
+        baseline_path: Path,
+        current_path: Path,
+    ) -> ProtocolDiffDTO:
+        """Compare safe protocol settings and execution coverage without computing a score delta."""
+        baseline = _read_console_evidence(baseline_path, role="baseline evidence")
+        current = _read_console_evidence(current_path, role="current evidence")
+        left_snaps = extract_run_protocol_snapshots(baseline)
+        right_snaps = extract_run_protocol_snapshots(current)
+        if len(left_snaps) != 1 or len(right_snaps) != 1:
+            raise BenchEvalError(
+                "protocol diff requires exactly one unambiguous run configuration per file "
+                f"(got baseline={len(left_snaps)}, current={len(right_snaps)})",
+            )
+        left_snap = left_snaps[0]
+        right_snap = right_snaps[0]
+        diffs = diff_run_protocol_snapshots(left_snap, right_snap)
+        disclosure = build_four_field_disclosure([*baseline, *current])
+        return ProtocolDiffDTO(
+            left_run_id=left_snap.run_id,
+            right_run_id=right_snap.run_id,
+            diffs=tuple(d.to_dict() for d in diffs),
+            left_execution_outcomes=dict(left_snap.execution_outcomes),
+            right_execution_outcomes=dict(right_snap.execution_outcomes),
+            disclosure=disclosure.to_dict(),
         )
 
     # --- exposure studies ---------------------------------------------------------
@@ -1422,6 +1463,46 @@ class OperatorOperations:
             classification_reason=summary.classification_reason,
             verified=True,
             benchmark_id=summary.benchmark_id,
+        )
+
+    def proof_explain(self, path: Path, expected: str | None = None) -> ProofExplanationDTO:
+        symlink = _symlink_component(path)
+        if symlink is not None:
+            raise BenchEvalError(f"proof path contains a symlink component: {symlink}")
+        explained = explain_private_proof(path, expected_proof_id=expected)
+        return ProofExplanationDTO(
+            proof_id=explained.proof_id,
+            run_id=explained.run_id,
+            classification=explained.classification,
+            benchmark_id=explained.benchmark_id,
+            slice_id=explained.slice_id,
+            benchmark_version=explained.benchmark_version,
+            adapter_id=explained.adapter_id,
+            model_id=explained.model_id,
+            effective_model_id=explained.effective_model_id,
+            judge_model_id=explained.judge_model_id,
+            effective_judge_model_id=explained.effective_judge_model_id,
+            interpretation_label=explained.interpretation_label,
+            scoring_authority=explained.scoring_authority,
+            evidence_shape=explained.evidence_shape,
+            score_status=explained.score_status,
+            unit=explained.unit,
+            planned_slots=explained.planned_slots,
+            native_correct=explained.native_correct,
+            native_total=explained.native_total,
+            native_accuracy=explained.native_accuracy,
+            whole_slice_outcome=explained.whole_slice_outcome,
+            observed_coverage=dict(explained.observed_coverage),
+            protocol_capture=dict(explained.protocol_capture),
+            source_artifact_relpath=explained.source_artifact_relpath,
+            source_artifact_sha256=explained.source_artifact_sha256,
+            stderr_artifact_relpath=explained.stderr_artifact_relpath,
+            stderr_artifact_sha256=explained.stderr_artifact_sha256,
+            failure_classes=explained.failure_classes,
+            caveats=explained.caveats,
+            reason_codes=explained.reason_codes,
+            limitations=explained.limitations,
+            summary_line=explained.summary_line,
         )
 
     def proof_import(self, path: Path, store: Path | None = None) -> ProofViewDTO:

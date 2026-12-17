@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from pathlib import Path
 
 import pytest
 
@@ -252,3 +253,112 @@ def test_inspect_doctor_docker_requirement_matches_profile(
 
     docker = next(check for check in report.checks if check.name == "docker")
     assert docker.status == expected_status
+
+
+def test_sv21_plan_doctor_exposes_hle_max_completion_tokens_and_omits_on_non_hle() -> None:
+    from bencheval.benchmark_plan import plan_control_plane
+    from bencheval.doctor import plan_selection, run_plan_doctor
+
+    hle_plan = plan_control_plane(
+        benchmark_id="hle",
+        slice_id="smoke",
+        runtime_id=None,
+        model_id="kimi-k2.7-code",
+    )
+    assert hle_plan.max_completion_tokens == 8192
+    hle_sel = plan_selection(hle_plan)
+    assert hle_sel["max_completion_tokens"] == 8192
+    hle_report = run_plan_doctor(hle_plan)
+    cap_check = next(c for c in hle_report.checks if c.name == "hle_max_completion_tokens")
+    assert cap_check.status == "pass"
+    assert "8192" in cap_check.message
+
+    legacy_hle_plan = hle_plan.model_copy(update={"max_completion_tokens": None})
+    legacy_report = run_plan_doctor(legacy_hle_plan)
+    legacy_cap_check = next(
+        c for c in legacy_report.checks if c.name == "hle_max_completion_tokens"
+    )
+    assert legacy_cap_check.status == "fail"
+    assert legacy_report.ok is False
+
+    tb_plan = plan_control_plane(
+        benchmark_id="terminal-bench",
+        slice_id="tier1-one",
+        runtime_id="codex-cli",
+        model_id="kimi-k2.7-code",
+    )
+    assert tb_plan.max_completion_tokens is None
+    assert "max_completion_tokens" not in plan_selection(tb_plan)
+
+
+def test_sv21_non_hle_plan_with_max_completion_tokens_fails_closed_everywhere(
+    tmp_path: Path,
+) -> None:
+    import json
+
+    from pydantic import ValidationError
+
+    from bencheval.benchmark_plan import plan_control_plane
+    from bencheval.bfcl_native_adapter import run_bfcl_instance
+    from bencheval.control_plane_executor import execute_control_plane_run
+    from bencheval.doctor import run_plan_doctor
+    from bencheval.domain import RunPlan
+    from bencheval.exceptions import BenchEvalError
+    from bencheval.gpqa_adapter import run_gpqa_slice
+    from bencheval.terminal_bench_harbor import run_terminal_bench_instance
+
+    gpqa_plan = plan_control_plane(
+        benchmark_id="gpqa-diamond",
+        slice_id="smoke",
+        runtime_id=None,
+        model_id="kimi-k2.7-code",
+    )
+    # 1. Deserializing a non-HLE RunPlan carrying max_completion_tokens is rejected.
+    tampered_json = json.loads(gpqa_plan.model_dump_json())
+    tampered_json["max_completion_tokens"] = 4096
+    with pytest.raises(ValidationError, match="does not consume or bind max_completion_tokens"):
+        RunPlan.model_validate_json(json.dumps(tampered_json))
+
+    # 2. Even if bypassed via model_copy(update=...), doctor, executor, and direct
+    # adapters fail closed without writing outputs.
+    copied_gpqa = gpqa_plan.model_copy(update={"max_completion_tokens": 4096})
+    doc = run_plan_doctor(copied_gpqa)
+    assert doc.ok is False
+    cap_check = next(c for c in doc.checks if c.name == "max_completion_tokens")
+    assert cap_check.status == "fail"
+
+    out_path = tmp_path / "gpqa.jsonl"
+    with pytest.raises(BenchEvalError, match="does not consume or bind max_completion_tokens"):
+        execute_control_plane_run(plan=copied_gpqa, output_path=out_path)
+    assert not out_path.exists()
+
+    with pytest.raises(BenchEvalError, match="does not consume or bind max_completion_tokens"):
+        run_gpqa_slice(plan=copied_gpqa, artifacts_dir=tmp_path / "art", repo_root=tmp_path)
+
+    bfcl_plan = plan_control_plane(
+        benchmark_id="bfcl-v4",
+        slice_id="smoke-5",
+        runtime_id=None,
+        model_id="gpt-5.2-2025-12-11",
+    ).model_copy(update={"max_completion_tokens": 4096})
+    with pytest.raises(BenchEvalError, match="does not consume or bind max_completion_tokens"):
+        run_bfcl_instance(
+            plan=bfcl_plan,
+            instance_id="simple_python",
+            artifacts_dir=tmp_path / "art-bfcl",
+            repo_root=tmp_path,
+        )
+
+    tb_plan = plan_control_plane(
+        benchmark_id="terminal-bench",
+        slice_id="tier1-one",
+        runtime_id="codex-cli",
+        model_id="kimi-k2.7-code",
+    ).model_copy(update={"max_completion_tokens": 4096})
+    with pytest.raises(BenchEvalError, match="does not consume or bind max_completion_tokens"):
+        run_terminal_bench_instance(
+            plan=tb_plan,
+            instance_id="fix-git",
+            artifacts_dir=tmp_path / "art-tb",
+            repo_root=tmp_path,
+        )

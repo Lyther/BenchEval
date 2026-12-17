@@ -85,6 +85,7 @@ from bencheval.cybermetric_adapter import (
     cybermetric_instance_id,
     default_request_runner,
     evaluate_question,
+    is_ambiguous_answer_extraction,
     parse_answer,
     run_cybermetric_slice,
     verify_attribution_files,
@@ -1822,3 +1823,40 @@ def test_admitted_runs_on_one_route_qualify_as_a_model_comparison(
     )
     assert {r.provider_config_hash for r in baseline + current} != {None}
     assert len({r.provider_config_hash for r in baseline + current}) == 1
+
+
+def test_ambiguous_answer_extraction_flag_marks_word_prefix_without_breaking_parser(
+    tmp_path: Path,
+) -> None:
+    """F004 core: preserve pinned parser while flagging word-prefix captures."""
+    assert parse_answer("The answer because it encrypts") == "B"
+    assert is_ambiguous_answer_extraction("The answer because it encrypts") is True
+    assert is_ambiguous_answer_extraction("ANSWER: B") is False
+    assert is_ambiguous_answer_extraction("**ANSWER:** (b)") is False
+
+    dataset = _Snapshot(tmp_path / "cache").dataset()
+    q_ambig = _q(1, dataset)
+    runner_ambig = _ScriptedRunner({q_ambig.question: ["The answer because it encrypts"]})
+    out_ambig = evaluate_question(
+        q_ambig,
+        api_model="m",
+        launch=_launch(),
+        runner=runner_ambig,
+        timeout_sec=30,
+    )
+    assert out_ambig.final_answer == "B"
+    assert out_ambig.adapter_metadata["ambiguous_answer_extraction"] == "true"
+    assert out_ambig.native_score["ambiguous_answer_extraction"] is True
+
+    q_strict = _q(2, dataset)
+    runner_strict = _ScriptedRunner({q_strict.question: ["Answer: b"]})
+    out_strict = evaluate_question(
+        q_strict,
+        api_model="m",
+        launch=_launch(),
+        runner=runner_strict,
+        timeout_sec=30,
+    )
+    assert out_strict.final_answer == "B"
+    assert out_strict.adapter_metadata["ambiguous_answer_extraction"] == "false"
+    assert out_strict.native_score["ambiguous_answer_extraction"] is False

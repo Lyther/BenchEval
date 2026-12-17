@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -569,25 +570,107 @@ def _default_batch_runner(
 
 
 def _parse_batch_score_file(score_path: Path, expected_ids: Sequence[str]) -> set[str]:
-    """Return set of FAILED instance ids from an official ``BFCL_v4_<cat>_score.json``."""
+    """Return set of FAILED instance ids from an official ``BFCL_v4_<cat>_score.json``.
+
+    Enforces native BFCL score-header and failure-row population invariants:
+    finite accuracy reconciled against ``correct_count / total_count``, exact
+    ``total_count == len(expected_ids)``, no duplicate failure rows, and every
+    failure id belonging to ``expected_ids``.
+    """
+    expected_set = set(expected_ids)
+    if len(expected_set) != len(expected_ids):
+        raise BenchEvalError(f"{score_path}: duplicate expected_ids supplied")
     lines = [ln for ln in score_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if not lines:
         raise BenchEvalError(f"empty score file: {score_path}")
-    header = json.loads(lines[0])
-    total = int(header["total_count"])
-    correct = int(header["correct_count"])
+    try:
+        header = json.loads(lines[0])
+    except json.JSONDecodeError as exc:
+        raise BenchEvalError(f"{score_path}: invalid score header JSON: {exc}") from exc
+    if not isinstance(header, dict):
+        raise BenchEvalError(f"{score_path}: score header must be a JSON object")
+    raw_total = header.get("total_count")
+    raw_correct = header.get("correct_count")
+    raw_acc = header.get("accuracy")
+    if (
+        isinstance(raw_total, bool)
+        or not isinstance(raw_total, int)
+        or isinstance(raw_correct, bool)
+        or not isinstance(raw_correct, int)
+        or isinstance(raw_acc, bool)
+        or not isinstance(raw_acc, (int, float))
+        or not math.isfinite(float(raw_acc))
+    ):
+        raise BenchEvalError(f"{score_path}: invalid score header counts or accuracy")
+    total = raw_total
+    correct = raw_correct
+    accuracy = float(raw_acc)
+    if total <= 0 or total != len(expected_ids) or correct < 0 or correct > total:
+        raise BenchEvalError(
+            f"{score_path}: count mismatch total={total} expected={len(expected_ids)} "
+            f"correct={correct}"
+        )
+    if not math.isclose(accuracy, correct / total, rel_tol=0.0, abs_tol=1e-6):
+        raise BenchEvalError(
+            f"{score_path}: header accuracy {accuracy!r} disagrees with "
+            f"correct/total ({correct}/{total})"
+        )
     failed_ids: set[str] = set()
     for ln in lines[1:]:
-        row = json.loads(ln)
-        if row.get("valid") is not False:
+        try:
+            row = json.loads(ln)
+        except json.JSONDecodeError as exc:
+            raise BenchEvalError(f"{score_path}: invalid failure row JSON: {exc}") from exc
+        if not isinstance(row, dict) or row.get("valid") is not False:
             raise BenchEvalError(f"unexpected non-failure row in {score_path}")
-        failed_ids.add(str(row["id"]))
-    if total != len(expected_ids) or len(failed_ids) != total - correct:
+        raw_id = row.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise BenchEvalError(f"{score_path}: failure row missing string id")
+        if raw_id not in expected_set:
+            raise BenchEvalError(
+                f"{score_path}: failure row id {raw_id!r} is outside selected population"
+            )
+        if raw_id in failed_ids:
+            raise BenchEvalError(f"{score_path}: duplicate failure row id {raw_id!r}")
+        failed_ids.add(raw_id)
+    if len(failed_ids) != total - correct:
         raise BenchEvalError(
             f"{score_path}: count mismatch total={total} expected={len(expected_ids)} "
             f"correct={correct} failed_rows={len(failed_ids)}"
         )
     return failed_ids
+
+
+def _parse_batch_generation_file(
+    res_path: Path,
+    expected_ids: Sequence[str],
+) -> dict[str, dict[str, object]]:
+    """Parse ``BFCL_v4_<cat>_result.json`` and require exact population match."""
+    expected_set = set(expected_ids)
+    gen_rows: dict[str, dict[str, object]] = {}
+    for ln in res_path.read_text(encoding="utf-8").splitlines():
+        if not ln.strip():
+            continue
+        try:
+            obj = json.loads(ln)
+        except json.JSONDecodeError as exc:
+            raise BenchEvalError(f"{res_path}: invalid generation row JSON: {exc}") from exc
+        if not isinstance(obj, dict):
+            raise BenchEvalError(f"{res_path}: generation row must be a JSON object")
+        raw_id = obj.get("id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            raise BenchEvalError(f"{res_path}: generation row missing string id")
+        if raw_id in gen_rows:
+            raise BenchEvalError(f"{res_path}: duplicate generation id {raw_id!r}")
+        gen_rows[raw_id] = obj
+    observed_set = set(gen_rows)
+    if observed_set != expected_set:
+        missing = sorted(expected_set - observed_set)
+        extra = sorted(observed_set - expected_set)
+        raise BenchEvalError(
+            f"{res_path}: generation population mismatch missing={missing} extra={extra}"
+        )
+    return gen_rows
 
 
 def _locate_category_file(root: Path, filename: str) -> Path:
@@ -619,6 +702,8 @@ def run_bfcl_variant_eval(
     """Run official ``bfcl generate`` + ``bfcl evaluate`` on a staged variant overlay."""
     if not instance_ids:
         raise BenchEvalError("instance_ids must be non-empty")
+    if len(set(instance_ids)) != len(instance_ids):
+        raise BenchEvalError("instance_ids must not contain duplicates")
     if output_path.exists():
         raise BenchEvalError(f"evidence output already exists: {output_path}")
 
@@ -792,21 +877,25 @@ def run_bfcl_variant_eval(
         else base_hv
     )
 
-    records: list[EvidenceRecord] = []
-    sink = JsonlEvidenceSink()
+    # Validate every category's score and generation artifacts completely before
+    # emitting any evidence row so corrupt artifacts never leave partial output.
+    parsed_by_cat: dict[str, tuple[Path, Path, set[str], dict[str, dict[str, object]]]] = {}
     for cat in categories:
         cat_ids = ids_by_cat[cat]
         res_path = _locate_category_file(result_root, f"BFCL_v4_{cat}_result.json")
         score_path = _locate_category_file(score_root, f"BFCL_v4_{cat}_score.json")
         failed_ids = _parse_batch_score_file(score_path, cat_ids)
-        gen_rows: dict[str, dict[str, object]] = {}
-        for ln in res_path.read_text(encoding="utf-8").splitlines():
-            if ln.strip():
-                obj = json.loads(ln)
-                gen_rows[str(obj["id"])] = obj
+        gen_rows = _parse_batch_generation_file(res_path, cat_ids)
+        parsed_by_cat[cat] = (res_path, score_path, failed_ids, gen_rows)
+
+    records: list[EvidenceRecord] = []
+    sink = JsonlEvidenceSink()
+    for cat in categories:
+        cat_ids = ids_by_cat[cat]
+        res_path, score_path, failed_ids, gen_rows = parsed_by_cat[cat]
 
         for iid in cat_ids:
-            gen_row = gen_rows.get(iid, {})
+            gen_row = gen_rows[iid]
             inf_err = generation_inference_error(gen_row) if gen_row else None
             usage = generation_usage(gen_row) if gen_row else None
             token_usage: dict[str, int] | None = None
@@ -844,7 +933,16 @@ def run_bfcl_variant_eval(
             }
             if is_stdev_crash:
                 meta["bfcl_post_score_summary_failure"] = POST_SCORE_SUMMARY_FAILURE
-            if iid in overlay.alias_by_id:
+            # ADR-SV-04: record echo observations only on eligible attempts with
+            # an actual non-null generation payload; never stamp "false" from
+            # inference errors or absent/null generation payloads.
+            observable_attempt = (
+                inf_err is None
+                and isinstance(gen_row, Mapping)
+                and "result" in gen_row
+                and gen_row.get("result") is not None
+            )
+            if observable_attempt and iid in overlay.alias_by_id:
                 echoed, echoed_names = detect_canonical_tool_echo(gen_row, overlay.alias_by_id[iid])
                 meta["echoed_canonical_tool"] = "true" if echoed else "false"
                 if echoed_names:
@@ -852,7 +950,7 @@ def run_bfcl_variant_eval(
                 meta["prompt_mentions_orig_name"] = (
                     "true" if overlay.prompt_mentions_by_id.get(iid) else "false"
                 )
-            if iid in overlay.reinst_values_by_id:
+            if observable_attempt and iid in overlay.reinst_values_by_id:
                 orig_v, t_v = overlay.reinst_values_by_id[iid]
                 echo_stats = detect_stale_param_echo(gen_row, orig_val=orig_v, t_val=t_v)
                 meta["echoed_orig_param"] = "true" if echo_stats["echoed_orig_val"] else "false"
@@ -930,18 +1028,36 @@ def summarize_bfcl_variants(
     ci = newcombe_diff(c_r, c_lo, c_hi, v_r, v_lo, v_hi, delta) if n else (0.0, 0.0)
     c_only = sum(1 for tid in shared if c_elig[tid].primary_pass and not v_elig[tid].primary_pass)
     v_only = sum(1 for tid in shared if not c_elig[tid].primary_pass and v_elig[tid].primary_pass)
+    v_elig_rows = [r for r in variant_records if eligible_for_pass_at_k(r)]
+    tool_observed = [
+        r
+        for r in v_elig_rows
+        if r.adapter_metadata.get("echoed_canonical_tool") in ("true", "false")
+    ]
+    param_observed = [
+        r for r in v_elig_rows if r.adapter_metadata.get("echoed_orig_param") in ("true", "false")
+    ]
+    echo_overlap = sum(
+        1
+        for r in v_elig_rows
+        if r.adapter_metadata.get("echoed_canonical_tool") in ("true", "false")
+        and r.adapter_metadata.get("echoed_orig_param") in ("true", "false")
+    )
+    echo_any_observed = len(tool_observed) + len(param_observed) - echo_overlap
     tool_echoes = sum(
-        1 for r in variant_records if r.adapter_metadata.get("echoed_canonical_tool") == "true"
+        1 for r in tool_observed if r.adapter_metadata.get("echoed_canonical_tool") == "true"
     )
     param_echoes = sum(
-        1 for r in variant_records if r.adapter_metadata.get("echoed_orig_param") == "true"
+        1 for r in param_observed if r.adapter_metadata.get("echoed_orig_param") == "true"
     )
     stale_only = sum(
-        1 for r in variant_records if r.adapter_metadata.get("stale_param_only") == "true"
+        1 for r in param_observed if r.adapter_metadata.get("stale_param_only") == "true"
     )
+    exact_p = exact_binomial_two_sided(c_only, v_only)
     return {
         "canonical_total": len(canonical_records),
         "variant_total": len(variant_records),
+        "variant_eligible": len(v_elig_rows),
         "shared_eligible": n,
         "canonical_passed": c_pass,
         "canonical_rate": round(c_r, 6) if n else None,
@@ -951,10 +1067,15 @@ def summarize_bfcl_variants(
         "newcombe_95": [round(ci[0], 6), round(ci[1], 6)] if n else None,
         "canonical_only": c_only,
         "variant_only": v_only,
-        "exact_binomial_p": round(exact_binomial_two_sided(c_only, v_only), 6),
+        "exact_binomial_p": round(exact_p, 6),
+        "exact_binomial_p_unrounded": exact_p,
         "tool_name_echo_count": tool_echoes,
+        "tool_echo_observed_count": len(tool_observed),
         "param_echo_count": param_echoes,
+        "param_echo_observed_count": len(param_observed),
         "stale_param_only_count": stale_only,
+        "echo_overlap_count": echo_overlap,
+        "echo_any_observed_count": echo_any_observed,
         "variant_input_tokens": sum(
             (r.token_usage or {}).get("input_tokens", 0) for r in variant_records
         ),

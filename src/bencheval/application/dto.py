@@ -81,6 +81,7 @@ class PlanPreviewDTO(ViewDTO):
     model_id: str
     max_cost_usd: float
     max_wall_clock_sec: int
+    max_completion_tokens: int | None = None
     network_policy: str
     diagnostic: bool
     executable: bool
@@ -169,6 +170,34 @@ class OperationalSummaryDTO(ViewDTO):
     pricing_version: str | None = None
 
 
+class NativeScoreSummaryDTO(ViewDTO):
+    run_id: str
+    benchmark_id: str | None = None
+    slice_id: str | None = None
+    benchmark_version: str | None = None
+    adapter_id: str | None = None
+    model_id: str
+    judge_model_id: str | None = None
+    interpretation_label: str | None = None
+    scoring_authority: str
+    evidence_shape: str
+    score_status: str
+    unit: str
+    planned_slots: int | None = None
+    native_correct: int | None = None
+    native_total: int | None = None
+    native_accuracy: float | None = None
+    whole_slice_outcome: str
+    unique_samples: int | None = None
+    epochs: int | None = None
+    eligible_rows: int = 0
+    total_rows: int = 0
+    failure_classes: tuple[str, ...] = ()
+    caveats: tuple[str, ...] = ()
+    reason_codes: tuple[str, ...] = ()
+    summary_line: str = ""
+
+
 class QualificationViewDTO(ViewDTO):
     ok: bool
     eligible_count: int
@@ -184,6 +213,7 @@ class RunDetailDTO(ViewDTO):
     qualification: QualificationViewDTO | None
     actions: tuple[ActionDTO, ...]
     operational_summary: OperationalSummaryDTO | None = None
+    native_score_summaries: tuple[NativeScoreSummaryDTO, ...] = ()
 
 
 class ArtifactResultDTO(ViewDTO):
@@ -204,6 +234,56 @@ class ProofViewDTO(ViewDTO):
     classification_reason: str | None
     verified: bool
     benchmark_id: str | None = None
+
+
+class ProofExplanationDTO(ViewDTO):
+    proof_id: str
+    run_id: str
+    classification: str
+    benchmark_id: str
+    slice_id: str
+    benchmark_version: str | None = None
+    adapter_id: str
+    model_id: str
+    effective_model_id: str | None = None
+    judge_model_id: str | None = None
+    effective_judge_model_id: str | None = None
+    interpretation_label: str | None = None
+    scoring_authority: str
+    evidence_shape: str
+    score_status: Literal["verified", "unavailable"]
+    unit: str
+    planned_slots: int
+    native_correct: int | None = None
+    native_total: int | None = None
+    native_accuracy: float | None = None
+    whole_slice_outcome: Literal["passed", "failed", "no_verdict"]
+    observed_coverage: dict[str, object]
+    protocol_capture: dict[str, object]
+    source_artifact_relpath: str | None = None
+    source_artifact_sha256: str | None = None
+    stderr_artifact_relpath: str | None = None
+    stderr_artifact_sha256: str | None = None
+    failure_classes: tuple[str, ...] = ()
+    caveats: tuple[str, ...] = ()
+    reason_codes: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = ()
+    summary_line: str = ""
+
+
+class ProtocolDiffDTO(ViewDTO):
+    """Settings-only protocol diff + 4-field disclosure; never returns a score delta."""
+
+    left_run_id: str
+    right_run_id: str
+    diffs: tuple[dict[str, object], ...]
+    left_execution_outcomes: dict[str, int | None]
+    right_execution_outcomes: dict[str, int | None]
+    disclosure: dict[str, object]
+    note: str = (
+        "Diagnostic protocol settings view only; computes no score delta and leaves "
+        "ADR-SV-02 comparison refusals unchanged."
+    )
 
 
 class ReadinessItemDTO(ViewDTO):

@@ -54,6 +54,7 @@ from bencheval.domain import (
     RunPlan,
     RuntimeProfile,
     VerifierIntegrityLabel,
+    unsupported_max_completion_tokens_reason,
 )
 from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
@@ -953,6 +954,7 @@ def _evidence_from_hle_outcome(
         counts_toward_pass_at_k=outcome.counts_toward_pass_at_k,
         cleanup_result=cleanup_result,
         access_evidence=outcome.access_evidence,
+        token_usage=outcome.token_usage,
     )
 
 
@@ -1186,6 +1188,9 @@ def execute_control_plane_run(
     cybermetric_request_runner: CybermetricRequestRunner | None = None,
 ) -> ControlPlaneRunSummary:
     """Dispatch a ``RunPlan`` to the matching adapter and append evidence rows."""
+    unsupported_cap = unsupported_max_completion_tokens_reason(plan)
+    if unsupported_cap is not None:
+        raise BenchEvalError(unsupported_cap)
     if plan.agent_id is not None and plan.adapter_id in _MODEL_ONLY_ADAPTER_IDS:
         # The adapter property comes first: no agent binding, admitted or not,
         # can make a model-only lane dispatch an agent.
@@ -1440,6 +1445,35 @@ def _execute_terminal_bench_harbor(
         release_evidence_reservation(output_path)
 
 
+def _slice_slot_failure_error(
+    error: AdapterFailureError,
+    *,
+    slot_index: int,
+    total_slots: int,
+) -> AdapterFailureError:
+    """Attribute a single whole-slice failure's latency/cost once across fanned-out slots."""
+    if total_slots <= 1:
+        return error
+    meta = dict(error.adapter_metadata)
+    if slot_index == 0:
+        meta.setdefault("slice_latency_attribution", "primary_slot")
+        return AdapterFailureError(
+            str(error),
+            failure_label=error.failure_label,
+            cost_usd=error.cost_usd,
+            latency_sec=error.latency_sec,
+            adapter_metadata=meta,
+        )
+    meta.setdefault("slice_latency_attribution", "attributed_to_first_slot")
+    return AdapterFailureError(
+        str(error),
+        failure_label=error.failure_label,
+        cost_usd=0.0,
+        latency_sec=0.0,
+        adapter_metadata=meta,
+    )
+
+
 def _execute_gpqa(
     *,
     plan: RunPlan,
@@ -1477,13 +1511,14 @@ def _execute_gpqa(
                 instance_artifacts=run_artifacts,
                 primary_pass=False,
             )
-            for inst in plan.instances:
+            total_slots = len(plan.instances)
+            for idx, inst in enumerate(plan.instances):
                 record = _record_instance_failure(
                     plan=plan,
                     run_id=rid,
                     instance_id=inst.instance_id,
                     execution_profile=execution_profile,
-                    error=e,
+                    error=_slice_slot_failure_error(e, slot_index=idx, total_slots=total_slots),
                     artifacts_dir=run_artifacts,
                     cleanup_result=cleanup_result,
                 )
@@ -1565,13 +1600,14 @@ def _execute_hle(
                 instance_artifacts=run_artifacts,
                 primary_pass=False,
             )
-            for inst in plan.instances:
+            total_slots = len(plan.instances)
+            for idx, inst in enumerate(plan.instances):
                 record = _record_instance_failure(
                     plan=plan,
                     run_id=rid,
                     instance_id=inst.instance_id,
                     execution_profile=execution_profile,
-                    error=e,
+                    error=_slice_slot_failure_error(e, slot_index=idx, total_slots=total_slots),
                     artifacts_dir=run_artifacts,
                     cleanup_result=cleanup_result,
                 )
@@ -1665,13 +1701,14 @@ def _execute_cybermetric(
                 instance_artifacts=run_artifacts,
                 primary_pass=False,
             )
-            for inst in plan.instances:
+            total_slots = len(plan.instances)
+            for idx, inst in enumerate(plan.instances):
                 record = _record_instance_failure(
                     plan=plan,
                     run_id=rid,
                     instance_id=inst.instance_id,
                     execution_profile=execution_profile,
-                    error=e,
+                    error=_slice_slot_failure_error(e, slot_index=idx, total_slots=total_slots),
                     artifacts_dir=run_artifacts,
                     cleanup_result=cleanup_result,
                 )

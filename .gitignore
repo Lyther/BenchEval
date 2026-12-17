@@ -52,6 +52,7 @@ config/tasks/**/runs/
 
 # Local AI / agentic overlays — NEVER commit. Keep all assistant context local.
 .agent-surface/
+.archify/
 .review_state*.md
 .claude/
 .obsidian/

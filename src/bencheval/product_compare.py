@@ -30,6 +30,13 @@ from bencheval.provenance_gates import (
     is_uncaptured_harness_version,
 )
 from bencheval.runtime_compare import _axis_values, _instance_key
+from bencheval.score_summary import (
+    PairedCoverageSummary,
+    PairedOutcomeBreakdown,
+    build_paired_item_accounting,
+    render_paired_accounting_markdown,
+    require_per_instance_comparison_unit,
+)
 from bencheval.stats import (
     aggregate_pass_hat_k,
     deduplicate_attempt_records,
@@ -123,6 +130,8 @@ class ProductComparisonReport:
     missing_in_current: tuple[str, ...]
     missing_in_baseline: tuple[str, ...]
     generated_at: datetime
+    coverage: PairedCoverageSummary | None = None
+    paired_outcomes: PairedOutcomeBreakdown | None = None
 
     def to_dict(self) -> dict[str, object]:
         def _side_dict(side: ProductSideSummary) -> dict[str, object]:
@@ -163,7 +172,7 @@ class ProductComparisonReport:
                 },
             }
 
-        return {
+        payload: dict[str, object] = {
             "benchmark_id": self.benchmark_id,
             "slice_id": self.slice_id,
             "adapter_id": self.adapter_id,
@@ -217,6 +226,11 @@ class ProductComparisonReport:
             ],
             "generated_at": self.generated_at.isoformat(),
         }
+        if self.coverage is not None:
+            payload["coverage"] = self.coverage.to_dict()
+        if self.paired_outcomes is not None:
+            payload["paired_outcomes"] = self.paired_outcomes.to_dict()
+        return payload
 
 
 def _dedupe_side_rows(
@@ -250,6 +264,7 @@ def assess_product_comparison_validity(
     """Validate paired provenance and constant per-side stacks for product comparison."""
     if not baseline or not current:
         raise ComparisonError("baseline and current evidence must be non-empty")
+    require_per_instance_comparison_unit(baseline, current)
 
     reasons: list[str] = []
     caveats: list[str] = []
@@ -563,6 +578,7 @@ def compare_product_evidence(
     current: list[EvidenceRecord],
     *,
     pricing_sheet: PricingSheet | None = None,
+    planned_item_ids: Sequence[str] | None = None,
 ) -> ProductComparisonReport:
     """Compare two product configurations with reliability, phase timing, and cost visibility."""
     validity = assess_product_comparison_validity(baseline, current)
@@ -634,6 +650,20 @@ def compare_product_evidence(
     ]
     delta_lo, delta_hi = paired_diff_ci(paired_task_deltas)
 
+    has_repeats = (
+        any(row.baseline_attempts > 1 or row.current_attempts > 1 for row in instance_deltas)
+        or any(sum(1 for r in rows if eligible_for_pass_at_k(r)) > 1 for rows in base_all.values())
+        or any(sum(1 for r in rows if eligible_for_pass_at_k(r)) > 1 for rows in cur_all.values())
+    )
+    coverage, paired_outcomes = build_paired_item_accounting(
+        deduped_baseline,
+        deduped_current,
+        planned_item_ids=planned_item_ids,
+        repeated_attempts=has_repeats,
+        key_fn=_instance_key,
+        deduplicate=False,
+    )
+
     return ProductComparisonReport(
         benchmark_id=validity.benchmark_id,
         slice_id=validity.slice_id,
@@ -652,6 +682,8 @@ def compare_product_evidence(
         missing_in_current=tuple(missing_in_current),
         missing_in_baseline=tuple(missing_in_baseline),
         generated_at=datetime.now(tz=UTC),
+        coverage=coverage,
+        paired_outcomes=paired_outcomes,
     )
 
 
@@ -753,6 +785,7 @@ def render_product_comparison_markdown(report: ProductComparisonReport) -> str:
             f"{report.pass_rate_delta_ci_high:+.3f}])",
             f"- Baseline phase timings: {_fmt_timings(report.baseline.phase_timings_sec)}",
             f"- Current phase timings: {_fmt_timings(report.current.phase_timings_sec)}",
+            *render_paired_accounting_markdown(report.coverage, report.paired_outcomes),
             "",
         ],
     )

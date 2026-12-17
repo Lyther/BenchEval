@@ -223,3 +223,692 @@ def test_cli_compare_writes_markdown(tmp_path: Path) -> None:
     )
     assert code == 0
     assert "# Evidence comparison" in out.read_text(encoding="utf-8")
+
+
+def test_modern_same_model_compare_rejects_variant_or_version_drift(tmp_path: Path) -> None:
+    from bencheval.application.operations import OperatorOperations
+    from bencheval.cli import main
+
+    ts = datetime(2026, 12, 10, tzinfo=UTC)
+
+    def _modern_row(
+        *,
+        run_id: str,
+        slice_id: str,
+        bench_ver: str,
+        variant_kind: str,
+        passed: bool,
+    ) -> EvidenceRecord:
+        return EvidenceRecord(
+            run_id=run_id,
+            task_id="cm-001",
+            model_id="deepseek-v4.1-flash",
+            execution_profile="E3",
+            backend="local",
+            primary_pass=passed,
+            partial_score=1.0 if passed else 0.0,
+            cost_usd=0.0,
+            latency_sec=0.5,
+            adapter_metadata={"variant_kind": variant_kind},
+            created_at=ts,
+            benchmark_id="cybermetric-500",
+            benchmark_version=bench_ver,
+            slice_id=slice_id,
+            adapter_id="cybermetric",
+            harness_kind="cybermetric",
+            harness_version="cybermetric@1",
+            provider_id="bytellm",
+            instance_id="cm-001",
+            interpretation_label="diagnostic",
+            counts_toward_pass_at_k=True,
+        )
+
+    base_row = _modern_row(
+        run_id="r-canon",
+        slice_id="cybermetric-500-canonical",
+        bench_ver="cybermetric-500@canonical-s1",
+        variant_kind="canonical",
+        passed=True,
+    )
+    nota_row = _modern_row(
+        run_id="r-nota",
+        slice_id="cybermetric-500-nota-v2",
+        bench_ver="cybermetric-500@nota-v2-s1",
+        variant_kind="nota-v2",
+        passed=False,
+    )
+    report = compare_evidence_runs([base_row], [nota_row])
+    assert report.comparison_valid is False
+    assert any("benchmark_version" in reason for reason in report.validity_reasons)
+    assert any("slice_id" in reason for reason in report.validity_reasons)
+    assert any("diagnostic" in reason for reason in report.validity_reasons)
+
+    b_path = tmp_path / "base.jsonl"
+    c_path = tmp_path / "nota.jsonl"
+    out_path = tmp_path / "cmp.json"
+    sink = JsonlEvidenceSink()
+    sink.append_jsonl(b_path, base_row)
+    sink.append_jsonl(c_path, nota_row)
+    assert (
+        main(
+            [
+                "compare",
+                str(b_path),
+                str(c_path),
+                "--format",
+                "json",
+                "--output",
+                str(out_path),
+            ]
+        )
+        == 1
+    )
+
+    ops = OperatorOperations()
+    op_res = ops.compare(
+        b_path,
+        c_path,
+        tmp_path / "ops-cmp.json",
+        output_format="json",
+    )
+    assert op_res.valid is False
+
+
+def test_modern_same_model_compare_rejects_rebound_model_binding_or_api_model(
+    tmp_path: Path,
+) -> None:
+    """F005: a logical model alias must keep the same effective api_model and binding."""
+    from bencheval.cli import main
+
+    ts = datetime(2026, 12, 10, tzinfo=UTC)
+
+    def _row(
+        *,
+        run_id: str,
+        passed: bool,
+        meta: dict[str, str],
+    ) -> EvidenceRecord:
+        return EvidenceRecord(
+            run_id=run_id,
+            task_id="cm-001",
+            model_id="production-default",
+            execution_profile="E3",
+            backend="local",
+            primary_pass=passed,
+            partial_score=1.0 if passed else 0.0,
+            cost_usd=0.0,
+            latency_sec=0.5,
+            adapter_metadata=meta,
+            created_at=ts,
+            benchmark_id="cybermetric-500",
+            benchmark_version="cybermetric-500@32759c2fa9027470",
+            slice_id="smoke-5",
+            adapter_id="cybermetric",
+            harness_kind="cybermetric",
+            harness_version="cybermetric@1",
+            provider_id="bytellm",
+            provider_config_hash="sha256:bytellm",
+            instance_id="cm-001",
+            interpretation_label="diagnostic",
+            counts_toward_pass_at_k=True,
+        )
+
+    base = _row(
+        run_id="r-base",
+        passed=True,
+        meta={
+            "api_model": "gpt-5.2-2025-12-11",
+            "model_binding_sha256": "sha256:" + "a" * 64,
+        },
+    )
+    same = _row(
+        run_id="r-same",
+        passed=True,
+        meta={
+            "api_model": "gpt-5.2-2025-12-11",
+            "model_binding_sha256": "sha256:" + "a" * 64,
+        },
+    )
+    rebound = _row(
+        run_id="r-rebound",
+        passed=False,
+        meta={
+            "api_model": "gpt-5.4-2026-03-05",
+            "model_binding_sha256": "sha256:" + "b" * 64,
+        },
+    )
+    uncaptured = _row(
+        run_id="r-uncaptured",
+        passed=True,
+        meta={},
+    )
+
+    same_report = compare_evidence_runs([base], [same])
+    # Clear only the diagnostic-interpretation reason check by using runtime_comparison rows
+    # when exercising the full CLI exit code.
+    assert same_report.comparison_valid is False  # diagnostic rows remain rejected
+    rt_base = base.model_copy(update={"interpretation_label": "runtime_comparison"})
+    rt_same = same.model_copy(update={"interpretation_label": "runtime_comparison"})
+    rt_rebound = rebound.model_copy(update={"interpretation_label": "runtime_comparison"})
+    rt_uncaptured = uncaptured.model_copy(update={"interpretation_label": "runtime_comparison"})
+
+    assert compare_evidence_runs([rt_base], [rt_same]).comparison_valid is True
+
+    rebound_report = compare_evidence_runs([rt_base], [rt_rebound])
+    assert rebound_report.comparison_valid is False
+    assert any("model_binding_sha256" in r for r in rebound_report.validity_reasons)
+    assert any("api_model" in r for r in rebound_report.validity_reasons)
+
+    partial_report = compare_evidence_runs([rt_base], [rt_uncaptured])
+    assert partial_report.comparison_valid is False
+    assert any("model_binding_sha256" in r for r in partial_report.validity_reasons)
+    assert any("api_model" in r for r in partial_report.validity_reasons)
+
+    sink = JsonlEvidenceSink()
+    p_base = tmp_path / "base.jsonl"
+    p_same = tmp_path / "same.jsonl"
+    p_rebound = tmp_path / "rebound.jsonl"
+    sink.append_jsonl(p_base, rt_base)
+    sink.append_jsonl(p_same, rt_same)
+    sink.append_jsonl(p_rebound, rt_rebound)
+
+    assert (
+        main(
+            [
+                "compare",
+                str(p_base),
+                str(p_same),
+                "--format",
+                "json",
+                "--output",
+                str(tmp_path / "cmp-same.json"),
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "compare",
+                str(p_base),
+                str(p_rebound),
+                "--format",
+                "json",
+                "--output",
+                str(tmp_path / "cmp-rebound.json"),
+            ]
+        )
+        == 1
+    )
+
+
+def test_sv1_adr_sv02_refuses_whole_slice_aggregate_comparisons_everywhere(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from bencheval.application import OperatorOperations
+    from bencheval.cli import main
+    from bencheval.model_compare import compare_model_evidence
+    from bencheval.product_compare import compare_product_evidence
+    from bencheval.runtime_compare import compare_runtime_evidence
+
+    hle_a = EvidenceRecord(
+        run_id="hle-a",
+        task_id="hle-smoke-aggregate",
+        instance_id="hle-smoke-aggregate",
+        model_id="gpt-5.2-2025-12-11",
+        execution_profile="E3",
+        backend="inspect",
+        primary_pass=False,
+        partial_score=0.5,
+        cost_usd=0.0,
+        latency_sec=10.0,
+        artifact_paths=[],
+        verifier_log_path=None,
+        created_at=datetime(2026, 8, 26, tzinfo=UTC),
+        benchmark_id="hle",
+        benchmark_version="hle@5a81a4c7271a2a2a+data-6d0ee0602e8aea6b",
+        slice_id="smoke",
+        adapter_id="hle",
+        harness_kind="hle-native",
+        harness_version="hle@73ae974",
+        provider_id="bytellm",
+        provider_config_hash="sha256:p",
+        judge_model_id="gpt-5.3-chat-2026-03-03",
+        interpretation_label="adapter_smoke",
+        verifier_integrity_label="native",
+        counts_toward_pass_at_k=True,
+        native_score={"accuracy": 0.5, "correct": 1, "total": 2, "planned_sample_slots": 2},
+        adapter_metadata={"evidence_shape": "aggregate_slice"},
+    )
+    hle_b = hle_a.model_copy(
+        update={
+            "run_id": "hle-b",
+            "partial_score": 0.0,
+            "native_score": {"accuracy": 0.0, "correct": 0, "total": 2, "planned_sample_slots": 2},
+        }
+    )
+    hle_missing_shape = hle_b.model_copy(update={"adapter_metadata": {}})
+    per_instance_row = EvidenceRecord(
+        run_id="tb-1",
+        task_id="fix-git",
+        instance_id="fix-git",
+        model_id="kimi-k2.7-code",
+        execution_profile="E2",
+        backend="harbor",
+        primary_pass=True,
+        partial_score=1.0,
+        cost_usd=0.0,
+        latency_sec=1.0,
+        artifact_paths=[],
+        verifier_log_path=None,
+        created_at=datetime(2026, 8, 26, tzinfo=UTC),
+        benchmark_id="terminal-bench",
+        slice_id="tier1-one",
+        adapter_id="terminal-bench-harbor",
+    )
+
+    for left, right in [
+        ([hle_a], [hle_b]),
+        ([hle_a], [hle_missing_shape]),
+        ([hle_a], [per_instance_row]),
+    ]:
+        with pytest.raises(ComparisonError, match="unsupported comparison unit"):
+            compare_evidence_runs(left, right)
+        with pytest.raises(ComparisonError, match="unsupported comparison unit"):
+            compare_model_evidence(left, right)
+        with pytest.raises(ComparisonError, match="unsupported comparison unit"):
+            compare_runtime_evidence(left, right)
+        with pytest.raises(ComparisonError, match="unsupported comparison unit"):
+            compare_product_evidence(left, right)
+
+    sink = JsonlEvidenceSink()
+    p_a = tmp_path / "hle-a.jsonl"
+    p_b = tmp_path / "hle-b.jsonl"
+    sink.append_jsonl(p_a, hle_a)
+    sink.append_jsonl(p_b, hle_b)
+
+    for mode in ("auto", "product"):
+        out_path = tmp_path / f"out-{mode}.json"
+        code = main(
+            [
+                "compare",
+                str(p_a),
+                str(p_b),
+                "--mode",
+                mode,
+                "--format",
+                "json",
+                "--output",
+                str(out_path),
+            ]
+        )
+        assert code == 1
+        assert not out_path.exists()
+        err = capsys.readouterr().err
+        assert "unsupported comparison unit" in err
+        assert "bencheval report" in err
+
+    console_out = tmp_path / "console-cmp.json"
+    with pytest.raises(ComparisonError, match="unsupported comparison unit"):
+        OperatorOperations().compare(
+            p_a,
+            p_b,
+            console_out,
+            output_format="json",
+            mode="auto",
+        )
+    assert not console_out.exists()
+
+
+# --- SV2.2 paired item accounting and Horowitz–Manski worst-case bounds ------
+
+
+def test_sv22_horowitz_manski_bounds_match_exhaustive_binary_completions() -> None:
+    import itertools
+
+    from bencheval.stats import (
+        format_exact_p_value,
+        horowitz_manski_diff_bounds,
+        horowitz_manski_rate_bounds,
+    )
+
+    n = 4
+    # Exhaustively verify across all valid (s, m) combinations: all missing,
+    # one-sided loss, full coverage, and partial missingness.
+    for l_s in range(n + 1):
+        for l_m in range(n - l_s + 1):
+            l_obs_fail = n - l_s - l_m
+            l_lo, l_hi = horowitz_manski_rate_bounds(l_s, l_m, n)
+            l_rates = [(l_s + sum(bits)) / n for bits in itertools.product((0, 1), repeat=l_m)]
+            assert l_lo == pytest.approx(min(l_rates))
+            assert l_hi == pytest.approx(max(l_rates))
+            assert l_obs_fail >= 0
+
+            for r_s in range(n + 1):
+                for r_m in range(n - r_s + 1):
+                    r_rates = [
+                        (r_s + sum(bits)) / n for bits in itertools.product((0, 1), repeat=r_m)
+                    ]
+                    d_lo, d_hi = horowitz_manski_diff_bounds(l_s, l_m, r_s, r_m, n)
+                    all_diffs = [rr - lr for lr in l_rates for rr in r_rates]
+                    assert d_lo == pytest.approx(min(all_diffs))
+                    assert d_hi == pytest.approx(max(all_diffs))
+
+    with pytest.raises(ValueError, match="planned_total"):
+        horowitz_manski_rate_bounds(0, 0, 0)
+    with pytest.raises(ValueError, match="exceeds"):
+        horowitz_manski_rate_bounds(3, 2, 4)
+
+    # Unrounded small p-value display keeps scientific notation instead of 0.0.
+    p_18 = 2.0 / (2**18)
+    assert format_exact_p_value(p_18) == "7.63e-06"
+    assert format_exact_p_value(None) == "undefined"
+
+
+def test_sv22_hle50_paired_subset_vs_horowitz_manski_intended_set_bounds() -> None:
+    from bencheval.score_summary import build_paired_item_accounting
+
+    # Reproduce architecture §25.3 HLE-50 diagnostic numbers:
+    # 50 intended items; left (8192) = 3/50 (0 missing); right (65536) = 21/46 + 4 missing.
+    # On the 46 shared items: 3 wins-both, 25 losses-both, 18 recovered, 0 regressed.
+    planned = [f"q-{i:02d}" for i in range(50)]
+    left_rows = [
+        _record(task_id=f"q-{i:02d}", backend="inspect", primary_pass=(i < 3)) for i in range(50)
+    ]
+    right_rows = [
+        _record(task_id=f"q-{i:02d}", backend="inspect", primary_pass=(i < 21)) for i in range(46)
+    ]
+    cov, outcomes = build_paired_item_accounting(
+        left_rows,
+        right_rows,
+        planned_item_ids=planned,
+    )
+    assert cov.universe_kind == "declared_plan"
+    assert cov.planned_total == 50
+    assert cov.eligible_both == 46
+    assert cov.eligible_left_only == 4
+    assert cov.eligible_right_only == 0
+    assert cov.eligible_neither == 0
+    assert cov.current_absent == 4
+    assert cov.current_observed_ineligible == 0
+    assert cov.conditional_on_shared_completion is True
+
+    assert outcomes.applicable is True
+    assert outcomes.paired_items == 46
+    assert outcomes.wins_both == 3
+    assert outcomes.losses_both == 25
+    assert outcomes.recovered == 18
+    assert outcomes.regressed == 0
+    assert outcomes.success_rate_delta == pytest.approx(18 / 46)
+    assert outcomes.exact_sign_denominator == 18
+    assert outcomes.exact_sign_p_value == pytest.approx(2 / (2**18))
+    assert outcomes.exact_sign_p_display == "7.63e-06"
+
+    hm = outcomes.horowitz_manski_bounds
+    assert hm is not None
+    assert hm["planned_total"] == 50
+    assert hm["current_bounds"] == pytest.approx([0.42, 0.50])
+    assert hm["diff_bounds"] == pytest.approx([0.36, 0.44])
+
+
+def test_sv22_coverage_partitions_disjoint_ineligible_zero_pairs_and_repeats() -> None:
+    from bencheval.product_compare import (
+        compare_product_evidence,
+        render_product_comparison_markdown,
+    )
+
+    # 1. Equal counts with different IDs ({A, B} vs {B, C}): 1 paired item, conditional.
+    b_rows = [
+        _record(task_id="A", backend="harbor", primary_pass=True),
+        _record(task_id="B", backend="harbor", primary_pass=False),
+    ]
+    c_rows = [
+        _record(task_id="B", backend="harbor", primary_pass=True),
+        _record(task_id="C", backend="harbor", primary_pass=False),
+    ]
+    cmp = compare_evidence_runs(b_rows, c_rows)
+    payload = cmp.to_dict()
+    cov = payload["coverage"]
+    po = payload["paired_outcomes"]
+    assert isinstance(cov, dict) and isinstance(po, dict)
+    assert cov["universe_kind"] == "observed_union"
+    assert cov["planned_total"] is None
+    assert cov["observed_union_items"] == 3
+    assert cov["eligible_both"] == 1
+    assert cov["eligible_left_only"] == 1
+    assert cov["eligible_right_only"] == 1
+    assert cov["conditional_on_shared_completion"] is True
+    assert po["paired_items"] == 1
+    assert po["recovered"] == 1
+    assert po["regressed"] == 0
+    assert "Coverage & Paired Outcomes" in render_comparison_markdown(cmp)
+
+    # 2. Ineligible rows on both sides + zero paired items.
+    b_zero = [
+        _record(task_id="T1", backend="harbor", primary_pass=False).model_copy(
+            update={"failure_class": "runtime_timeout", "counts_toward_pass_at_k": False}
+        ),
+    ]
+    c_zero = [
+        _record(task_id="T1", backend="harbor", primary_pass=False).model_copy(
+            update={"failure_class": "remote_infra_failure", "counts_toward_pass_at_k": False}
+        ),
+    ]
+    cmp_zero = compare_evidence_runs(b_zero, c_zero)
+    assert cmp_zero.coverage is not None
+    assert cmp_zero.coverage.eligible_both == 0
+    assert cmp_zero.coverage.eligible_neither == 1
+    assert cmp_zero.coverage.baseline_observed_ineligible == 1
+    assert cmp_zero.coverage.baseline_ineligible_reasons == {"runtime_timeout": 1}
+    assert cmp_zero.coverage.current_ineligible_reasons == {"remote_infra_failure": 1}
+    assert cmp_zero.paired_outcomes is not None
+    assert cmp_zero.paired_outcomes.paired_items == 0
+    assert cmp_zero.paired_outcomes.success_rate_delta is None
+    assert cmp_zero.paired_outcomes.exact_sign_p_value is None
+
+    # 3. Repeated attempts in product mode keep pass^k separate (never flatten/vote).
+    common = {
+        "benchmark_id": "terminal-bench",
+        "benchmark_version": "tb@2.1",
+        "slice_id": "smoke-5",
+        "adapter_id": "terminal-bench-harbor",
+        "harness_kind": "harbor",
+        "harness_version": "harbor@0.17.1",
+        "provider_id": "bytellm",
+        "provider_config_hash": "sha256:prov",
+        "runtime_id": "codex-cli",
+        "runtime_version": "codex@0.148.0",
+        "runtime_config_hash": "sha256:rt",
+        "interpretation_label": "model_comparison",
+        "verifier_integrity_label": "native",
+    }
+    prod_b = [
+        _record(task_id="t1", backend="harbor", primary_pass=True).model_copy(
+            update={"run_id": "rb1", "instance_id": "t1", "model_id": "m1", **common}
+        ),
+        _record(task_id="t1", backend="harbor", primary_pass=False).model_copy(
+            update={"run_id": "rb2", "instance_id": "t1", "model_id": "m1", **common}
+        ),
+    ]
+    prod_c = [
+        _record(task_id="t1", backend="harbor", primary_pass=True).model_copy(
+            update={"run_id": "rc1", "instance_id": "t1", "model_id": "m2", **common}
+        ),
+        _record(task_id="t1", backend="harbor", primary_pass=True).model_copy(
+            update={"run_id": "rc2", "instance_id": "t1", "model_id": "m2", **common}
+        ),
+    ]
+    prod_cmp = compare_product_evidence(prod_b, prod_c)
+    assert prod_cmp.coverage is not None
+    assert prod_cmp.coverage.baseline_physical_calls == 2
+    assert prod_cmp.coverage.baseline_unique_items == 1
+    assert prod_cmp.paired_outcomes is not None
+    assert prod_cmp.paired_outcomes.applicable is False
+    assert prod_cmp.paired_outcomes.reason == "repeated_attempts_per_item_kept_separate"
+    assert "repeated_attempts_per_item_kept_separate" in render_product_comparison_markdown(
+        prod_cmp
+    )
+
+
+def test_sv22_multi_attempt_unpaired_item_and_zero_overlap_hm_markdown() -> None:
+    """Reviewer F4: multi-attempt unpaired items block HM collapse; zero-overlap HM renders."""
+    from bencheval.score_summary import (
+        build_paired_item_accounting,
+        render_paired_accounting_markdown,
+    )
+
+    # 1. t1 paired (1 attempt each); t2 has 2 eligible attempts on baseline, absent on current.
+    base_multi = [
+        _record(task_id="t1", primary_pass=True).model_copy(update={"run_id": "b1"}),
+        _record(task_id="t2", primary_pass=True).model_copy(update={"run_id": "b1"}),
+        _record(task_id="t2", primary_pass=False).model_copy(update={"run_id": "b2"}),
+    ]
+    cur_single = [
+        _record(task_id="t1", primary_pass=True).model_copy(update={"run_id": "c1"}),
+    ]
+    _cov, outcomes = build_paired_item_accounting(
+        base_multi, cur_single, planned_item_ids=["t1", "t2"]
+    )
+    assert outcomes.applicable is False
+    assert outcomes.reason == "repeated_attempts_per_item_kept_separate"
+    assert outcomes.horowitz_manski_bounds is None
+
+    # 2. Disjoint observed sets over planned_item_ids (paired_items == 0) render HM bounds.
+    cov_zero, out_zero = build_paired_item_accounting(
+        [_record(task_id="t1", primary_pass=True).model_copy(update={"run_id": "b1"})],
+        [_record(task_id="t2", primary_pass=True).model_copy(update={"run_id": "c1"})],
+        planned_item_ids=["t1", "t2"],
+    )
+    assert out_zero.paired_items == 0
+    assert out_zero.horowitz_manski_bounds is not None
+    md = "\n".join(render_paired_accounting_markdown(cov_zero, out_zero))
+    assert "Horowitz-Manski worst-case bounds (N=2):" in md
+
+
+def test_fsv01_legacy_backend_key_and_declared_plan_target_parity(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-SV-01 & F-SV-10: single population owner and runnable refusal commands."""
+    import re
+    import shlex
+
+    # 1. Legacy compare matches on (task_id, model_id, backend): backend change never pairs.
+    base = [
+        _record(task_id=f"t{i}", backend="local", primary_pass=(i == 0)).model_copy(
+            update={"run_id": "left"}
+        )
+        for i in range(10)
+    ]
+    cur = [
+        _record(
+            task_id=f"t{i}",
+            backend=("harbor" if i > 0 else "local"),
+            primary_pass=(i > 0),
+        ).model_copy(update={"run_id": "right"})
+        for i in range(10)
+    ]
+    rep = compare_evidence_runs(base, cur)
+    assert rep.comparison_valid is True
+    assert rep.pass_rate_delta == -1.0
+    assert len(rep.missing_in_current) == 9
+    assert rep.coverage is not None and rep.paired_outcomes is not None
+    assert rep.coverage.eligible_both == 1
+    assert rep.paired_outcomes.paired_items == 1
+    assert rep.paired_outcomes.recovered == 0
+    assert rep.paired_outcomes.regressed == 1
+    assert rep.paired_outcomes.success_rate_delta == -1.0
+    assert rep.paired_outcomes.exact_sign_p_value == 1.0
+
+    # 2. Out-of-plan observed items are rejected fail-closed when planned_item_ids is declared.
+    with pytest.raises(ComparisonError, match="outside declared planned_item_ids"):
+        compare_evidence_runs(
+            [_record(task_id="in"), _record(task_id="out", primary_pass=False)],
+            [_record(task_id="in", primary_pass=False), _record(task_id="out")],
+            planned_item_ids=["in"],
+        )
+
+    # 3. F-SV-10: aggregate refusal suggests executable `bencheval report ... --output ...` cmds.
+    from bencheval.cli import main
+
+    agg_a = _record(task_id="hle-smoke-aggregate").model_copy(
+        update={
+            "run_id": "hle-a",
+            "adapter_id": "hle",
+            "benchmark_id": "hle",
+            "slice_id": "smoke",
+            "instance_id": "hle-smoke-aggregate",
+            "native_score": {"accuracy": 0.5, "correct": 1, "total": 2},
+            "adapter_metadata": {"evidence_shape": "aggregate_slice"},
+        }
+    )
+    agg_b = agg_a.model_copy(update={"run_id": "hle-b"})
+    left_p = tmp_path / "left.jsonl"
+    right_p = tmp_path / "right.jsonl"
+    JsonlEvidenceSink().append_jsonl(left_p, agg_a)
+    JsonlEvidenceSink().append_jsonl(right_p, agg_b)
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "cmp.json"
+    assert main(["compare", str(left_p), str(right_p), "--output", str(out)]) == 1
+    assert not out.exists()
+    err = capsys.readouterr().err
+    cmds = re.findall(r"`(bencheval report [^`]+)`", err)
+    assert len(cmds) == 2
+    for cmd in cmds:
+        argv = shlex.split(cmd)
+        assert "--output" in argv
+        assert main(argv[1:]) == 0
+
+
+def test_r2_01_r2_02_repeated_question_suppresses_sign_test_and_plan_bijection() -> None:
+    """R2-01 & R2-02: repeated source questions suppress sign test; plan mapping is 1-to-1."""
+    # 1. One source question across 18 models cannot yield an independent-pair p-value.
+    left_shared = [
+        _record(task_id="q-shared", primary_pass=False).model_copy(
+            update={"model_id": f"m-{i}", "run_id": "left"}
+        )
+        for i in range(18)
+    ]
+    right_shared = [
+        _record(task_id="q-shared", primary_pass=True).model_copy(
+            update={"model_id": f"m-{i}", "run_id": "right"}
+        )
+        for i in range(18)
+    ]
+    rep_shared = compare_evidence_runs(left_shared, right_shared)
+    assert rep_shared.paired_outcomes is not None
+    assert rep_shared.paired_outcomes.recovered == 18
+    assert rep_shared.paired_outcomes.success_rate_delta == 1.0
+    assert rep_shared.paired_outcomes.exact_sign_p_value is None
+    assert rep_shared.paired_outcomes.exact_sign_test is None
+    assert rep_shared.paired_outcomes.reason == "repeated_source_item_identities_across_pairs"
+    assert "independent-pair test suppressed" in render_comparison_markdown(rep_shared)
+
+    # Control: 18 distinct questions on one model retain the exact sign-test p-value.
+    left_distinct = [
+        _record(task_id=f"q-{i}", primary_pass=False).model_copy(
+            update={"model_id": "m-0", "run_id": "left"}
+        )
+        for i in range(18)
+    ]
+    right_distinct = [
+        _record(task_id=f"q-{i}", primary_pass=True).model_copy(
+            update={"model_id": "m-0", "run_id": "right"}
+        )
+        for i in range(18)
+    ]
+    rep_distinct = compare_evidence_runs(left_distinct, right_distinct)
+    assert rep_distinct.paired_outcomes is not None
+    assert rep_distinct.paired_outcomes.exact_sign_p_value == 2 / 2**18
+
+    # 2. Same comparator key mapping to different declared planned item IDs fails closed.
+    left_a = _record(task_id="q-shared", primary_pass=False).model_copy(
+        update={"instance_id": "A", "model_id": "m-0", "run_id": "left"}
+    )
+    right_b = _record(task_id="q-shared", primary_pass=True).model_copy(
+        update={"instance_id": "B", "model_id": "m-0", "run_id": "right"}
+    )
+    with pytest.raises(ComparisonError, match="incompatible declared planned item IDs"):
+        compare_evidence_runs([left_a], [right_b], planned_item_ids=["A", "B"])

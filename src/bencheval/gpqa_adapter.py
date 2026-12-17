@@ -18,7 +18,7 @@ from typing import Protocol
 
 from bencheval.access_evidence import EffectiveAccessEvidence, model_only_access
 from bencheval.benchmark_registry import InspectEvalsCsvIdentity
-from bencheval.domain import FailureLabel, RunPlan
+from bencheval.domain import FailureLabel, RunPlan, unsupported_max_completion_tokens_reason
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
 from bencheval.model_binding import require_snapshot_endpoint
 from bencheval.path_safety import validate_control_plane_instance_id
@@ -866,7 +866,10 @@ def _default_process_runner(
             f"inspect eval timed out after {timeout_sec}s",
             failure_label="runtime_budget_exceeded",
             latency_sec=elapsed,
-            adapter_metadata={"gpqa_command": " ".join(command)},
+            adapter_metadata={
+                "gpqa_command": " ".join(command),
+                "process_launched": "true",
+            },
         ) from e
     except OSError as e:
         elapsed = time.monotonic() - start
@@ -874,7 +877,10 @@ def _default_process_runner(
             f"inspect eval launch failed: {e}",
             failure_label="runtime_launch_failure",
             latency_sec=elapsed,
-            adapter_metadata={"gpqa_command": " ".join(command)},
+            adapter_metadata={
+                "gpqa_command": " ".join(command),
+                "process_launched": "false",
+            },
         ) from e
     return GpqaCliResult(
         returncode=proc.returncode,
@@ -897,6 +903,8 @@ def run_gpqa_slice(
     """Run one Inspect eval; score only from official log metrics, never exit code."""
     if plan.adapter_id != GPQA_ADAPTER_ID:
         raise BenchEvalError(f"gpqa adapter cannot run adapter_id={plan.adapter_id!r}")
+    if (unsupported_cap := unsupported_max_completion_tokens_reason(plan)) is not None:
+        raise BenchEvalError(unsupported_cap)
     for inst in plan.instances:
         validate_control_plane_instance_id(inst.instance_id)
     log_dir = artifacts_dir / "inspect-logs"

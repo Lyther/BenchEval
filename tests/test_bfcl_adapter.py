@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -45,9 +46,11 @@ from bencheval.bfcl_native_adapter import (
     parse_bfcl_instance_outcome,
     run_bfcl_instance,
 )
+from bencheval.cli import _qualify_passed_registration
 from bencheval.control_plane_executor import execute_control_plane_run
-from bencheval.evidence import read_evidence_jsonl
+from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink, read_evidence_jsonl
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
+from tests.factories import stub_bfcl_category_ids, write_stub_bfcl_category_artifacts
 
 
 def test_bfcl_admission_passes_after_live_qualification() -> None:
@@ -421,16 +424,7 @@ def test_execute_bfcl_dispatches_when_admitted(
     ) -> BfclCliResult:
         del cwd, timeout_sec, env
         call = tuple(command)
-        if call[1] == "evaluate":
-            score_root = Path(call[list(call).index("--score-dir") + 1])
-            score_file = (
-                score_root / "gpt-5.2-2025-12-11" / "non_live" / "BFCL_v4_simple_python_score.json"
-            )
-            score_file.parent.mkdir(parents=True, exist_ok=True)
-            score_file.write_text(
-                json.dumps({"accuracy": 1.0, "correct_count": 1, "total_count": 1}) + "\n",
-                encoding="utf-8",
-            )
+        write_stub_bfcl_category_artifacts(call)
         return BfclCliResult(0, "", "", 0.1, call)
 
     summary = execute_control_plane_run(
@@ -797,3 +791,212 @@ def test_injected_runner_env_maps_bytellm_key_to_openai_key(
 
     assert runner.envs
     assert runner.envs[0]["OPENAI_API_KEY"] == "test-credential-placeholder"
+
+
+def test_whole_category_inference_error_fails_closed_even_when_official_score_is_perfect(
+    tmp_path: Path,
+) -> None:
+    plan = plan_control_plane(
+        benchmark_id="bfcl-v4",
+        slice_id="smoke-5",
+        runtime_id=None,
+        model_id="gpt-5.2-2025-12-11",
+    )
+    expected_ids = stub_bfcl_category_ids("irrelevance")
+
+    def error_irrelevance_runner(
+        command: Sequence[str],
+        *,
+        cwd: Path | None,
+        timeout_sec: int,
+        env: Mapping[str, str],
+    ) -> BfclCliResult:
+        del cwd, timeout_sec, env
+        call = tuple(command)
+        if call[1] == "generate":
+            result_root = Path(call[list(call).index("--result-dir") + 1])
+            rfile = (
+                result_root / "gpt-5.2-2025-12-11" / "non_live" / "BFCL_v4_irrelevance_result.json"
+            )
+            rfile.parent.mkdir(parents=True, exist_ok=True)
+            rfile.write_text(
+                "".join(
+                    json.dumps(
+                        {
+                            "id": cid,
+                            "result": "Error during inference: upstream gateway 503",
+                            "traceback": "RuntimeError: upstream 503\n",
+                        }
+                    )
+                    + "\n"
+                    for cid in expected_ids
+                ),
+                encoding="utf-8",
+            )
+        else:
+            write_stub_bfcl_category_artifacts(call)
+        return BfclCliResult(0, "", "", 0.1, call)
+
+    outcome = run_bfcl_instance(
+        plan=plan,
+        instance_id="irrelevance",
+        artifacts_dir=tmp_path / "art",
+        repo_root=tmp_path,
+        process_runner=error_irrelevance_runner,
+        harness_version="bfcl-eval@2026.3.23",
+        benchmark_identity=_BFCL_IDENTITY,
+    )
+    assert outcome.primary_pass is False
+    assert outcome.partial_score == 0.0
+    assert outcome.failure_class == "remote_infra_failure"
+    assert outcome.native_score["official_pass"] is True
+    assert outcome.native_score["accuracy"] == 1.0
+    assert outcome.native_score["generation_error_count"] == len(expected_ids)
+
+    def missing_id_runner(
+        command: Sequence[str],
+        *,
+        cwd: Path | None,
+        timeout_sec: int,
+        env: Mapping[str, str],
+    ) -> BfclCliResult:
+        del cwd, timeout_sec, env
+        call = tuple(command)
+        if call[1] == "generate":
+            result_root = Path(call[list(call).index("--result-dir") + 1])
+            rfile = (
+                result_root / "gpt-5.2-2025-12-11" / "non_live" / "BFCL_v4_irrelevance_result.json"
+            )
+            rfile.parent.mkdir(parents=True, exist_ok=True)
+            rfile.write_text(
+                json.dumps({"id": "foreign_case_999", "result": []}) + "\n",
+                encoding="utf-8",
+            )
+        else:
+            write_stub_bfcl_category_artifacts(call)
+        return BfclCliResult(0, "", "", 0.1, call)
+
+    corrupt = run_bfcl_instance(
+        plan=plan,
+        instance_id="irrelevance",
+        artifacts_dir=tmp_path / "art-corrupt",
+        repo_root=tmp_path,
+        process_runner=missing_id_runner,
+        harness_version="bfcl-eval@2026.3.23",
+        benchmark_identity=_BFCL_IDENTITY,
+    )
+    assert corrupt.primary_pass is False
+    assert corrupt.failure_class == "evidence_corrupt"
+
+
+def test_passed_registration_rejects_partial_infra_lane_in_five_category_smoke(
+    tmp_path: Path,
+) -> None:
+    """F001: one failed/ineligible BFCL category disqualifies passed registration."""
+    score_file = tmp_path / "score.json"
+    score_file.write_text('{"accuracy": 1.0, "correct_count": 1, "total_count": 1}\n')
+    categories = (
+        "simple_python",
+        "irrelevance",
+        "parallel",
+        "multiple",
+        "parallel_multiple",
+    )
+    ts = datetime(2026, 8, 24, tzinfo=UTC)
+    producer_sha = "sha256:" + "a" * 64
+
+    def _row(cat: str, *, infra_failed: bool) -> EvidenceRecord:
+        if infra_failed:
+            return EvidenceRecord(
+                run_id="bfcl-partial-infra",
+                task_id=cat,
+                model_id="gpt-5.2-2025-12-11",
+                execution_profile="E3",
+                backend="local",
+                primary_pass=False,
+                partial_score=0.0,
+                cost_usd=0.0,
+                latency_sec=0.2,
+                failure_labels=["remote_infra_failure"],
+                artifact_paths=[str(score_file)],
+                adapter_metadata={"producer_content_sha256": producer_sha},
+                native_score={
+                    "official_pass": True,
+                    "accuracy": 1.0,
+                    "generation_error_count": 240,
+                },
+                created_at=ts,
+                benchmark_id="bfcl-v4",
+                benchmark_version=_BFCL_IDENTITY,
+                slice_id="smoke-5",
+                adapter_id="bfcl",
+                harness_kind="bfcl-native",
+                harness_version="bfcl-eval@2026.3.23",
+                provider_id="bytellm",
+                provider_config_hash="sha256:bytellm",
+                instance_id=cat,
+                interpretation_label="adapter_smoke",
+                verifier_integrity_label="native",
+                failure_class="remote_infra_failure",
+                attempt_validity="invalid",
+                counts_toward_pass_at_k=False,
+            )
+        return EvidenceRecord(
+            run_id="bfcl-partial-infra",
+            task_id=cat,
+            model_id="gpt-5.2-2025-12-11",
+            execution_profile="E3",
+            backend="local",
+            primary_pass=True,
+            partial_score=1.0,
+            cost_usd=0.0,
+            latency_sec=0.2,
+            failure_labels=[],
+            artifact_paths=[str(score_file)],
+            adapter_metadata={"producer_content_sha256": producer_sha},
+            native_score={"accuracy": 1.0, "cost_basis": "unmeasured_no_provider_metering"},
+            created_at=ts,
+            benchmark_id="bfcl-v4",
+            benchmark_version=_BFCL_IDENTITY,
+            slice_id="smoke-5",
+            adapter_id="bfcl",
+            harness_kind="bfcl-native",
+            harness_version="bfcl-eval@2026.3.23",
+            provider_id="bytellm",
+            provider_config_hash="sha256:bytellm",
+            instance_id=cat,
+            interpretation_label="adapter_smoke",
+            verifier_integrity_label="native",
+            attempt_validity="valid",
+            counts_toward_pass_at_k=True,
+        )
+
+    bad_evidence = tmp_path / "bad-smoke.jsonl"
+    good_evidence = tmp_path / "good-smoke.jsonl"
+    sink = JsonlEvidenceSink()
+    for cat in categories:
+        sink.append_jsonl(bad_evidence, _row(cat, infra_failed=(cat == "irrelevance")))
+        sink.append_jsonl(good_evidence, _row(cat, infra_failed=False))
+
+    bad_err = _qualify_passed_registration(
+        evidence=bad_evidence,
+        benchmark="bfcl-v4",
+        slice_id="smoke-5",
+        run_id="bfcl-partial-infra",
+        model_id="gpt-5.2-2025-12-11",
+        runtime_id=None,
+        allow_missing=False,
+    )
+    assert bad_err is not None
+    assert "1/5 rows failed qualification" in bad_err
+
+    good_err = _qualify_passed_registration(
+        evidence=good_evidence,
+        benchmark="bfcl-v4",
+        slice_id="smoke-5",
+        run_id="bfcl-partial-infra",
+        model_id="gpt-5.2-2025-12-11",
+        runtime_id=None,
+        allow_missing=False,
+    )
+    assert good_err is None

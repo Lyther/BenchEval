@@ -24,6 +24,7 @@ from bencheval.domain import (
     HarborRuntimeBinding,
     RunPlan,
     RuntimeCatalog,
+    unsupported_max_completion_tokens_reason,
 )
 from bencheval.evidence import (
     extract_harbor_phase_timings,
@@ -604,7 +605,10 @@ def _default_process_runner(
             f"harbor CLI timed out after {timeout_sec}s",
             failure_label="runtime_budget_exceeded",
             latency_sec=elapsed,
-            adapter_metadata={"harbor_command": _sanitized_command_for_metadata(command)},
+            adapter_metadata={
+                "harbor_command": _sanitized_command_for_metadata(command),
+                "process_launched": "true",
+            },
         ) from e
     except OSError as e:
         elapsed = time.monotonic() - start
@@ -612,7 +616,10 @@ def _default_process_runner(
             f"harbor CLI launch failed: {e}",
             failure_label="runtime_launch_failure",
             latency_sec=elapsed,
-            adapter_metadata={"harbor_command": _sanitized_command_for_metadata(command)},
+            adapter_metadata={
+                "harbor_command": _sanitized_command_for_metadata(command),
+                "process_launched": "false",
+            },
         ) from e
     return HarborCliResult(
         returncode=proc.returncode,
@@ -1386,6 +1393,8 @@ def run_harbor_dataset_instance(
         raise BenchEvalError(
             f"Harbor adapter {expected_adapter_id!r} cannot run adapter_id={plan.adapter_id!r}",
         )
+    if (unsupported_cap := unsupported_max_completion_tokens_reason(plan)) is not None:
+        raise BenchEvalError(unsupported_cap)
     runtime_id = plan.runtime_id
     if runtime_id is None and plan.agent_id is None:
         raise BenchEvalError(
@@ -1459,6 +1468,7 @@ def run_harbor_dataset_instance(
                 raise
             timeout_metadata = {
                 "harbor_command": _sanitized_command_for_metadata(command),
+                "process_launched": "true",
             }
             if retained_rel is not None:
                 timeout_metadata["harbor_official_result"] = retained_rel
@@ -1474,7 +1484,10 @@ def run_harbor_dataset_instance(
                 f"harbor CLI launch failed: {e}",
                 failure_label="runtime_launch_failure",
                 latency_sec=elapsed,
-                adapter_metadata={"harbor_command": _sanitized_command_for_metadata(command)},
+                adapter_metadata={
+                    "harbor_command": _sanitized_command_for_metadata(command),
+                    "process_launched": "false",
+                },
             ) from e
         identity_error = dir_identity_error(
             instance_fd,
@@ -1489,7 +1502,10 @@ def run_harbor_dataset_instance(
                 identity_error,
                 failure_label="evidence_corrupt",
                 latency_sec=cli.latency_sec,
-                adapter_metadata={"harbor_command": _sanitized_command_for_metadata(cli.command)},
+                adapter_metadata={
+                    "harbor_command": _sanitized_command_for_metadata(cli.command),
+                    "process_launched": "true",
+                },
             )
         # Harbor nests the job result below --jobs-dir; bind the located chain
         # now (same window-free region as the root check) so the scored read
@@ -1533,7 +1549,19 @@ def run_harbor_dataset_instance(
             audit_meta = {
                 "retrieval_audit_sha256": audit_report.sha256,
                 "retrieval_audit_findings": str(len(audit_report.findings)),
+                "retrieval_audit_coverage": audit_report.observation_status,
+                "retrieval_audit_agent_files": str(len(audit_report.agent_files_scanned)),
             }
+            if audit_report.not_run_reason is not None:
+                audit_meta["retrieval_audit_not_run_reason"] = audit_report.not_run_reason
+            if audit_report.truncated_files:
+                audit_meta["retrieval_audit_truncated_files"] = str(
+                    len(audit_report.truncated_files),
+                )
+            if audit_report.unreadable_files:
+                audit_meta["retrieval_audit_unreadable_files"] = str(
+                    len(audit_report.unreadable_files),
+                )
             high_classes = sorted(
                 {f.category for f in audit_report.findings if f.severity == "high"}
             )

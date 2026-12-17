@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import unicodedata
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,8 +22,20 @@ from typing import Literal
 from pydantic import ValidationError
 
 from bencheval.domain import RunPlan
-from bencheval.evidence import EvidenceRecord, parse_evidence_jsonl, read_evidence_jsonl
+from bencheval.evidence import (
+    EvidenceRecord,
+    eligible_for_pass_at_k,
+    parse_evidence_jsonl,
+    read_evidence_jsonl,
+)
 from bencheval.exceptions import BenchEvalError
+from bencheval.hle_adapter import (
+    HLE_ADAPTER_ID,
+    HleDecodedJudgments,
+    decode_hle_judged_bytes,
+    hle_effective_model_ids,
+    validate_hle_calibration_exception_replay,
+)
 from bencheval.live_run_manifest import (
     LiveRunProjection,
     LiveRunRecord,
@@ -38,6 +50,7 @@ from bencheval.run_isolation import (
     open_owned_dir_fd,
     open_untrusted_regular_leaf,
 )
+from bencheval.score_summary import format_native_score_line, summarize_native_scores
 
 PROOF_SCHEMA = "private_proof_v1"
 INVENTORY_SCHEMA = "private_proof_inventory_v1"
@@ -375,6 +388,207 @@ def is_bound_aggregate_population(plan: RunPlan, records: list[EvidenceRecord]) 
 _is_bound_aggregate_population = is_bound_aggregate_population
 
 
+def planned_population_mismatch(
+    plan: RunPlan,
+    records: Sequence[EvidenceRecord],
+) -> str | None:
+    """Return a deterministic reason when ``records`` do not match ``plan.instances``."""
+    planned_ids = [instance.instance_id for instance in plan.instances]
+    if len(set(planned_ids)) != len(planned_ids):
+        return "plan contains duplicate instance ids"
+    record_list = list(records)
+    if not record_list:
+        return (
+            f"planned population mismatch (expected {len(planned_ids)} planned instances): "
+            "empty evidence"
+        )
+    if is_bound_aggregate_population(plan, record_list):
+        return None
+    if any(
+        isinstance(row.adapter_metadata, Mapping)
+        and row.adapter_metadata.get("evidence_shape") == "aggregate_slice"
+        for row in record_list
+    ):
+        return (
+            "aggregate evidence does not match planned slice population "
+            f"({len(plan.instances)} planned samples)"
+        )
+    observed_ids: list[str] = []
+    for record in record_list:
+        if not isinstance(record.instance_id, str) or not record.instance_id.strip():
+            return "instance is not in the planned population"
+        observed_ids.append(record.instance_id)
+    planned_counts = Counter(planned_ids)
+    observed_counts = Counter(observed_ids)
+    if observed_counts != planned_counts:
+        missing = sorted((planned_counts - observed_counts).elements())
+        extra = sorted((observed_counts - planned_counts).elements())
+        duplicates = sorted(
+            instance_id
+            for instance_id, count in observed_counts.items()
+            if count > planned_counts.get(instance_id, 0)
+        )
+        return (
+            f"planned population mismatch (expected {len(planned_ids)} planned instances) "
+            f"missing={missing} extra={extra} duplicates={duplicates}"
+        )
+    return None
+
+
+def _parse_positive_budget_int(value: object, *, label: str) -> int:
+    if isinstance(value, bool):
+        raise BenchEvalError(f"invalid {label}: boolean value is not allowed")
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = int(value.strip())
+        except ValueError as exc:
+            raise BenchEvalError(f"invalid {label}: {value!r}") from exc
+    else:
+        raise BenchEvalError(f"invalid {label}: {value!r}")
+    if parsed <= 0:
+        raise BenchEvalError(f"{label} must be > 0, got {parsed}")
+    return parsed
+
+
+def planned_identity_mismatch(
+    plan: RunPlan,
+    records: Sequence[EvidenceRecord],
+    *,
+    check_effective_judge: bool = True,
+) -> str | None:
+    """Return a deterministic reason when any record disagrees with ``plan`` axes.
+
+    Shared between ``_assert_complete_identity`` (private proof verification/export),
+    ``explain_private_proof`` (offline proof verification), and
+    ``qualify_planned_evidence`` (live-run registration) so all paths enforce
+    the same plan-to-record execution and scoring-protocol identity contract.
+    """
+    for record in records:
+        for axis, actual, expected in (
+            ("benchmark", record.benchmark_id, plan.benchmark_id),
+            ("slice", record.slice_id, plan.slice_id),
+            ("model", record.model_id, plan.model_id),
+            ("adapter", record.adapter_id, plan.adapter_id),
+            ("harness", record.harness_kind, plan.harness_kind),
+            ("provider", record.provider_id, plan.provider_id),
+        ):
+            if not isinstance(actual, str) or not isinstance(expected, str):
+                return f"is missing required axis {axis}"
+            if actual != expected:
+                return f"{axis} disagrees: {actual!r} != {expected!r}"
+        for axis, actual, expected in (
+            ("runtime", record.runtime_id, plan.runtime_id),
+            ("agent", record.agent_id, plan.agent_id),
+            ("judge_model_id", record.judge_model_id, plan.judge_model_id),
+        ):
+            if expected is None:
+                if actual is not None:
+                    return f"{axis} disagrees: {actual!r} != {expected!r}"
+            elif not isinstance(actual, str) or actual != expected:
+                return f"{axis} disagrees: {actual!r} != {expected!r}"
+
+        meta = record.adapter_metadata if isinstance(record.adapter_metadata, Mapping) else {}
+        native = record.native_score if isinstance(record.native_score, Mapping) else {}
+
+        # Reconcile secondary judge_model_id and effective_judge_model_id stamps when present.
+        expected_effective_judge: str | None = None
+        if plan.judge_model_id is not None:
+            if plan.adapter_id == HLE_ADAPTER_ID:
+                _, expected_effective_judge = hle_effective_model_ids(plan)
+            elif plan.judge_binding_snapshot is not None:
+                expected_effective_judge = plan.judge_binding_snapshot.api_model
+            else:
+                expected_effective_judge = plan.judge_model_id
+            for source_name, recorded_judge in (
+                ("adapter_metadata.judge_model_id", meta.get("judge_model_id")),
+                ("native_score.judge_model_id", native.get("judge_model_id")),
+            ):
+                if recorded_judge is not None and recorded_judge != plan.judge_model_id:
+                    return (
+                        f"{source_name} disagrees with plan.judge_model_id: "
+                        f"{recorded_judge!r} != {plan.judge_model_id!r}"
+                    )
+
+        if check_effective_judge:
+            raw_meta_eff_judge = meta.get("effective_judge_model_id")
+            raw_native_eff_judge = native.get("effective_judge_model_id")
+            for source_name, raw_val in (
+                ("adapter_metadata.effective_judge_model_id", raw_meta_eff_judge),
+                ("native_score.effective_judge_model_id", raw_native_eff_judge),
+            ):
+                if raw_val is not None and (not isinstance(raw_val, str) or not raw_val.strip()):
+                    return f"{source_name} must be a non-empty string, got {raw_val!r}"
+            meta_eff_judge = (
+                raw_meta_eff_judge.strip() if isinstance(raw_meta_eff_judge, str) else None
+            )
+            native_eff_judge = (
+                raw_native_eff_judge.strip() if isinstance(raw_native_eff_judge, str) else None
+            )
+            if (
+                meta_eff_judge is not None
+                and native_eff_judge is not None
+                and meta_eff_judge != native_eff_judge
+            ):
+                return (
+                    f"adapter_metadata.effective_judge_model_id ({meta_eff_judge!r}) "
+                    f"disagrees with native_score.effective_judge_model_id ({native_eff_judge!r})"
+                )
+            if expected_effective_judge is None:
+                if meta_eff_judge is not None or native_eff_judge is not None:
+                    return "effective_judge_model_id is present but plan.judge_model_id is None"
+            else:
+                for source_name, eff_val in (
+                    ("adapter_metadata.effective_judge_model_id", meta_eff_judge),
+                    ("native_score.effective_judge_model_id", native_eff_judge),
+                ):
+                    if eff_val is not None and eff_val != expected_effective_judge:
+                        return (
+                            f"{source_name} disagrees with planned effective judge: "
+                            f"{eff_val!r} != {expected_effective_judge!r}"
+                        )
+
+        # Reconcile every present HLE prediction budget representation against the plan.
+        meta_raw = meta.get("hle_requested_max_completion_tokens")
+        native_raw = native.get("requested_max_completion_tokens")
+        try:
+            meta_cap = (
+                _parse_positive_budget_int(
+                    meta_raw, label="adapter_metadata.hle_requested_max_completion_tokens"
+                )
+                if meta_raw is not None
+                else None
+            )
+            native_cap = (
+                _parse_positive_budget_int(
+                    native_raw, label="native_score.requested_max_completion_tokens"
+                )
+                if native_raw is not None
+                else None
+            )
+        except BenchEvalError as exc:
+            return str(exc)
+        if meta_cap is not None and native_cap is not None and meta_cap != native_cap:
+            return (
+                f"adapter_metadata.hle_requested_max_completion_tokens ({meta_cap}) "
+                f"disagrees with native_score.requested_max_completion_tokens ({native_cap})"
+            )
+        plan_cap = getattr(plan, "max_completion_tokens", None)
+        if plan_cap is not None:
+            if meta_cap is not None and meta_cap != plan_cap:
+                return (
+                    f"adapter_metadata.hle_requested_max_completion_tokens ({meta_cap}) "
+                    f"disagrees with plan.max_completion_tokens ({plan_cap})"
+                )
+            if native_cap is not None and native_cap != plan_cap:
+                return (
+                    f"native_score.requested_max_completion_tokens ({native_cap}) "
+                    f"disagrees with plan.max_completion_tokens ({plan_cap})"
+                )
+    return None
+
+
 def _assert_complete_identity(
     *,
     plan: RunPlan,
@@ -387,32 +601,15 @@ def _assert_complete_identity(
         raise BenchEvalError("complete proof plan contains duplicate instance ids")
     if not records:
         raise BenchEvalError("complete proof is missing required axis evidence")
-    for record in records:
-        _require_axis(record.benchmark_id, plan.benchmark_id, axis="benchmark")
-        _require_axis(record.slice_id, plan.slice_id, axis="slice")
-        _require_axis(record.model_id, plan.model_id, axis="model")
-        _require_axis(record.adapter_id, plan.adapter_id, axis="adapter")
-        _require_axis(record.harness_kind, plan.harness_kind, axis="harness")
-        _require_axis(record.provider_id, plan.provider_id, axis="provider")
-        _require_optional_axis(record.runtime_id, plan.runtime_id, axis="runtime")
-        _require_optional_axis(record.agent_id, plan.agent_id, axis="agent")
+    identity_err = planned_identity_mismatch(plan, records, check_effective_judge=False)
+    if identity_err is not None:
+        raise BenchEvalError(f"complete proof {identity_err}")
     observed_ids = [record.instance_id for record in records]
     if any(instance_id is None for instance_id in observed_ids):
         raise BenchEvalError("complete proof instance is not in the planned population")
-    planned_counts = Counter(planned_ids)
-    observed_counts = Counter(observed_ids)
-    if observed_counts != planned_counts and not _is_bound_aggregate_population(plan, records):
-        missing = sorted((planned_counts - observed_counts).elements())
-        extra = sorted((observed_counts - planned_counts).elements())
-        duplicates = sorted(
-            instance_id
-            for instance_id, count in observed_counts.items()
-            if count > planned_counts.get(instance_id, 0)
-        )
-        raise BenchEvalError(
-            "complete proof planned population mismatch "
-            f"missing={missing} extra={extra} duplicates={duplicates}",
-        )
+    mismatch = planned_population_mismatch(plan, records)
+    if mismatch is not None:
+        raise BenchEvalError(f"complete proof {mismatch}")
     for row in history:
         if row.benchmark is not None:
             _require_axis(row.benchmark, plan.benchmark_id, axis="benchmark")
@@ -808,17 +1005,25 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def load_verified_proof_inputs(root: Path, *, require_complete: bool) -> VerifiedProofInputs:
+def load_verified_proof_inputs(
+    root: Path,
+    *,
+    require_complete: bool,
+    expected_proof_id: str | None = None,
+) -> VerifiedProofInputs:
     """Verify ``root`` then load its evidence and plan from inventory-bound bytes."""
     proof_root = root.resolve()
-    proof_id = verify_private_proof(proof_root)
+    proof_id = verify_private_proof(proof_root, expected_proof_id=expected_proof_id)
     try:
         dir_fd = os.open(proof_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as e:
         raise BenchEvalError(f"cannot hold proof root {proof_root}: {e}") from e
     try:
         inventory_raw = _read_verified_leaf(dir_fd, "inventory.json", None)
-        if f"{PROOF_ID_PREFIX}{_sha256_bytes(inventory_raw)}" != proof_id:
+        rechecked_id = f"{PROOF_ID_PREFIX}{_sha256_bytes(inventory_raw)}"
+        if rechecked_id != proof_id or (
+            expected_proof_id is not None and rechecked_id != expected_proof_id
+        ):
             raise BenchEvalError("proof inventory changed after verification")
         entries = {entry.path: entry for entry in _parse_inventory(inventory_raw)}
         meta_raw = _read_verified_leaf(dir_fd, "proof.json", entries["proof.json"])
@@ -876,6 +1081,580 @@ def load_verified_proof_inputs(root: Path, *, require_complete: bool) -> Verifie
         variant_derived_files=derived_files,
         registration_manifest=registration_raw,
     )
+
+
+_LIMIT_SLOT_RE = re.compile(r"^limit-\d+$")
+_EXPLAIN_ACCURACY_TOL = 1e-9
+_EXPLAIN_LIMITATIONS = (
+    "Verification establishes agreement between the retained evidence and the inventoried "
+    "authority bytes inside this private proof.",
+    "It does not authenticate the producer, certify task or answer-key quality, or grant "
+    "admission or model-ranking rights.",
+)
+_STDERR_COMBINED_SCOPE_NOTE = (
+    "Inventoried stderr.log combines prediction and judge phases; this check verifies "
+    "consistency with the recorded post-artifact small-slice calibration exception and "
+    "cannot independently reconstruct process history."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ProofExplanation:
+    """Verified, text-free offline explanation of one complete ``private_proof_v1``."""
+
+    proof_id: str
+    run_id: str
+    classification: str
+    benchmark_id: str
+    slice_id: str
+    benchmark_version: str | None
+    adapter_id: str
+    model_id: str
+    effective_model_id: str | None
+    judge_model_id: str | None
+    effective_judge_model_id: str | None
+    interpretation_label: str | None
+    scoring_authority: str
+    evidence_shape: str
+    score_status: Literal["verified", "unavailable"]
+    unit: str
+    planned_slots: int
+    native_correct: int | None
+    native_total: int | None
+    native_accuracy: float | None
+    whole_slice_outcome: Literal["passed", "failed", "no_verdict"]
+    observed_coverage: dict[str, object]
+    protocol_capture: dict[str, object]
+    source_artifact_relpath: str | None
+    source_artifact_sha256: str | None
+    stderr_artifact_relpath: str | None
+    stderr_artifact_sha256: str | None
+    failure_classes: tuple[str, ...] = ()
+    caveats: tuple[str, ...] = ()
+    reason_codes: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = _EXPLAIN_LIMITATIONS
+    summary_line: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "proof_id": self.proof_id,
+            "run_id": self.run_id,
+            "classification": self.classification,
+            "benchmark_id": self.benchmark_id,
+            "slice_id": self.slice_id,
+            "benchmark_version": self.benchmark_version,
+            "adapter_id": self.adapter_id,
+            "model_id": self.model_id,
+            "effective_model_id": self.effective_model_id,
+            "judge_model_id": self.judge_model_id,
+            "effective_judge_model_id": self.effective_judge_model_id,
+            "interpretation_label": self.interpretation_label,
+            "scoring_authority": self.scoring_authority,
+            "evidence_shape": self.evidence_shape,
+            "score_status": self.score_status,
+            "unit": self.unit,
+            "planned_slots": self.planned_slots,
+            "native_correct": self.native_correct,
+            "native_total": self.native_total,
+            "native_accuracy": self.native_accuracy,
+            "whole_slice_outcome": self.whole_slice_outcome,
+            "observed_coverage": dict(self.observed_coverage),
+            "protocol_capture": dict(self.protocol_capture),
+            "source_artifact_relpath": self.source_artifact_relpath,
+            "source_artifact_sha256": self.source_artifact_sha256,
+            "stderr_artifact_relpath": self.stderr_artifact_relpath,
+            "stderr_artifact_sha256": self.stderr_artifact_sha256,
+            "failure_classes": list(self.failure_classes),
+            "caveats": list(self.caveats),
+            "reason_codes": list(self.reason_codes),
+            "limitations": list(self.limitations),
+            "summary_line": self.summary_line,
+        }
+
+
+def _hle_record_claims_score(record: EvidenceRecord) -> bool:
+    native = record.native_score if isinstance(record.native_score, Mapping) else {}
+    meta = record.adapter_metadata if isinstance(record.adapter_metadata, Mapping) else {}
+    return bool(
+        any(key in native for key in ("accuracy", "correct", "total"))
+        or meta.get("score_source") == "official"
+        or meta.get("judge_exit_interpretation") is not None
+        or native.get("judge_exit_interpretation") is not None
+        or record.primary_pass
+        or eligible_for_pass_at_k(record)
+    )
+
+
+def _planned_item_identity_kind(plan: RunPlan) -> str:
+    if all(_LIMIT_SLOT_RE.match(inst.instance_id) for inst in plan.instances):
+        return "unknown_limit_slots"
+    return "declared_instance_ids"
+
+
+def _requested_hle_budget_info(
+    plan: RunPlan,
+    meta: Mapping[str, str],
+    native: Mapping[str, object] | None = None,
+) -> tuple[int | None, str]:
+    plan_cap = getattr(plan, "max_completion_tokens", None)
+    meta_raw = meta.get("hle_requested_max_completion_tokens")
+    native_raw = native.get("requested_max_completion_tokens") if native is not None else None
+    meta_cap = (
+        _parse_positive_budget_int(
+            meta_raw, label="adapter_metadata.hle_requested_max_completion_tokens"
+        )
+        if meta_raw is not None
+        else None
+    )
+    native_cap = (
+        _parse_positive_budget_int(native_raw, label="native_score.requested_max_completion_tokens")
+        if native_raw is not None
+        else None
+    )
+    if meta_cap is not None and native_cap is not None and meta_cap != native_cap:
+        raise BenchEvalError(
+            f"adapter_metadata.hle_requested_max_completion_tokens ({meta_cap}) disagrees with "
+            f"native_score.requested_max_completion_tokens ({native_cap})",
+        )
+    recorded_cap = meta_cap if meta_cap is not None else native_cap
+    if plan_cap is not None and recorded_cap is not None and plan_cap != recorded_cap:
+        raise BenchEvalError(
+            f"plan.max_completion_tokens ({plan_cap}) disagrees with "
+            f"recorded requested_max_completion_tokens ({recorded_cap})",
+        )
+    if recorded_cap is not None:
+        return recorded_cap, "captured_from_launch_and_plan" if plan_cap is not None else "captured"
+    if plan_cap is not None:
+        return plan_cap, "declared_in_plan_not_launched"
+    return None, "unknown_not_captured"
+
+
+def _optional_str_val(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def explain_private_proof(
+    root: Path,
+    *,
+    expected_proof_id: str | None = None,
+) -> ProofExplanation:
+    """Verify a copied private proof and explain its native score from inventoried bytes.
+
+    Currently supports complete HLE proofs (architecture §25.2). Reuses
+    ``verify_private_proof`` (without altering its verdict or bytes), binds any
+    ``expected_proof_id`` to the same held directory descriptor and inventory,
+    and reads only explicitly referenced inventoried artifacts on demand.
+    """
+    proof_root = root.resolve()
+    proof_id = verify_private_proof(proof_root, expected_proof_id=expected_proof_id)
+    try:
+        dir_fd = os.open(proof_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise BenchEvalError(f"cannot hold proof root {proof_root}: {exc}") from exc
+    try:
+        inventory_raw = _read_verified_leaf(dir_fd, "inventory.json", None)
+        rechecked_id = f"{PROOF_ID_PREFIX}{_sha256_bytes(inventory_raw)}"
+        if rechecked_id != proof_id or (
+            expected_proof_id is not None and rechecked_id != expected_proof_id
+        ):
+            raise BenchEvalError("proof inventory changed after verification")
+        entries = {entry.path: entry for entry in _parse_inventory(inventory_raw)}
+        meta_raw = _read_verified_leaf(dir_fd, "proof.json", entries["proof.json"])
+        meta = json.loads(meta_raw.decode("utf-8"))
+        classification = str(meta.get("classification"))
+        run_id = meta.get("run_id")
+        if not isinstance(run_id, str):
+            raise BenchEvalError("proof.json is missing run_id")
+        if classification != "complete":
+            raise BenchEvalError(
+                f"proof {proof_id} is {classification}; a complete proof with a captured "
+                "run plan is required for proof explain",
+            )
+        if "run-plan.json" not in entries:
+            raise BenchEvalError(f"complete proof {proof_id} is missing run-plan.json")
+        plan_raw = _read_verified_leaf(dir_fd, "run-plan.json", entries["run-plan.json"])
+        try:
+            plan = RunPlan.model_validate_json(plan_raw)
+        except ValidationError as exc:
+            raise BenchEvalError(f"proof run-plan.json is invalid: {exc}") from exc
+        if plan.adapter_id != HLE_ADAPTER_ID:
+            raise BenchEvalError(
+                f"proof explain is not supported for adapter {plan.adapter_id!r} "
+                "(currently supported: 'hle'); use `bencheval proof verify` and "
+                "`bencheval report` for recorded units",
+            )
+
+        evidence_raw = _read_verified_leaf(dir_fd, "evidence.jsonl", entries["evidence.jsonl"])
+        try:
+            evidence_text = evidence_raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise BenchEvalError(f"proof evidence.jsonl is not UTF-8: {exc}") from exc
+        records = parse_evidence_jsonl(evidence_text, source="evidence.jsonl")
+        if not records:
+            raise BenchEvalError("proof evidence.jsonl contains no records")
+
+        identity_err = planned_identity_mismatch(plan, records, check_effective_judge=True)
+        if identity_err is not None:
+            raise BenchEvalError(f"proof evidence disagrees with captured run plan: {identity_err}")
+
+        summaries = summarize_native_scores(records)
+        if len(summaries) != 1:
+            raise BenchEvalError(
+                f"expected a single run configuration in proof evidence, found {len(summaries)}",
+            )
+        summary = summaries[0]
+        if summary.score_status == "invalid_or_conflicting":
+            raise BenchEvalError(
+                "recorded evidence is inconsistent: " + ", ".join(summary.reason_codes),
+            )
+
+        planned_slots = len(plan.instances)
+        planned_id_kind = _planned_item_identity_kind(plan)
+
+        # Case 1: Complete proof of a failed / unscored HLE run (e.g. prelaunch drift C & D,
+        # or a clean unscored harness failure where no score was claimed).
+        if not any(_hle_record_claims_score(row) for row in records):
+            if summary.score_status != "unavailable":
+                raise BenchEvalError(
+                    f"unexpected score_status {summary.score_status!r} for unscored HLE proof",
+                )
+            first_meta = (
+                records[0].adapter_metadata
+                if isinstance(records[0].adapter_metadata, Mapping)
+                else {}
+            )
+            first_native = (
+                records[0].native_score if isinstance(records[0].native_score, Mapping) else {}
+            )
+            req_cap, req_cap_status = _requested_hle_budget_info(plan, first_meta, first_native)
+            failed_phase = _optional_str_val(first_meta.get("hle_failed_phase"))
+            judge_launched_flag = first_meta.get("hle_judge_launched")
+            pred_completed_flag = first_meta.get("hle_prediction_completed")
+            last_cmd_str = _optional_str_val(first_meta.get("hle_command")) or ""
+            judge_cmd_str = _optional_str_val(first_meta.get("hle_judge_command"))
+            pred_cmd_str = _optional_str_val(first_meta.get("hle_prediction_command"))
+
+            # Attribute nonzero return codes strictly to the phase that actually ran.
+            raw_judge_rc = first_native.get("judge_returncode")
+            raw_pred_rc = first_native.get("prediction_returncode")
+            raw_rc = first_native.get("returncode")
+            int_raw_rc = (
+                raw_rc if isinstance(raw_rc, int) and not isinstance(raw_rc, bool) else None
+            )
+            explicit_judge_not_launched = (
+                judge_launched_flag == "false" or first_native.get("judge_launched") is False
+            )
+            judge_ran = not explicit_judge_not_launched and (
+                judge_launched_flag == "true"
+                or first_native.get("judge_launched") is True
+                or judge_cmd_str is not None
+                or failed_phase == "judge"
+                or "run_judge_results.py" in last_cmd_str
+            )
+            pred_only_failure = (
+                explicit_judge_not_launched
+                or failed_phase == "predict"
+                or (
+                    not judge_ran
+                    and (
+                        "run_model_predictions.py" in last_cmd_str
+                        or (pred_cmd_str is not None and judge_cmd_str is None)
+                    )
+                )
+            )
+            if isinstance(raw_judge_rc, int) and not isinstance(raw_judge_rc, bool):
+                judge_rc: int | None = raw_judge_rc
+            elif pred_only_failure:
+                judge_rc = None
+            elif judge_ran:
+                judge_rc = int_raw_rc
+            else:
+                judge_rc = int_raw_rc if int_raw_rc is not None and not pred_only_failure else None
+
+            if isinstance(raw_pred_rc, int) and not isinstance(raw_pred_rc, bool):
+                pred_rc: int | None = raw_pred_rc
+            elif pred_only_failure:
+                pred_rc = int_raw_rc
+            else:
+                pred_rc = None
+
+            reasons = list(summary.reason_codes)
+            if pred_rc is not None and pred_rc != 0:
+                reasons.append("nonzero_prediction_exit_unscored")
+            elif judge_rc is not None and judge_rc != 0:
+                reasons.append("nonzero_judge_exit_unscored")
+            elif failed_phase is not None:
+                reasons.append(f"{failed_phase}_phase_failed_unscored")
+            elif len(records) == planned_slots and not is_bound_aggregate_population(plan, records):
+                reasons.append("prelaunch_or_launch_failure")
+            return ProofExplanation(
+                proof_id=proof_id,
+                run_id=run_id,
+                classification=classification,
+                benchmark_id=plan.benchmark_id,
+                slice_id=plan.slice_id,
+                benchmark_version=summary.benchmark_version,
+                adapter_id=plan.adapter_id,
+                model_id=plan.model_id,
+                effective_model_id=_optional_str_val(first_meta.get("effective_model_id")),
+                judge_model_id=plan.judge_model_id,
+                effective_judge_model_id=(
+                    _optional_str_val(first_meta.get("effective_judge_model_id"))
+                    or _optional_str_val(first_native.get("effective_judge_model_id"))
+                ),
+                interpretation_label=summary.interpretation_label,
+                scoring_authority=summary.scoring_authority,
+                evidence_shape=summary.evidence_shape,
+                score_status="unavailable",
+                unit="judgments",
+                planned_slots=planned_slots,
+                native_correct=None,
+                native_total=None,
+                native_accuracy=None,
+                whole_slice_outcome="no_verdict",
+                observed_coverage={
+                    "planned_sample_slots": planned_slots,
+                    "planned_item_identity": planned_id_kind,
+                    "observed_native_ids_count": 0,
+                    "native_item_identity": "unavailable",
+                    "non_empty_response_count": None,
+                    "empty_or_whitespace_response_count": None,
+                    "missing_response_count": None,
+                    "usable_usage_row_count": None,
+                    "total_prompt_tokens": None,
+                    "total_completion_tokens": None,
+                    "total_tokens": None,
+                    "max_completion_tokens_observed": None,
+                },
+                protocol_capture={
+                    "harness_version": _optional_str_val(first_meta.get("harness_version")),
+                    "hle_dataset": _optional_str_val(first_meta.get("hle_dataset")),
+                    "requested_max_completion_tokens": req_cap,
+                    "requested_max_completion_tokens_status": req_cap_status,
+                    "failed_phase": failed_phase,
+                    "prediction_completed": (
+                        True
+                        if pred_completed_flag == "true"
+                        else (False if pred_completed_flag == "false" else None)
+                    ),
+                    "judge_launched": (
+                        True
+                        if judge_launched_flag == "true"
+                        else (False if judge_launched_flag == "false" else None)
+                    ),
+                    "prediction_returncode": pred_rc,
+                    "judge_returncode": judge_rc,
+                    "judge_exit_interpretation": None,
+                    "calibration_exception_verified": False,
+                    "stderr_scope_note": None,
+                },
+                source_artifact_relpath=None,
+                source_artifact_sha256=None,
+                stderr_artifact_relpath=None,
+                stderr_artifact_sha256=None,
+                failure_classes=summary.failure_classes,
+                caveats=summary.caveats,
+                reason_codes=tuple(dict.fromkeys(reasons)),
+                summary_line=format_native_score_line(summary),
+            )
+
+        # Case 2: Complete proof claiming a scored HLE aggregate result.
+        if len(records) != 1 or not is_bound_aggregate_population(plan, records):
+            raise BenchEvalError(
+                "scored HLE proof must contain exactly one plan-bound aggregate evidence record",
+            )
+        record = records[0]
+        if summary.score_status != "scored" or not eligible_for_pass_at_k(record):
+            raise BenchEvalError(
+                "scored HLE proof evidence is not eligible or failed native score consistency",
+            )
+        if record.verifier_integrity_label != "native":
+            raise BenchEvalError(
+                f"scored HLE proof requires verifier_integrity_label='native', got "
+                f"{record.verifier_integrity_label!r}",
+            )
+        native = record.native_score
+        rec_meta = record.adapter_metadata
+        if not isinstance(native, Mapping) or not isinstance(rec_meta, Mapping):
+            raise BenchEvalError("scored HLE proof is missing native_score or adapter_metadata")
+        if rec_meta.get("score_source") != "official":
+            raise BenchEvalError(
+                f"scored HLE proof requires adapter_metadata.score_source='official', got "
+                f"{rec_meta.get('score_source')!r}",
+            )
+
+        vpath = record.verifier_log_path
+        if not isinstance(vpath, str) or not vpath.strip():
+            raise BenchEvalError("scored HLE proof is missing verifier_log_path")
+        if Path(vpath).name == "hle_summary.json":
+            raise BenchEvalError(
+                "hle_summary.json is never scoring authority; official judged artifact required",
+            )
+        if vpath not in entries:
+            raise BenchEvalError(
+                f"referenced HLE judged artifact is not in verified inventory: {vpath}",
+            )
+        req_cap, req_cap_status = _requested_hle_budget_info(plan, rec_meta, native)
+        judged_entry = entries[vpath]
+        judged_bytes = _read_verified_nested(dir_fd, vpath, judged_entry)
+        decoded: HleDecodedJudgments = decode_hle_judged_bytes(
+            judged_bytes,
+            max_samples=planned_slots,
+            requested_max_completion_tokens=req_cap,
+        )
+
+        # Reconcile decoded native authority against recorded evidence fields.
+        if decoded.correct != summary.native_correct:
+            raise BenchEvalError(
+                f"judged artifact correct count ({decoded.correct}) disagrees with "
+                f"recorded native_score.correct ({summary.native_correct})",
+            )
+        if decoded.total != summary.native_total or decoded.total != planned_slots:
+            raise BenchEvalError(
+                f"judged artifact total ({decoded.total}) disagrees with recorded "
+                f"native_score.total ({summary.native_total}) or planned slots ({planned_slots})",
+            )
+        if (
+            summary.native_accuracy is None
+            or abs(decoded.accuracy - summary.native_accuracy) > _EXPLAIN_ACCURACY_TOL
+        ):
+            raise BenchEvalError(
+                f"judged artifact accuracy ({decoded.accuracy}) disagrees with recorded "
+                f"native_score.accuracy ({summary.native_accuracy})",
+            )
+        if abs(decoded.accuracy - record.partial_score) > _EXPLAIN_ACCURACY_TOL:
+            raise BenchEvalError(
+                f"judged artifact accuracy ({decoded.accuracy}) disagrees with recorded "
+                f"partial_score ({record.partial_score})",
+            )
+        expected_whole_pass = decoded.correct == decoded.total
+        if record.primary_pass != expected_whole_pass:
+            raise BenchEvalError(
+                f"judged artifact whole-slice pass ({expected_whole_pass}) disagrees with "
+                f"recorded primary_pass ({record.primary_pass})",
+            )
+
+        raw_rc = native.get("returncode")
+        if isinstance(raw_rc, bool) or not isinstance(raw_rc, int):
+            raise BenchEvalError("scored HLE proof is missing integer native_score.returncode")
+
+        meta_interp = _optional_str_val(rec_meta.get("judge_exit_interpretation"))
+        native_interp = _optional_str_val(native.get("judge_exit_interpretation"))
+        calibration_verified = False
+        stderr_relpath: str | None = None
+        stderr_sha256: str | None = None
+        stderr_scope_note: str | None = None
+
+        if raw_rc == 0:
+            if meta_interp is not None or native_interp is not None:
+                raise BenchEvalError(
+                    "contradictory HLE exit metadata: returncode is 0 but "
+                    "judge_exit_interpretation is set",
+                )
+        else:
+            stderr_candidates = [
+                path for path in record.artifact_paths if Path(path).name == "stderr.log"
+            ]
+            if len(stderr_candidates) != 1 or stderr_candidates[0] not in entries:
+                raise BenchEvalError(
+                    "nonzero HLE judge exit requires a single inventoried stderr.log "
+                    "referenced in artifact_paths",
+                )
+            stderr_relpath = stderr_candidates[0]
+            stderr_entry = entries[stderr_relpath]
+            stderr_bytes = _read_verified_nested(dir_fd, stderr_relpath, stderr_entry)
+            stderr_text = stderr_bytes.decode("utf-8", errors="replace")
+            cal_errors = validate_hle_calibration_exception_replay(
+                max_samples=planned_slots,
+                judged_total=decoded.total,
+                harness_version=_optional_str_val(rec_meta.get("harness_version")),
+                judge_command=_optional_str_val(rec_meta.get("hle_command")),
+                metadata_interpretation=meta_interp,
+                native_interpretation=native_interp,
+                stderr_text=stderr_text,
+            )
+            if cal_errors:
+                raise BenchEvalError(
+                    "nonzero HLE judge exit cannot be verified under the pinned calibration "
+                    "exception: " + "; ".join(cal_errors),
+                )
+            calibration_verified = True
+            stderr_sha256 = f"{PROOF_ID_PREFIX}{stderr_entry.sha256}"
+            stderr_scope_note = _STDERR_COMBINED_SCOPE_NOTE
+
+        whole_outcome: Literal["passed", "failed", "no_verdict"] = (
+            "passed" if record.primary_pass else "failed"
+        )
+        caveats = list(summary.caveats)
+        if stderr_scope_note is not None:
+            caveats.append(stderr_scope_note)
+
+        return ProofExplanation(
+            proof_id=proof_id,
+            run_id=run_id,
+            classification=classification,
+            benchmark_id=plan.benchmark_id,
+            slice_id=plan.slice_id,
+            benchmark_version=summary.benchmark_version,
+            adapter_id=plan.adapter_id,
+            model_id=plan.model_id,
+            effective_model_id=_optional_str_val(rec_meta.get("effective_model_id")),
+            judge_model_id=plan.judge_model_id,
+            effective_judge_model_id=(
+                _optional_str_val(rec_meta.get("effective_judge_model_id"))
+                or _optional_str_val(native.get("effective_judge_model_id"))
+            ),
+            interpretation_label=summary.interpretation_label,
+            scoring_authority=summary.scoring_authority,
+            evidence_shape=summary.evidence_shape,
+            score_status="verified",
+            unit="judgments",
+            planned_slots=planned_slots,
+            native_correct=decoded.correct,
+            native_total=decoded.total,
+            native_accuracy=decoded.accuracy,
+            whole_slice_outcome=whole_outcome,
+            observed_coverage={
+                "planned_sample_slots": planned_slots,
+                "planned_item_identity": planned_id_kind,
+                "observed_native_ids_count": decoded.observed_native_ids_count,
+                "native_item_identity": "observed_in_judged_artifact",
+                "non_empty_response_count": decoded.non_empty_response_count,
+                "empty_or_whitespace_response_count": decoded.empty_or_whitespace_response_count,
+                "missing_response_count": decoded.missing_response_count,
+                "usable_usage_row_count": decoded.usable_usage_row_count,
+                "total_prompt_tokens": decoded.total_prompt_tokens,
+                "total_completion_tokens": decoded.total_completion_tokens,
+                "total_tokens": decoded.total_tokens,
+                "max_completion_tokens_observed": decoded.max_completion_tokens_observed,
+                "reasoning_tokens_row_count": decoded.reasoning_tokens_row_count,
+                "total_reasoning_tokens": decoded.total_reasoning_tokens,
+                "completion_tokens_at_limit_count": decoded.completion_tokens_at_limit_count,
+                "completion_tokens_at_limit_denominator": (
+                    decoded.completion_tokens_at_limit_denominator
+                ),
+            },
+            protocol_capture={
+                "harness_version": _optional_str_val(rec_meta.get("harness_version")),
+                "hle_dataset": _optional_str_val(rec_meta.get("hle_dataset")),
+                "requested_max_completion_tokens": req_cap,
+                "requested_max_completion_tokens_status": req_cap_status,
+                "judge_returncode": raw_rc,
+                "judge_exit_interpretation": meta_interp,
+                "calibration_exception_verified": calibration_verified,
+                "stderr_scope_note": stderr_scope_note,
+            },
+            source_artifact_relpath=vpath,
+            source_artifact_sha256=f"{PROOF_ID_PREFIX}{judged_entry.sha256}",
+            stderr_artifact_relpath=stderr_relpath,
+            stderr_artifact_sha256=stderr_sha256,
+            failure_classes=summary.failure_classes,
+            caveats=tuple(dict.fromkeys(caveats)),
+            reason_codes=summary.reason_codes,
+            summary_line=format_native_score_line(summary),
+        )
+    finally:
+        os.close(dir_fd)
 
 
 def _safe_extract(archive: tarfile.TarFile, dest: Path) -> None:
@@ -1324,14 +2103,18 @@ __all__ = [
     "PrivateProofExport",
     "PrivateProofScan",
     "PrivateProofSummary",
+    "ProofExplanation",
     "VerifiedProofInputs",
     "default_proofs_dir",
+    "explain_private_proof",
     "export_private_proof",
     "import_private_proof",
     "inspect_private_proof",
     "is_bound_aggregate_population",
     "list_private_proofs",
     "load_verified_proof_inputs",
+    "planned_identity_mismatch",
+    "planned_population_mismatch",
     "scan_private_proofs",
     "variant_derived_proof_path",
     "verify_private_proof",

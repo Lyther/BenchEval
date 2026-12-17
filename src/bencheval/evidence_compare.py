@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -12,8 +13,154 @@ from bencheval.evidence import (
     extract_record_measured_cost_usd,
 )
 from bencheval.exceptions import ComparisonError
+from bencheval.provenance_gates import (
+    is_captured_axis,
+    is_captured_harness_version,
+    is_provisional_benchmark_version,
+    is_uncaptured_harness_version,
+)
+from bencheval.score_summary import (
+    PairedCoverageSummary,
+    PairedOutcomeBreakdown,
+    build_paired_item_accounting,
+    render_paired_accounting_markdown,
+    require_per_instance_comparison_unit,
+)
 
 EvidenceKey = tuple[str, str, str]
+
+_MODERN_PROVENANCE_ATTRS: tuple[str, ...] = (
+    "benchmark_id",
+    "benchmark_version",
+    "slice_id",
+    "adapter_id",
+    "harness_kind",
+    "harness_version",
+    "provider_id",
+    "provider_config_hash",
+    "judge_model_id",
+    "runtime_id",
+    "runtime_version",
+    "runtime_config_hash",
+    "agent_id",
+    "interpretation_label",
+)
+_VARIANT_PROVENANCE_META_KEYS: tuple[str, ...] = (
+    "variant_kind",
+    "variant_seed",
+    "gpqa_variant",
+    "parser_version",
+    "protocol_id",
+)
+_MODEL_BINDING_META_KEYS: tuple[str, ...] = (
+    "model_binding_sha256",
+    "api_model",
+)
+
+
+def _has_modern_provenance(record: EvidenceRecord) -> bool:
+    if any(getattr(record, attr) is not None for attr in _MODERN_PROVENANCE_ATTRS):
+        return True
+    meta = record.adapter_metadata
+    return any(key in meta for key in _VARIANT_PROVENANCE_META_KEYS)
+
+
+def _modern_provenance_validity_reasons(
+    baseline: list[EvidenceRecord],
+    current: list[EvidenceRecord],
+) -> list[str]:
+    all_rows = [*baseline, *current]
+    if not any(_has_modern_provenance(row) for row in all_rows):
+        return []
+
+    reasons: list[str] = []
+    if not all(_has_modern_provenance(row) for row in all_rows):
+        reasons.append("mixed legacy and modern provenance across baseline and current")
+
+    for required_axis in ("benchmark_id", "slice_id", "adapter_id", "provider_id"):
+        vals = {getattr(row, required_axis) for row in all_rows}
+        if any(not is_captured_axis(v) for v in vals):
+            reasons.append(f"{required_axis} must be present and captured across all rows")
+        elif len(vals) != 1:
+            reasons.append(f"{required_axis} differs across baseline and current: {sorted(vals)}")
+
+    bench_versions = {row.benchmark_version for row in all_rows}
+    if any(not is_captured_axis(v) for v in bench_versions):
+        reasons.append("benchmark_version must be present and captured across all rows")
+    elif any(is_provisional_benchmark_version(v) for v in bench_versions):
+        reasons.append("provisional benchmark_version cannot qualify comparison")
+    elif len(bench_versions) != 1:
+        reasons.append(
+            "benchmark_version differs across baseline and current: "
+            f"{sorted(v for v in bench_versions if v is not None)}"
+        )
+
+    harness_versions = {row.harness_version for row in all_rows}
+    if any(is_uncaptured_harness_version(v) for v in harness_versions):
+        reasons.append("uncaptured harness_version fallback cannot qualify comparison")
+    elif any(not is_captured_harness_version(v) for v in harness_versions):
+        reasons.append("harness_version must be present and captured across all rows")
+    elif len(harness_versions) != 1:
+        reasons.append(
+            "harness_version differs across baseline and current: "
+            f"{sorted(v for v in harness_versions if v is not None)}"
+        )
+
+    for optional_axis in (
+        "harness_kind",
+        "provider_config_hash",
+        "judge_model_id",
+        "runtime_id",
+        "runtime_version",
+        "runtime_config_hash",
+        "agent_id",
+        "model_id",
+    ):
+        vals = {getattr(row, optional_axis) for row in all_rows}
+        if vals != {None} and len(vals) != 1:
+            reasons.append(
+                f"{optional_axis} differs across baseline and current: "
+                f"{sorted(str(v) for v in vals)}"
+            )
+
+    for meta_key in _VARIANT_PROVENANCE_META_KEYS:
+        if any(meta_key in row.adapter_metadata for row in all_rows):
+            mvals = {row.adapter_metadata.get(meta_key) for row in all_rows}
+            if len(mvals) != 1:
+                reasons.append(
+                    f"variant provenance {meta_key!r} differs across baseline and current: "
+                    f"{sorted(str(v) for v in mvals)}"
+                )
+
+    for meta_key in _MODEL_BINDING_META_KEYS:
+        if any(meta_key in row.adapter_metadata for row in all_rows):
+            mvals = {
+                raw.strip() if isinstance(raw, str) and is_captured_axis(raw) else None
+                for row in all_rows
+                for raw in (row.adapter_metadata.get(meta_key),)
+            }
+            if None in mvals:
+                reasons.append(
+                    f"effective model provenance {meta_key!r} must be captured across all rows",
+                )
+            elif len(mvals) != 1:
+                reasons.append(
+                    f"effective model provenance {meta_key!r} differs across baseline and current: "
+                    f"{sorted(str(v) for v in mvals)}",
+                )
+
+    interp_labels = {row.interpretation_label for row in all_rows}
+    if any(lbl in ("diagnostic", "contaminated_or_legacy") for lbl in interp_labels):
+        reasons.append(
+            "diagnostic or contaminated evidence cannot produce a valid default comparison; "
+            "use the dedicated variant or study path"
+        )
+    elif None in interp_labels or len(interp_labels) != 1:
+        reasons.append(
+            "interpretation_label must match across baseline and current: "
+            f"{sorted(str(lbl) for lbl in interp_labels)}"
+        )
+    return reasons
 
 
 def _record_key(record: EvidenceRecord) -> EvidenceKey:
@@ -88,9 +235,11 @@ class EvidenceComparisonReport:
     comparison_valid: bool
     interpretation_label: str
     validity_reasons: tuple[str, ...]
+    coverage: PairedCoverageSummary | None = None
+    paired_outcomes: PairedOutcomeBreakdown | None = None
 
     def to_dict(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "baseline_count": self.baseline_count,
             "current_count": self.current_count,
             "baseline_pass_rate": self.baseline_pass_rate,
@@ -134,6 +283,11 @@ class EvidenceComparisonReport:
             ],
             "generated_at": self.generated_at.isoformat(),
         }
+        if self.coverage is not None:
+            payload["coverage"] = self.coverage.to_dict()
+        if self.paired_outcomes is not None:
+            payload["paired_outcomes"] = self.paired_outcomes.to_dict()
+        return payload
 
 
 def compare_evidence_runs(
@@ -141,9 +295,12 @@ def compare_evidence_runs(
     current: list[EvidenceRecord],
     *,
     mode: str = "auto",
+    planned_item_ids: Sequence[str] | None = None,
 ) -> EvidenceComparisonReport:
     if mode not in ("auto", "legacy", "runtime", "model"):
         raise ComparisonError(f"unknown compare mode: {mode!r}")
+    if baseline and current:
+        require_per_instance_comparison_unit(baseline, current)
     from bencheval.model_compare import is_model_comparison_evidence
     from bencheval.runtime_compare import (
         is_dual_axis_comparison_drift,
@@ -169,6 +326,7 @@ def compare_evidence_runs(
         raise ComparisonError("baseline evidence must be non-empty")
     if not current:
         raise ComparisonError("current evidence must be non-empty")
+    require_per_instance_comparison_unit(baseline, current)
 
     base_index = _index_records(baseline)
     cur_index = _index_records(current)
@@ -261,7 +419,7 @@ def compare_evidence_runs(
         for key in shared
         if eligible_for_pass_at_k(base_index[key]) != eligible_for_pass_at_k(cur_index[key])
     ]
-    validity_reasons: list[str] = []
+    validity_reasons: list[str] = _modern_provenance_validity_reasons(baseline, current)
     if asymmetric:
         validity_reasons.append("asymmetric eligibility on shared tasks")
     if not shared_eligible:
@@ -291,6 +449,13 @@ def compare_evidence_runs(
 
     base_rate = _pass_rate(eligible_baseline)
     cur_rate = _pass_rate(eligible_current)
+    coverage, paired_outcomes = build_paired_item_accounting(
+        list(base_index.values()),
+        list(cur_index.values()),
+        planned_item_ids=planned_item_ids,
+        key_fn=_record_key,
+        deduplicate=False,
+    )
     return EvidenceComparisonReport(
         baseline_count=len(baseline),
         current_count=len(current),
@@ -305,6 +470,8 @@ def compare_evidence_runs(
         comparison_valid=comparison_valid,
         interpretation_label=interpretation_label,
         validity_reasons=tuple(validity_reasons),
+        coverage=coverage,
+        paired_outcomes=paired_outcomes,
     )
 
 
@@ -327,6 +494,9 @@ def render_comparison_markdown(report: EvidenceComparisonReport) -> str:
             + [f"- {reason}" for reason in report.validity_reasons]
             + [""],
         )
+    if report.coverage is not None or report.paired_outcomes is not None:
+        lines.extend(render_paired_accounting_markdown(report.coverage, report.paired_outcomes))
+        lines.append("")
     if report.missing_in_current:
         lines.extend(
             ["## Missing in current", ""]

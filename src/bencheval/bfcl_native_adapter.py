@@ -36,7 +36,7 @@ import shutil
 import stat
 import subprocess
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as distribution_version
@@ -49,7 +49,7 @@ from bencheval.access_evidence import EffectiveAccessEvidence, model_only_access
 from bencheval.backends import INSPECT_BACKEND
 from bencheval.benchmark_registry import BfclDerivedDataRef, BfclPackageDataIdentity
 from bencheval.bfcl_package import BfclPackageSource, StagedPackage
-from bencheval.domain import FailureLabel, RunPlan
+from bencheval.domain import FailureLabel, RunPlan, unsupported_max_completion_tokens_reason
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
 from bencheval.model_binding import ModelBinding, require_snapshot_endpoint
 from bencheval.path_safety import validate_control_plane_instance_id
@@ -315,7 +315,7 @@ def _default_process_runner(
             f"bfcl harness timed out after {timeout_sec}s",
             failure_label="runtime_budget_exceeded",
             latency_sec=elapsed,
-            adapter_metadata=_bfcl_command_metadata(command),
+            adapter_metadata={**_bfcl_command_metadata(command), "process_launched": "true"},
         ) from e
     except OSError as e:
         elapsed = time.monotonic() - start
@@ -323,7 +323,7 @@ def _default_process_runner(
             f"bfcl harness launch failed: {e}",
             failure_label="runtime_launch_failure",
             latency_sec=elapsed,
-            adapter_metadata=_bfcl_command_metadata(command),
+            adapter_metadata={**_bfcl_command_metadata(command), "process_launched": "false"},
         ) from e
     return BfclCliResult(
         returncode=proc.returncode,
@@ -723,6 +723,114 @@ def _read_exact_result_bytes(
     return data, candidate.path
 
 
+def _read_optional_category_result_bytes(
+    *,
+    result_root_fd: int,
+    result_dir: Path,
+    model_id: str,
+    test_category: str,
+) -> tuple[bytes, Path] | tuple[None, None]:
+    """Read the single official category result artifact when present; reject ambiguity."""
+    target = f"{_SCORE_FILE_PREFIX}_{test_category}_result.json"
+    candidates = _find_official_artifact_candidates(
+        root_dir=result_dir,
+        model_id=model_id,
+        filename=target,
+        role="result",
+    )
+    if not candidates:
+        return None, None
+    if len(candidates) > 1:
+        _close_artifact_candidates(candidates)
+        raise AdapterFailureError(
+            f"bfcl category run found ambiguous official {target} artifacts: {len(candidates)}",
+            failure_label="evidence_corrupt",
+        )
+    candidate = candidates[0]
+    try:
+        data = _read_artifact_candidate_bytes(
+            root_fd=result_root_fd,
+            root_dir=result_dir,
+            candidate=candidate,
+            role="result",
+        )
+    finally:
+        _close_artifact_candidates(candidates)
+    return data, candidate.path
+
+
+def _load_expected_category_ids(*, test_category: str, package_root: Path) -> frozenset[str]:
+    """Load the exact expected question IDs for ``test_category`` from package data."""
+    data_path = package_root / "data" / f"{_SCORE_FILE_PREFIX}_{test_category}.json"
+    if data_path.is_symlink() or not data_path.is_file():
+        raise AdapterFailureError(
+            f"bfcl expected category data missing: {data_path}",
+            failure_label="runtime_config_drift",
+        )
+    try:
+        text = data_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise AdapterFailureError(
+            f"cannot read bfcl expected category data {data_path}: {e}",
+            failure_label="evidence_corrupt",
+        ) from e
+    ids: set[str] = set()
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        if not raw_line.strip():
+            raise AdapterFailureError(
+                f"{data_path}: unexpected blank line {line_no}",
+                failure_label="evidence_corrupt",
+            )
+        try:
+            row = json.loads(raw_line)
+        except json.JSONDecodeError as e:
+            raise AdapterFailureError(
+                f"{data_path}: invalid JSON on line {line_no}: {e}",
+                failure_label="evidence_corrupt",
+            ) from e
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
+            raise AdapterFailureError(
+                f"{data_path}: invalid or missing id on line {line_no}",
+                failure_label="evidence_corrupt",
+            )
+        case_id = row["id"]
+        if case_id in ids:
+            raise AdapterFailureError(
+                f"{data_path}: duplicate expected id {case_id!r}",
+                failure_label="evidence_corrupt",
+            )
+        ids.add(case_id)
+    if not ids:
+        raise AdapterFailureError(
+            f"{data_path}: category contains no instances",
+            failure_label="evidence_corrupt",
+        )
+    return frozenset(ids)
+
+
+def _parse_generation_rows(data: bytes) -> dict[str, dict[str, object]] | None:
+    """Parse official ``BFCL_v4_<category>_result.json`` JSONL bytes keyed by unique id."""
+    try:
+        decoded = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    rows_by_id: dict[str, dict[str, object]] = {}
+    for raw_line in decoded.splitlines():
+        if not raw_line.strip():
+            return None
+        try:
+            row = json.loads(raw_line)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(row, dict):
+            return None
+        case_id = row.get("id")
+        if not isinstance(case_id, str) or not case_id or case_id in rows_by_id:
+            return None
+        rows_by_id[case_id] = row
+    return rows_by_id or None
+
+
 def _require_exact_result_id(data: bytes, *, instance_id: str) -> None:
     """Require one official generation row whose id is the requested case."""
     try:
@@ -739,21 +847,12 @@ def _require_exact_result_id(data: bytes, *, instance_id: str) -> None:
         )
 
 
-def _parse_official_score(
+def _parse_official_score_details(
     text: bytes,
     *,
     expected_instance_id: str | None = None,
-) -> tuple[bool, float] | None:
-    """Official BFCL v4 score artifact bytes → (primary_pass, partial_score); None when unparseable.
-
-    Pinned upstream layout: JSONL, one object per line. Line 0 is the summary
-    header (``{"accuracy": float, "correct_count": int, "total_count": int}``);
-    every later line is one FAILED case (``{"id": str, "valid": false, ...}``).
-    A perfect run is a header-only one-line file. The artifact is coherent only
-    when the counts and accuracy agree and the failure rows number exactly
-    ``total_count - correct_count`` with unique ids; anything else fails closed
-    and can never grant a pass.
-    """
+) -> tuple[bool, float, int, int, frozenset[str]] | None:
+    """Official BFCL v4 score artifact -> ``(primary_pass, accuracy, correct, total, failed)``."""
     try:
         decoded = text.decode("utf-8")
     except UnicodeDecodeError:
@@ -779,9 +878,13 @@ def _parse_official_score(
     accuracy = float(accuracy)
     if not math.isfinite(accuracy) or not 0.0 <= accuracy <= 1.0:
         return None
-    for count in (correct_count, total_count):
-        if isinstance(count, bool) or not isinstance(count, int):
-            return None
+    if (
+        isinstance(correct_count, bool)
+        or not isinstance(correct_count, int)
+        or isinstance(total_count, bool)
+        or not isinstance(total_count, int)
+    ):
+        return None
     if total_count < 1 or not 0 <= correct_count <= total_count:
         return None
     if abs(accuracy - correct_count / total_count) > 1e-9:
@@ -805,7 +908,28 @@ def _parse_official_score(
             return None
         if failure_rows and seen_ids != {expected_instance_id}:
             return None
-    return correct_count == total_count, accuracy
+    return correct_count == total_count, accuracy, correct_count, total_count, frozenset(seen_ids)
+
+
+def _parse_official_score(
+    text: bytes,
+    *,
+    expected_instance_id: str | None = None,
+) -> tuple[bool, float] | None:
+    """Official BFCL v4 score artifact bytes → (primary_pass, partial_score); None when unparseable.
+
+    Pinned upstream layout: JSONL, one object per line. Line 0 is the summary
+    header (``{"accuracy": float, "correct_count": int, "total_count": int}``);
+    every later line is one FAILED case (``{"id": str, "valid": false, ...}``).
+    A perfect run is a header-only one-line file. The artifact is coherent only
+    when the counts and accuracy agree and the failure rows number exactly
+    ``total_count - correct_count`` with unique ids; anything else fails closed
+    and can never grant a pass.
+    """
+    details = _parse_official_score_details(text, expected_instance_id=expected_instance_id)
+    if details is None:
+        return None
+    return details[0], details[1]
 
 
 # bfcl-eval 2026.3.23 ``evaluate`` writes every per-category score artifact in
@@ -892,6 +1016,8 @@ def parse_bfcl_instance_outcome(
     test_category: str | None = None,
     generation_record: bytes | None = None,
     generation_record_path: str | None = None,
+    expected_category_ids: Collection[str] | None = None,
+    require_generation_record: bool = False,
 ) -> BfclInstanceOutcome:
     """Score one instance from the official ``bfcl evaluate`` artifact only.
 
@@ -923,6 +1049,7 @@ def parse_bfcl_instance_outcome(
     native["cost_basis"] = "unmeasured_no_provider_metering"
     verifier_path: str | None = None
     exact_case = test_category is not None and test_category != instance_id
+    score_details: tuple[bool, float, int, int, frozenset[str]] | None = None
     summary_crash = _is_post_score_summary_crash(cli, exact_case=exact_case)
     if summary_crash:
         native["post_score_summary_failure"] = POST_SCORE_SUMMARY_FAILURE
@@ -966,7 +1093,7 @@ def parse_bfcl_instance_outcome(
                     failure_class = "evidence_corrupt"
                 else:
                     verifier_path = str(candidate.path.resolve())
-                    score = _parse_official_score(
+                    score_details = _parse_official_score_details(
                         score_bytes,
                         expected_instance_id=(
                             instance_id
@@ -974,11 +1101,20 @@ def parse_bfcl_instance_outcome(
                             else None
                         ),
                     )
-                    if score is None:
+                    if score_details is None:
                         failure_class = "runtime_output_unparseable"
                     else:
-                        primary_pass, partial_score = score
+                        (
+                            primary_pass,
+                            partial_score,
+                            score_correct,
+                            score_total,
+                            _score_failed,
+                        ) = score_details
                         native["accuracy"] = partial_score
+                        if not exact_case:
+                            native["correct_count"] = score_correct
+                            native["total_count"] = score_total
                         native["score_file"] = verifier_path
                 finally:
                     os.close(score_fd)
@@ -989,28 +1125,70 @@ def parse_bfcl_instance_outcome(
             failure_class = "harness_failure"
             native.pop("post_score_summary_failure", None)
 
-    generation_row = (
-        _exact_generation_row(generation_record) if generation_record is not None else None
-    )
-    if generation_row is not None:
-        usage = generation_usage(generation_row)
-        if usage is not None:
-            native["generation_usage"] = usage
-        inference_error = generation_inference_error(generation_row)
-        if inference_error is not None and failure_class is None:
-            # The official verdict is retained as data (``accuracy`` and
-            # ``official_pass``; a non-call category may even score the error
-            # string as correct), but the attempt never reached a model answer:
-            # it is a serving-path failure, never a pass and never a wrong
-            # solution. Stronger classes already assigned (corrupt, unparseable,
-            # harness) keep precedence.
-            native["generation_error"] = inference_error
-            native["official_pass"] = primary_pass
-            primary_pass = False
-            partial_score = 0.0
-            failure_class = INFERENCE_FAILURE_CLASS
-        elif inference_error is not None:
-            native["generation_error"] = inference_error
+    if exact_case:
+        generation_row = (
+            _exact_generation_row(generation_record) if generation_record is not None else None
+        )
+        if generation_row is not None:
+            usage = generation_usage(generation_row)
+            if usage is not None:
+                native["generation_usage"] = usage
+            inference_error = generation_inference_error(generation_row)
+            if inference_error is not None and failure_class is None:
+                # The official verdict is retained as data (``accuracy`` and
+                # ``official_pass``; a non-call category may even score the error
+                # string as correct), but the attempt never reached a model answer:
+                # it is a serving-path failure, never a pass and never a wrong
+                # solution. Stronger classes already assigned (corrupt, unparseable,
+                # harness) keep precedence.
+                native["generation_error"] = inference_error
+                native["official_pass"] = primary_pass
+                primary_pass = False
+                partial_score = 0.0
+                failure_class = INFERENCE_FAILURE_CLASS
+            elif inference_error is not None:
+                native["generation_error"] = inference_error
+    elif generation_record is not None:
+        rows_by_id = _parse_generation_rows(generation_record)
+        population_coherent = rows_by_id is not None
+        if population_coherent and expected_category_ids is not None:
+            population_coherent = set(rows_by_id) == set(expected_category_ids)
+        if population_coherent and score_details is not None:
+            _score_pass, _score_acc, _score_correct, score_total, score_failed = score_details
+            assert rows_by_id is not None
+            population_coherent = len(rows_by_id) == score_total and score_failed <= set(rows_by_id)
+        if not population_coherent:
+            if failure_class is None:
+                native["official_pass"] = primary_pass
+                primary_pass = False
+                partial_score = 0.0
+                failure_class = "evidence_corrupt"
+        else:
+            assert rows_by_id is not None
+            error_ids: list[str] = []
+            first_error: dict[str, str] | None = None
+            for cid, row in rows_by_id.items():
+                inf_err = generation_inference_error(row)
+                if inf_err is not None:
+                    error_ids.append(cid)
+                    if first_error is None:
+                        first_error = inf_err
+            native["generation_count"] = len(rows_by_id)
+            native["generation_error_count"] = len(error_ids)
+            if error_ids:
+                error_ids.sort()
+                native["generation_error"] = first_error
+                native["generation_error_ids"] = error_ids[:20]
+                if failure_class is None:
+                    native["official_pass"] = primary_pass
+                    primary_pass = False
+                    partial_score = 0.0
+                    failure_class = INFERENCE_FAILURE_CLASS
+    elif (require_generation_record or expected_category_ids is not None) and failure_class is None:
+        native["official_pass"] = primary_pass
+        primary_pass = False
+        partial_score = 0.0
+        failure_class = "evidence_corrupt"
 
     if not primary_pass and failure_class is None:
         failure_class = "model_wrong_solution"
@@ -1020,8 +1198,11 @@ def parse_bfcl_instance_outcome(
         {
             "adapter_id": BFCL_ADAPTER_ID,
             "harness_kind": "bfcl-native",
+            "reported_cost_usd": "unavailable",
         },
     )
+    if not exact_case:
+        metadata["evidence_shape"] = "category_aggregate"
     if harness_version:
         metadata["harness_version"] = harness_version
     if benchmark_version:
@@ -1417,6 +1598,8 @@ def run_bfcl_instance(
 ) -> BfclInstanceOutcome:
     if plan.adapter_id != BFCL_ADAPTER_ID:
         raise BenchEvalError(f"bfcl adapter cannot run adapter_id={plan.adapter_id!r}")
+    if (unsupported_cap := unsupported_max_completion_tokens_reason(plan)) is not None:
+        raise BenchEvalError(unsupported_cap)
     validate_control_plane_instance_id(instance_id)
     # Resolve the provider launch environment before any artifact or subprocess:
     # the real runner refuses to launch a charged call without the credential.
@@ -1486,6 +1669,11 @@ def run_bfcl_instance(
     # The generate concurrency is known only once the launch command is built;
     # a failure before that point has no effective launch to describe.
     effective_num_threads: int | None = None
+    generation_executed = False
+    generation_latency_sec = 0.0
+    generation_latency_included = False
+    evaluation_executed = False
+    evaluation_latency_sec = 0.0
     try:
         staging = _prepare_staged_package(
             plan=plan,
@@ -1568,6 +1756,29 @@ def run_bfcl_instance(
         effective_num_threads = int(
             generate_command[generate_command.index("--num-threads") + 1],
         )
+        expected_category_ids: frozenset[str] | None = None
+        if not exact_case:
+            pkg_for_expected: Path | None = None
+            if package_source is not None:
+                pkg_for_expected = package_source.package_root
+            elif derived is not None:
+                pkg_for_expected = derived.overlay.package_dir
+            elif staging is not None:
+                pkg_for_expected = staging.staged.package_dir
+            else:
+                try:
+                    pkg_for_expected = _bfcl_package_root()
+                except BenchEvalError:
+                    if process_runner is None:
+                        raise
+            if pkg_for_expected is not None:
+                cat_file = pkg_for_expected / "data" / f"{_SCORE_FILE_PREFIX}_{test_category}.json"
+                if process_runner is None or cat_file.is_file():
+                    expected_category_ids = _load_expected_category_ids(
+                        test_category=test_category,
+                        package_root=pkg_for_expected,
+                    )
+
         # Prelaunch overlay/installed-bytes proof; a drift here is preserved as
         # runtime_config_drift with the launch it would have made.
         _reverify_staging(staging, derived)
@@ -1590,6 +1801,8 @@ def run_bfcl_instance(
             timeout_sec=wall,
             env=launch_environment,
         )
+        generation_executed = True
+        generation_latency_sec = generate_cli.latency_sec
         _raise_on_dir_drift(pins)
         if generate_cli.returncode != 0:
             return _finish_outcome(
@@ -1608,19 +1821,35 @@ def run_bfcl_instance(
                 study_paths=study_paths,
                 metadata=binding_metadata,
             )
-        exact_result_bytes: bytes | None = None
-        exact_result_path: Path | None = None
+        result_root_fd = next(fd for fd, path, _role in pins if path == result_root)
+        category_result_bytes: bytes | None = None
+        category_result_path: Path | None = None
         if exact_case:
-            result_root_fd = next(fd for fd, path, _role in pins if path == result_root)
-            exact_result_bytes, exact_result_path = _read_exact_result_bytes(
+            category_result_bytes, category_result_path = _read_exact_result_bytes(
                 result_root_fd=result_root_fd,
                 result_dir=result_root,
                 model_id=registry_id,
                 test_category=test_category,
             )
-            _require_exact_result_id(exact_result_bytes, instance_id=instance_id)
+            _require_exact_result_id(category_result_bytes, instance_id=instance_id)
+        else:
+            category_result_bytes, category_result_path = _read_optional_category_result_bytes(
+                result_root_fd=result_root_fd,
+                result_dir=result_root,
+                model_id=registry_id,
+                test_category=test_category,
+            )
+            if (
+                category_result_bytes is not None
+                and _parse_generation_rows(category_result_bytes) is None
+            ):
+                raise AdapterFailureError(
+                    f"bfcl category result for {test_category!r} is corrupt or empty",
+                    failure_label="evidence_corrupt",
+                )
         remaining = remaining_timeout_sec(deadline)
         if remaining <= 0:
+            generation_latency_included = True
             raise AdapterFailureError(
                 f"bfcl harness timed out after {wall}s",
                 failure_label="runtime_budget_exceeded",
@@ -1648,21 +1877,31 @@ def run_bfcl_instance(
             timeout_sec=remaining,
             env=launch_environment,
         )
+        evaluation_executed = True
+        evaluation_latency_sec = evaluate_cli.latency_sec
         _raise_on_dir_drift(pins)
         _reverify_bfcl_package_data(plan=plan, process_runner=process_runner)
         _reverify_staging(staging, derived)
         _reverify_derived_overlay(derived, derived_source)
-        if exact_result_bytes is not None:
-            current_result_bytes, _current_result_path = _read_exact_result_bytes(
-                result_root_fd=result_root_fd,
-                result_dir=result_root,
-                model_id=registry_id,
-                test_category=test_category,
-            )
-            _require_exact_result_id(current_result_bytes, instance_id=instance_id)
-            if current_result_bytes != exact_result_bytes:
+        if category_result_bytes is not None:
+            if exact_case:
+                current_result_bytes, _current_result_path = _read_exact_result_bytes(
+                    result_root_fd=result_root_fd,
+                    result_dir=result_root,
+                    model_id=registry_id,
+                    test_category=test_category,
+                )
+                _require_exact_result_id(current_result_bytes, instance_id=instance_id)
+            else:
+                current_result_bytes, _current_result_path = _read_optional_category_result_bytes(
+                    result_root_fd=result_root_fd,
+                    result_dir=result_root,
+                    model_id=registry_id,
+                    test_category=test_category,
+                )
+            if current_result_bytes != category_result_bytes:
                 raise AdapterFailureError(
-                    "bfcl exact-id result changed during official evaluation",
+                    "bfcl official generation result changed during official evaluation",
                     failure_label="evidence_corrupt",
                 )
         return _finish_outcome(
@@ -1678,10 +1917,14 @@ def run_bfcl_instance(
                 benchmark_version=benchmark_version,
                 num_threads=effective_num_threads,
                 test_category=test_category,
-                generation_record=exact_result_bytes,
+                generation_record=category_result_bytes,
                 generation_record_path=(
-                    str(exact_result_path.resolve()) if exact_result_path is not None else None
+                    str(category_result_path.resolve())
+                    if category_result_path is not None
+                    else None
                 ),
+                expected_category_ids=expected_category_ids,
+                require_generation_record=True,
             ),
             study_paths=study_paths,
             metadata=binding_metadata,
@@ -1695,6 +1938,15 @@ def run_bfcl_instance(
         # that had a launch; never mask an earlier failure to attach it.
         if effective_num_threads is not None:
             error.adapter_metadata.setdefault("bfcl_num_threads", str(effective_num_threads))
+        if generation_executed:
+            if not generation_latency_included:
+                error.latency_sec += generation_latency_sec
+            error.adapter_metadata["process_launched"] = "true"
+            error.adapter_metadata["bfcl_generation_executed"] = "true"
+        elif "process_launched" not in error.adapter_metadata:
+            error.adapter_metadata["process_launched"] = "false"
+        if evaluation_executed:
+            error.latency_sec += evaluation_latency_sec
         raise
     finally:
         for fd, _path, _role in pins:

@@ -440,6 +440,17 @@ def plan_control_plane(
         raise BenchEvalError(
             f"slice {slice_id!r} sets judge_model_id but adapter {adapter_id!r} has no judge",
         )
+    max_completion_tokens = slice_manifest.budget.max_completion_tokens
+    if adapter_id == "hle":
+        if max_completion_tokens is None:
+            raise BenchEvalError(
+                f"HLE slice {slice_id!r} must declare positive budget.max_completion_tokens",
+            )
+    elif max_completion_tokens is not None:
+        raise BenchEvalError(
+            f"slice {slice_id!r} sets budget.max_completion_tokens={max_completion_tokens} "
+            f"but adapter {adapter_id!r} does not consume or bind max_completion_tokens",
+        )
     instance_ids = slice_instance_ids(slice_manifest, slice_path)
     if not instance_ids:
         raise BenchEvalError(f"slice {slice_id!r} has no instances")
@@ -519,6 +530,7 @@ def plan_control_plane(
         max_cost_usd=round(max_cost, 6),
         max_wall_clock_sec=max_wall_total,
         max_wall_clock_sec_per_instance=max_wall_per_instance,
+        max_completion_tokens=max_completion_tokens,
         requires_harbor=requires_harbor,
         requires_sandbox=requires_sandbox,
         network_policy=network,

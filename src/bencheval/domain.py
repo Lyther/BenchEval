@@ -25,7 +25,15 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Literal, NewType, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from bencheval.actor_binding import ActorBinding
 from bencheval.model_binding import ModelBinding
@@ -358,6 +366,26 @@ class SliceBudget(BaseModel):
     max_instances: int = Field(gt=0, le=100_000)
     max_wall_clock_sec_per_instance: int = Field(gt=0, le=86_400)
     max_total_cost_usd: Decimal = Field(gt=0)
+    max_completion_tokens: int | None = None
+
+    @field_validator("max_completion_tokens", mode="before")
+    @classmethod
+    def _validate_max_completion_tokens(cls, value: object) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError("max_completion_tokens must be a positive integer")
+        return value
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_max_completion_tokens(
+        self,
+        handler: SerializerFunctionWrapHandler,
+    ) -> object:
+        data = handler(self)
+        if isinstance(data, dict) and self.max_completion_tokens is None:
+            data.pop("max_completion_tokens", None)
+        return data
 
 
 class SliceLabels(BaseModel):
@@ -462,6 +490,29 @@ class RunPlan(BaseModel):
     max_cost_usd: float = Field(ge=0.0)
     max_wall_clock_sec: int = Field(gt=0)
     max_wall_clock_sec_per_instance: int = Field(gt=0)
+    # Optional protocol-neutral completion token budget (architecture §25.5).
+    # Omitted from serialization when None so unrelated plan bytes/fingerprints
+    # remain identical and historical plans without the key stay readable.
+    max_completion_tokens: int | None = None
+
+    @field_validator("max_completion_tokens", mode="before")
+    @classmethod
+    def _validate_max_completion_tokens(cls, value: object) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError("max_completion_tokens must be a positive integer")
+        return value
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_max_completion_tokens(
+        self,
+        handler: SerializerFunctionWrapHandler,
+    ) -> object:
+        data = handler(self)
+        if isinstance(data, dict) and self.max_completion_tokens is None:
+            data.pop("max_completion_tokens", None)
+        return data
 
     @model_validator(mode="before")
     @classmethod
@@ -501,6 +552,30 @@ class RunPlan(BaseModel):
             raise ValueError("runtime_kind is required when runtime_id is set")
         if self.runtime_id is None and self.runtime_kind is not None:
             raise ValueError("runtime_kind must be null when runtime_id is null")
+        reason = unsupported_max_completion_tokens_reason(self)
+        if reason is not None:
+            raise ValueError(reason)
+
+
+MAX_COMPLETION_TOKENS_ADAPTER_IDS: frozenset[str] = frozenset({"hle"})
+
+
+def unsupported_max_completion_tokens_reason(plan: RunPlan) -> str | None:
+    """Return a fail-closed reason if ``plan.max_completion_tokens`` cannot be honored.
+
+    Architecture §25.5 requires rejecting ``max_completion_tokens`` on any adapter
+    that does not yet consume and bind it, preventing silent uncapped launches even
+    when a ``RunPlan`` is constructed or modified via ``model_copy(update=...)``.
+    """
+    if (
+        plan.max_completion_tokens is not None
+        and plan.adapter_id not in MAX_COMPLETION_TOKENS_ADAPTER_IDS
+    ):
+        return (
+            f"adapter {plan.adapter_id!r} does not consume or bind "
+            f"max_completion_tokens={plan.max_completion_tokens}"
+        )
+    return None
 
 
 # ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ from pathlib import Path
 from bencheval.benchmark_plan import plan_control_plane
 from bencheval.bfcl_native_adapter import BfclCliResult, run_bfcl_instance
 from bencheval.slice_manifest import load_slice_manifest, slice_instance_ids
+from tests.factories import write_stub_bfcl_category_artifacts
 
 # SUBSTITUTE_JUSTIFICATION
 # - substitute: _official_lifecycle_runner and _generation_verdict_runner in this file
@@ -65,19 +66,7 @@ def test_bfcl_runs_generate_then_evaluate_and_scores_only_official_output(
         del cwd, timeout_sec, env
         call = tuple(command)
         calls.append(call)
-        if len(call) > 1 and call[1] == "evaluate":
-            score_root = _option_path(call, "--score-dir")
-            # Pinned upstream format: JSONL, header-only on a perfect run,
-            # named BFCL_v4_<category>_score.json (see the sibling
-            # test_bfcl_official_score_contracts.py module docstring).
-            score_file = (
-                score_root / plan.model_id / "non_live" / "BFCL_v4_simple_python_score.json"
-            )
-            score_file.parent.mkdir(parents=True, exist_ok=True)
-            score_file.write_text(
-                json.dumps({"accuracy": 1.0, "correct_count": 1, "total_count": 1}) + "\n",
-                encoding="utf-8",
-            )
+        write_stub_bfcl_category_artifacts(call, model_dir=plan.model_id)
         return BfclCliResult(0, "", "", 0.1, call)
 
     outcome = run_bfcl_instance(

@@ -36,11 +36,7 @@ from bencheval.domain import RunPlan
 from bencheval.evidence import read_evidence_jsonl
 from bencheval.exceptions import BenchEvalError
 from bencheval.ids import new_run_id
-from bencheval.live_proof import (
-    producer_content_ok,
-    qualify_lane,
-    registration_identity_mismatch,
-)
+from bencheval.live_proof import qualify_passed_registration_evidence
 from bencheval.live_run_manifest import (
     LiveRunRecord,
     LiveRunStatus,
@@ -464,6 +460,14 @@ def _proof_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _proof_explain(args: argparse.Namespace) -> int:
+    from bencheval.proof_bundle import explain_private_proof
+
+    explained = explain_private_proof(Path(args.path), expected_proof_id=args.expected)
+    sys.stdout.write(json.dumps(explained.to_dict(), indent=2, sort_keys=True) + "\n")
+    return 0
+
+
 def _proof_import(args: argparse.Namespace) -> int:
     from bencheval.proof_bundle import default_proofs_dir, import_private_proof
 
@@ -502,8 +506,16 @@ def _compare_run(args: argparse.Namespace) -> int:
     )
 
     try:
+        from bencheval.score_summary import require_per_instance_comparison_unit
+
         baseline = read_evidence_jsonl(Path(args.baseline))
         current = read_evidence_jsonl(Path(args.current))
+        require_per_instance_comparison_unit(
+            baseline,
+            current,
+            baseline_label=str(args.baseline),
+            current_label=str(args.current),
+        )
         output_path = Path(args.output)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         mode = getattr(args, "mode", "auto")
@@ -723,50 +735,15 @@ def _qualify_passed_registration(
         return "error: --status passed requires explicit --benchmark and --slice"
     if evidence is None:
         return "error: --status passed requires --evidence"
-    # Break circular promotion: only catalog-executable benchmarks may register
-    # proof-bearing ``passed`` runs. Diagnostic evidence from a demoted
-    # benchmark can never register passed — a human flips ``executable`` only
-    # after reviewing qualified live evidence.
-    try:
-        entry = load_benchmark_catalog().by_id_or_alias(benchmark)
-    except BenchEvalError as e:
-        return f"error: passed registration benchmark lookup failed: {e}"
-    if not entry.executable:
-        return (
-            "error: --status passed requires a catalog-executable benchmark; "
-            f"{benchmark!r} is demoted (executable: false) and diagnostic evidence "
-            "never registers passed"
-        )
-    try:
-        qualification = qualify_lane(
-            evidence,
-            expected_instances=1,
-            benchmark_id=benchmark,
-            slice_id=slice_id,
-            require_runtime=runtime_id is not None,
-        )
-    except BenchEvalError as e:
-        return f"error: passed registration evidence failed to load: {e}"
-    if not qualification.ok:
-        reasons = "; ".join(qualification.reasons)
-        return f"error: passed registration evidence is not live-proof qualified: {reasons}"
-    mismatch = registration_identity_mismatch(
-        qualification.eligible_rows,
+    err = qualify_passed_registration_evidence(
+        evidence_path=evidence,
+        benchmark_id=benchmark,
+        slice_id=slice_id,
         run_id=run_id,
         model_id=model_id,
         runtime_id=runtime_id,
     )
-    if mismatch is not None:
-        return f"error: passed registration identity mismatch: {mismatch}"
-    contents = {
-        row.adapter_metadata.get("producer_content_sha256") for row in qualification.eligible_rows
-    }
-    if any(not producer_content_ok(value) for value in contents) or len(contents) != 1:
-        return (
-            "error: passed registration requires one known producer_content_sha256 "
-            "on every eligible row"
-        )
-    return None
+    return f"error: {err}" if err is not None else None
 
 
 def _evidence_register(args: argparse.Namespace) -> int:
@@ -787,6 +764,7 @@ def _evidence_register(args: argparse.Namespace) -> int:
     if artifact_err is not None:
         sys.stderr.write(f"{artifact_err}\n")
         return 1
+    recorded_benchmark = args.benchmark
     if args.status == "passed":
         passed_err = _qualify_passed_registration(
             evidence=args.evidence,
@@ -800,11 +778,14 @@ def _evidence_register(args: argparse.Namespace) -> int:
         if passed_err is not None:
             sys.stderr.write(f"{passed_err}\n")
             return 1
+        # Canonicalize catalog aliases (e.g. t-bench -> terminal-bench) so
+        # runs.jsonl matches proof_bundle export and readiness checks.
+        recorded_benchmark = load_benchmark_catalog().by_id_or_alias(args.benchmark).id
     try:
         record = LiveRunRecord(
             run_id=args.run_id,
             host=host,
-            benchmark=args.benchmark,
+            benchmark=recorded_benchmark,
             slice_id=args.slice,
             runtime=args.runtime,
             model_id=args.model,
@@ -1241,7 +1222,7 @@ def _build_parser() -> argparse.ArgumentParser:
     export_run.add_argument("--compare-report", default=None, type=Path)
     export_run.set_defaults(handler=_export_run_bundle)
 
-    proof = sub.add_parser("proof", help="Export, verify, or import a private proof")
+    proof = sub.add_parser("proof", help="Export, verify, explain, or import a private proof")
     proof_sub = proof.add_subparsers(dest="proof_command", required=True)
     proof_export = proof_sub.add_parser("export", help="Export a private_proof_v1 directory")
     proof_export.add_argument("--run-id", required=True)
@@ -1255,6 +1236,13 @@ def _build_parser() -> argparse.ArgumentParser:
     proof_verify.add_argument("path")
     proof_verify.add_argument("--expected", default=None)
     proof_verify.set_defaults(handler=_proof_verify)
+    proof_explain = proof_sub.add_parser(
+        "explain",
+        help="Verify a private_proof_v1 directory and explain its native score offline",
+    )
+    proof_explain.add_argument("path")
+    proof_explain.add_argument("--expected", default=None)
+    proof_explain.set_defaults(handler=_proof_explain)
     proof_import = proof_sub.add_parser("import", help="Verify and install a private proof")
     proof_import.add_argument("path")
     proof_import.add_argument("--store", default=None)

@@ -9,17 +9,31 @@ from decimal import Decimal
 from bencheval.evidence import (
     EvidenceRecord,
     aggregate_phase_timings,
+    eligible_for_pass_at_k,
     extract_record_diagnostics,
     extract_record_measured_cost_usd,
     extract_record_token_usage,
 )
 from bencheval.exceptions import ComparisonError, EvidenceValidationError
-from bencheval.pricing import PricingSheet, estimate_records_cost, load_default_pricing
+from bencheval.pricing import (
+    PricingSheet,
+    estimate_records_cost,
+    has_incomplete_aggregate_token_usage,
+    has_unmetered_judge_usage,
+    load_default_pricing,
+)
 from bencheval.redaction import env_secret_values, redact_string
 from bencheval.runtime_compare import (
     compare_runtime_evidence,
     is_runtime_comparison_evidence,
     render_runtime_comparison_markdown,
+)
+from bencheval.score_summary import (
+    is_aggregate_evidence_record,
+    is_prelaunch_or_unlaunched_record,
+    render_native_score_summary_markdown,
+    render_protocol_and_disclosure_markdown,
+    summarize_native_scores,
 )
 from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
 
@@ -93,6 +107,12 @@ def _summary_extensions(
     if has_tokens or has_native_cost:
         sheet = pricing_sheet if pricing_sheet is not None else load_default_pricing()
         est = estimate_records_cost(records, sheet)
+        any_partial_item_usage = any(
+            has_incomplete_aggregate_token_usage(r, u)
+            for r, (u, _) in zip(records, extracted, strict=True)
+            if u
+        )
+        any_unmetered_judge = any(has_unmetered_judge_usage(r) for r in records)
         if has_tokens:
             token_parts = (
                 f"{est.prompt_tokens:,} input, {est.visible_completion_tokens:,} output"
@@ -103,11 +123,23 @@ def _summary_extensions(
                     f"{est.unattributed_tokens:,} unattributed"
                 )
             )
-            extra.append(f"- Tokens: {est.total_tokens:,} total ({token_parts})")
+            token_qualifiers: list[str] = []
+            if any_partial_item_usage:
+                token_qualifiers.append("partial item usage coverage")
+            if any_unmetered_judge:
+                token_qualifiers.append("prediction-only, judge usage unmetered")
+            qual_suffix = f"; {', '.join(token_qualifiers)}" if token_qualifiers else ""
+            extra.append(f"- Tokens: {est.total_tokens:,} total ({token_parts}{qual_suffix})")
         if est.estimated_usd is not None:
             ver = f", pricing: `{est.pricing_version}`" if est.pricing_version else ""
+            judge_note = (
+                "; prediction-only, excludes unmetered judge phase"
+                if any_unmetered_judge and est.basis == "partial_reference_estimate"
+                else ""
+            )
             extra.append(
-                f"- Estimated cost (USD): {est.estimated_usd:.4f} (basis: `{est.basis}`{ver})",
+                f"- Estimated cost (USD): {est.estimated_usd:.4f} "
+                f"(basis: `{est.basis}`{ver}{judge_note})",
             )
         else:
             extra.append(f"- Estimated cost (USD): `unavailable` (basis: `{est.basis}`)")
@@ -205,9 +237,11 @@ def generate_evidence_report(
 
     run_ids = {r.run_id for r in records}
     task_ids = {r.task_id for r in records}
-    pass_count = sum(1 for r in records if r.primary_pass)
-    pass_rate = pass_count / len(records)
-    avg_partial = sum(r.partial_score for r in records) / len(records)
+    eligible_records = [r for r in records if eligible_for_pass_at_k(r)]
+    excluded_count = len(records) - len(eligible_records)
+    eligible_pass_count = sum(1 for r in eligible_records if r.primary_pass)
+    raw_pass_count = sum(1 for r in records if r.primary_pass)
+    raw_yield = raw_pass_count / len(records)
     measured_costs = [extract_record_measured_cost_usd(r) for r in records]
     total_cost = sum(
         (Decimal(str(cost)) for cost in measured_costs if cost is not None),
@@ -232,21 +266,141 @@ def generate_evidence_report(
     else:
         total_cost_line = f"- Total cost (USD): {total_cost:.4f}"
 
-    lines = [
-        "# BenchEval Evidence Report",
-        "",
-        "## Summary",
-        "",
-        f"- Runs: {len(run_ids)}",
-        f"- Tasks (attempts): {len(records)}",
-        f"- Unique tasks: {len(task_ids)}",
-        f"- Pass rate: {pass_rate:.2%} ({pass_count}/{len(records)})",
-        f"- Average partial score: {avg_partial:.4f}",
-        total_cost_line,
-        f"- Total latency (sec): {total_latency:.2f}",
-        *_summary_extensions(records, pricing_sheet),
-        "",
-    ]
+    if eligible_records:
+        eligible_pass_rate = eligible_pass_count / len(eligible_records)
+        avg_partial = sum(r.partial_score for r in eligible_records) / len(eligible_records)
+        pass_rate_line = (
+            f"- Pass rate: {eligible_pass_rate:.2%} "
+            f"({eligible_pass_count}/{len(eligible_records)} eligible)"
+        )
+        avg_partial_line = f"- Average partial score: {avg_partial:.4f}"
+    else:
+        pass_rate_line = (
+            f"- Pass rate: unavailable (0 eligible; {excluded_count}/{len(records)} excluded)"
+        )
+        avg_partial_line = "- Average partial score: unavailable (0 eligible)"
+
+    native_summaries = summarize_native_scores(records)
+    all_aggregate = all(is_aggregate_evidence_record(r) for r in records)
+    any_aggregate = any(is_aggregate_evidence_record(r) for r in records)
+    all_prelaunch_or_unscored = bool(native_summaries) and all(
+        s.evidence_shape == "prelaunch_or_unscored" for s in native_summaries
+    )
+
+    all_unlaunched = bool(records) and all(is_prelaunch_or_unlaunched_record(r) for r in records)
+
+    if all_aggregate and all_prelaunch_or_unscored:
+        slots_line = (
+            f"- Planned slots (prelaunch / unscored): {len(records)} (0 executed attempts)"
+            if all_unlaunched
+            else f"- Planned slots (launched / unscored): {len(records)} "
+            "(execution failed before scoring)"
+        )
+        summary_lines = [
+            "# BenchEval Evidence Report",
+            "",
+            *render_native_score_summary_markdown(native_summaries),
+            "## Summary",
+            "",
+            f"- Runs: {len(run_ids)}",
+            slots_line,
+            f"- Eligible attempts: 0 (excluded: {excluded_count})",
+            pass_rate_line,
+            avg_partial_line,
+        ]
+    elif all_aggregate:
+        whole_pass_line = (
+            f"- Whole-slice pass rows: {eligible_pass_count}/{len(eligible_records)} eligible"
+            if eligible_records
+            else (
+                f"- Whole-slice pass rows: unavailable "
+                f"(0 eligible; {excluded_count}/{len(records)} excluded)"
+            )
+        )
+        summary_lines = [
+            "# BenchEval Evidence Report",
+            "",
+            *render_native_score_summary_markdown(native_summaries),
+            "## Summary",
+            "",
+            f"- Runs: {len(run_ids)}",
+            f"- Aggregate slice records: {len(records)} "
+            "(whole-slice rows; see Native Score Summary above)",
+            f"- Whole-slice eligible records: {len(eligible_records)} (excluded: {excluded_count})",
+            whole_pass_line,
+            "- Pooled aggregate score: not pooled across whole-slice records "
+            "(see Native Score Summary above)",
+        ]
+    elif any_aggregate:
+        per_instance_records = [r for r in records if not is_aggregate_evidence_record(r)]
+        agg_count = len(records) - len(per_instance_records)
+        pi_eligible = [r for r in per_instance_records if eligible_for_pass_at_k(r)]
+        pi_excluded = len(per_instance_records) - len(pi_eligible)
+        pi_pass = sum(1 for r in pi_eligible if r.primary_pass)
+        pi_raw_pass = sum(1 for r in per_instance_records if r.primary_pass)
+        pi_pass_line = (
+            f"- Pass rate (per-instance): {pi_pass / len(pi_eligible):.2%} "
+            f"({pi_pass}/{len(pi_eligible)} eligible)"
+            if pi_eligible
+            else (
+                f"- Pass rate (per-instance): unavailable "
+                f"(0 eligible; {pi_excluded}/{len(per_instance_records)} excluded)"
+            )
+        )
+        pi_avg_line = (
+            f"- Average partial score (per-instance): "
+            f"{sum(r.partial_score for r in pi_eligible) / len(pi_eligible):.4f}"
+            if pi_eligible
+            else "- Average partial score (per-instance): unavailable (0 eligible)"
+        )
+        summary_lines = [
+            "# BenchEval Evidence Report",
+            "",
+            *render_native_score_summary_markdown(native_summaries),
+            "## Summary",
+            "",
+            f"- Runs: {len(run_ids)}",
+            f"- Per-instance tasks (attempts): {len(per_instance_records)} "
+            f"(plus {agg_count} whole-slice aggregate record(s) excluded from pooling)",
+            f"- Eligible per-instance attempts: {len(pi_eligible)} (excluded: {pi_excluded})",
+            pi_pass_line,
+        ]
+        if pi_excluded > 0 or not pi_eligible:
+            summary_lines.append(
+                f"- Execution yield (per-instance passed/attempted): "
+                f"{pi_raw_pass / len(per_instance_records):.2%} "
+                f"({pi_raw_pass}/{len(per_instance_records)})"
+            )
+        summary_lines.append(pi_avg_line)
+    else:
+        summary_lines = [
+            "# BenchEval Evidence Report",
+            "",
+            *render_native_score_summary_markdown(native_summaries),
+            "## Summary",
+            "",
+            f"- Runs: {len(run_ids)}",
+            f"- Tasks (attempts): {len(records)}",
+            f"- Unique tasks: {len(task_ids)}",
+            f"- Eligible attempts: {len(eligible_records)} (excluded: {excluded_count})",
+            pass_rate_line,
+        ]
+        if excluded_count > 0 or not eligible_records:
+            summary_lines.append(
+                f"- Execution yield (passed/attempted): {raw_yield:.2%} "
+                f"({raw_pass_count}/{len(records)})"
+            )
+        summary_lines.append(avg_partial_line)
+    summary_lines.extend(
+        [
+            total_cost_line,
+            f"- Total latency (sec): {total_latency:.2f}",
+            *_summary_extensions(records, pricing_sheet),
+            "",
+        ]
+    )
+    lines = summary_lines
+    lines.extend(render_protocol_and_disclosure_markdown(records, native_summaries))
     lines.extend(_control_plane_axes_section(records))
     lines.extend(
         [
