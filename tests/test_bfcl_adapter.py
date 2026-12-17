@@ -48,6 +48,7 @@ from bencheval.bfcl_native_adapter import (
 from bencheval.control_plane_executor import execute_control_plane_run
 from bencheval.evidence import read_evidence_jsonl
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
+from tests.factories import stub_bfcl_category_ids, write_stub_bfcl_category_artifacts
 
 
 def test_bfcl_admission_passes_after_live_qualification() -> None:
@@ -421,16 +422,7 @@ def test_execute_bfcl_dispatches_when_admitted(
     ) -> BfclCliResult:
         del cwd, timeout_sec, env
         call = tuple(command)
-        if call[1] == "evaluate":
-            score_root = Path(call[list(call).index("--score-dir") + 1])
-            score_file = (
-                score_root / "gpt-5.2-2025-12-11" / "non_live" / "BFCL_v4_simple_python_score.json"
-            )
-            score_file.parent.mkdir(parents=True, exist_ok=True)
-            score_file.write_text(
-                json.dumps({"accuracy": 1.0, "correct_count": 1, "total_count": 1}) + "\n",
-                encoding="utf-8",
-            )
+        write_stub_bfcl_category_artifacts(call)
         return BfclCliResult(0, "", "", 0.1, call)
 
     summary = execute_control_plane_run(
@@ -797,3 +789,99 @@ def test_injected_runner_env_maps_bytellm_key_to_openai_key(
 
     assert runner.envs
     assert runner.envs[0]["OPENAI_API_KEY"] == "test-credential-placeholder"
+
+
+def test_whole_category_inference_error_fails_closed_even_when_official_score_is_perfect(
+    tmp_path: Path,
+) -> None:
+    plan = plan_control_plane(
+        benchmark_id="bfcl-v4",
+        slice_id="smoke-5",
+        runtime_id=None,
+        model_id="gpt-5.2-2025-12-11",
+    )
+    expected_ids = stub_bfcl_category_ids("irrelevance")
+
+    def error_irrelevance_runner(
+        command: Sequence[str],
+        *,
+        cwd: Path | None,
+        timeout_sec: int,
+        env: Mapping[str, str],
+    ) -> BfclCliResult:
+        del cwd, timeout_sec, env
+        call = tuple(command)
+        if call[1] == "generate":
+            result_root = Path(call[list(call).index("--result-dir") + 1])
+            rfile = (
+                result_root / "gpt-5.2-2025-12-11" / "non_live" / "BFCL_v4_irrelevance_result.json"
+            )
+            rfile.parent.mkdir(parents=True, exist_ok=True)
+            rfile.write_text(
+                "".join(
+                    json.dumps(
+                        {
+                            "id": cid,
+                            "result": "Error during inference: upstream gateway 503",
+                            "traceback": "RuntimeError: upstream 503\n",
+                        }
+                    )
+                    + "\n"
+                    for cid in expected_ids
+                ),
+                encoding="utf-8",
+            )
+        else:
+            write_stub_bfcl_category_artifacts(call)
+        return BfclCliResult(0, "", "", 0.1, call)
+
+    outcome = run_bfcl_instance(
+        plan=plan,
+        instance_id="irrelevance",
+        artifacts_dir=tmp_path / "art",
+        repo_root=tmp_path,
+        process_runner=error_irrelevance_runner,
+        harness_version="bfcl-eval@2026.3.23",
+        benchmark_identity=_BFCL_IDENTITY,
+    )
+    assert outcome.primary_pass is False
+    assert outcome.partial_score == 0.0
+    assert outcome.failure_class == "remote_infra_failure"
+    assert outcome.native_score["official_pass"] is True
+    assert outcome.native_score["accuracy"] == 1.0
+    assert outcome.native_score["generation_error_count"] == len(expected_ids)
+
+    def missing_id_runner(
+        command: Sequence[str],
+        *,
+        cwd: Path | None,
+        timeout_sec: int,
+        env: Mapping[str, str],
+    ) -> BfclCliResult:
+        del cwd, timeout_sec, env
+        call = tuple(command)
+        if call[1] == "generate":
+            result_root = Path(call[list(call).index("--result-dir") + 1])
+            rfile = (
+                result_root / "gpt-5.2-2025-12-11" / "non_live" / "BFCL_v4_irrelevance_result.json"
+            )
+            rfile.parent.mkdir(parents=True, exist_ok=True)
+            rfile.write_text(
+                json.dumps({"id": "foreign_case_999", "result": []}) + "\n",
+                encoding="utf-8",
+            )
+        else:
+            write_stub_bfcl_category_artifacts(call)
+        return BfclCliResult(0, "", "", 0.1, call)
+
+    corrupt = run_bfcl_instance(
+        plan=plan,
+        instance_id="irrelevance",
+        artifacts_dir=tmp_path / "art-corrupt",
+        repo_root=tmp_path,
+        process_runner=missing_id_runner,
+        harness_version="bfcl-eval@2026.3.23",
+        benchmark_identity=_BFCL_IDENTITY,
+    )
+    assert corrupt.primary_pass is False
+    assert corrupt.failure_class == "evidence_corrupt"

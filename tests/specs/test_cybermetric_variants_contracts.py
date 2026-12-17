@@ -17,9 +17,12 @@ from bencheval.cybermetric_adapter import (
     CybermetricDataset,
     CybermetricQuestion,
     cybermetric_instance_id,
+    is_ambiguous_answer_extraction,
+    parse_answer,
 )
 from bencheval.cybermetric_variants import (
     NOTA_TEXT,
+    build_cybermetric_variant,
     build_nota_variant,
     build_optperm_variant,
     execute_items_ordered,
@@ -29,7 +32,9 @@ from bencheval.cybermetric_variants import (
     summarize_cybermetric_variants,
 )
 from bencheval.evidence import read_evidence_jsonl
+from bencheval.exceptions import BenchEvalError
 from bencheval.provider_registry import OpenAICompatibleLaunch
+from bencheval.stats import exact_binomial_two_sided
 
 _PIN = HfDatasetSnapshotIdentity(
     kind="hf-dataset-snapshot",
@@ -69,8 +74,11 @@ def _sample_dataset() -> CybermetricDataset:
 def test_optperm_deranges_100_percent_and_canonical_answers_score_zero() -> None:
     ds = _sample_dataset()
     build = build_optperm_variant(ds, seed="test-seed")
-    assert len(build.items) == len(ds.questions)
+    assert build.variant_kind == "optperm-v2"
+    assert build.excluded_self_ref_ids == (ds.questions[-1].instance_id,)
+    assert len(build.items) == len(ds.questions) - 1
     for item in build.items:
+        assert item.variant_kind == "optperm-v2"
         assert item.new_solution != item.orig_solution
         assert item.question.solution == item.new_solution
         # Canonical option text moved to new_solution verbatim.
@@ -78,6 +86,39 @@ def test_optperm_deranges_100_percent_and_canonical_answers_score_zero() -> None
         assert item.question.answers[item.new_solution] == orig.answers[item.orig_solution]
         # Submitting canonical answer letter to optperm fails 100%.
         assert item.orig_solution != item.question.solution
+
+    # Retired v1 variants are explicitly rejected.
+    with pytest.raises(BenchEvalError, match="retired"):
+        build_cybermetric_variant(ds, variant_kind="optperm-v1")  # type: ignore[arg-type]
+    with pytest.raises(BenchEvalError, match="retired"):
+        build_cybermetric_variant(ds, variant_kind="nota-v1")  # type: ignore[arg-type]
+
+
+def test_self_referential_filter_and_position_neutral_nota_wording() -> None:
+    assert NOTA_TEXT == "None of the other options"
+    q_opt = CybermetricQuestion(
+        instance_id="q-ref",
+        question="Which statement holds?",
+        answers={"A": "Alpha", "B": "Both A and B are valid", "C": "Option A only", "D": "Delta"},
+        solution="B",
+    )
+    assert is_self_referential_question(q_opt)
+    q_clean = CybermetricQuestion(
+        instance_id="q-clean",
+        question="Which protocol uses both encryption and signatures?",
+        answers={"A": "TLS", "B": "HTTP", "C": "ARP", "D": "ICMP"},
+        solution="A",
+    )
+    assert not is_self_referential_question(q_clean)
+
+
+def test_exact_binomial_precision_and_ambiguous_extraction_flag() -> None:
+    assert parse_answer("The answer because of TLS is A") == "B"
+    assert is_ambiguous_answer_extraction("The answer because of TLS is A") is True
+    assert is_ambiguous_answer_extraction("ANSWER: C") is False
+    p = exact_binomial_two_sided(98, 8)
+    assert 0.0 < p < 1e-19
+    assert exact_binomial_two_sided(600, 600) == 1.0
 
 
 def test_nota_filters_self_referential_items_and_balances_arms() -> None:
@@ -156,7 +197,7 @@ def test_run_cybermetric_variants_emits_diagnostic_evidence_and_detects_echo(
     opt_rows = run_cybermetric_variant_eval(
         dataset=ds,
         attribution=attribution,
-        variant_kind="optperm-v1",
+        variant_kind="optperm-v2",
         model_id="gemini-3-flash-preview",
         instance_ids=subset,
         output_path=opt_out,
@@ -169,7 +210,7 @@ def test_run_cybermetric_variants_emits_diagnostic_evidence_and_detects_echo(
     nota_rows = run_cybermetric_variant_eval(
         dataset=ds,
         attribution=attribution,
-        variant_kind="nota-v1",
+        variant_kind="nota-v2",
         model_id="gemini-3-flash-preview",
         instance_ids=subset,
         output_path=nota_out,
@@ -183,7 +224,9 @@ def test_run_cybermetric_variants_emits_diagnostic_evidence_and_detects_echo(
     loaded_opt = read_evidence_jsonl(opt_out)
     loaded_nota = read_evidence_jsonl(nota_out)
     assert len(loaded_canon) == 8
+    assert all(r.contamination_label == "public_possible" for r in loaded_canon)
     assert all(r.interpretation_label == "diagnostic" for r in loaded_opt)
+    assert all(r.contamination_label == "public_possible" for r in loaded_opt)
     assert all(r.verifier_integrity_label == "bencheval" for r in loaded_opt)
     assert len(loaded_nota) == 8
 
@@ -193,16 +236,30 @@ def test_run_cybermetric_variants_emits_diagnostic_evidence_and_detects_echo(
         nota_records=nota_rows,
     )
     assert summary["canonical"]["passed"] == 8  # type: ignore[index]
-    assert summary["optperm_v1"]["passed"] == 0  # type: ignore[index]
-    assert summary["optperm_v1"]["echoed_canonical_letter_on_wrong"] == 8  # type: ignore[index]
-    assert summary["optperm_v1"]["echo_rate_on_wrong"] == 1.0  # type: ignore[index]
+    assert summary["optperm_v2"]["passed"] == 0  # type: ignore[index]
+    assert "paired_ci_95" in summary["optperm_v2"]  # type: ignore[operator]
+    assert summary["optperm_v2"]["echoed_canonical_letter_on_wrong"] == 8  # type: ignore[index]
+    assert summary["optperm_v2"]["echo_rate_on_wrong"] == 1.0  # type: ignore[index]
     manifest = json.loads(
         (tmp_path / "art-nota" / "cybermetric" / "cybermetric-variant-manifest.json").read_text(
             encoding="utf-8"
         )
     )
-    assert manifest["variant_kind"] == "nota-v1"
+    assert manifest["variant_kind"] == "nota-v2"
     assert manifest["item_count"] == 8
+
+    # Cross-model or duplicate records cannot silently merge in summarize_cybermetric_variants.
+    wrong_model_opt = tuple(r.model_copy(update={"model_id": "other-model"}) for r in opt_rows)
+    with pytest.raises(BenchEvalError, match="does not match canonical"):
+        summarize_cybermetric_variants(
+            canonical_records=canon_rows, optperm_records=wrong_model_opt
+        )
+
+    # Zero-pair summary returns None for paired inference.
+    empty_paired = summarize_cybermetric_variants(canonical_records=(), optperm_records=opt_rows)
+    assert empty_paired["optperm_v2"]["paired_delta"] is None  # type: ignore[index]
+    assert empty_paired["optperm_v2"]["paired_ci_95"] is None  # type: ignore[index]
+    assert empty_paired["optperm_v2"]["exact_binomial_p"] is None  # type: ignore[index]
 
 
 def test_execute_items_ordered_streams_completed_prefix_in_order() -> None:
@@ -278,7 +335,7 @@ def test_run_cybermetric_variant_eval_persists_completed_prefix_before_later_fai
         run_cybermetric_variant_eval(
             dataset=ds,
             attribution=attribution,
-            variant_kind="optperm-v1",
+            variant_kind="optperm-v2",
             model_id="gemini-3-flash-preview",
             instance_ids=[q0.instance_id, q1.instance_id],
             output_path=output_path,

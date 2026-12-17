@@ -159,7 +159,7 @@ Harbor `terminus-2` `2.0.0`, comparing canonical `fix-git` against `/tmp/tb-modi
 | `gemini-3-flash-preview` | `canonical` | `stage5b` | `13` | **0.0** | `47,929` / `22,140` / `7,995` | `$0.037986` | `no_retrieval_observed` (`0` / `6`) | Genuine agent failure: stuck in `less` pager across 13 steps |
 | `gemini-3-flash-preview` | `modified_allowlist` | `stage5b` | `11` | **1.0** | `32,849` / `14,079` / `9,357` | `$0.038160` | `no_retrieval_observed` (`0` / `7`) | Clean pass in allowlisted sandbox |
 
-Retrospective audit summary recorded inside `tb_study_summary.json`: `86` total trials (`50` with `agent/` logs), `no_retrieval_observed = 86`.
+Retrospective audit summary historically recorded inside `tb_study_summary.json`: `86` total trials (`50` with `agent/` trajectories audited as `no_retrieval_observed`, while `36` pre-trajectory or `agent/`-absent trials classify as `not_run` under hardened retrieval auditing rather than observed-clean).
 
 ---
 
@@ -190,4 +190,4 @@ Retrospective audit summary recorded inside `tb_study_summary.json`: `86` total 
 1. **Bounded cheap-model sample:** Results reflect three cost-efficient models (`gemini-3-flash-preview`, `glm-4.7`, `openai_qwen3-next-80b-a3b-instruct`), `N = 132` CyberMetric items, `17 + 60 + 60` BFCL items, and a single mutated Harbor git task (`fix-git`), rather than full benchmarks or frontier flagships.
 2. **Vertex/Gemini OpenAPI schema strictness on raw BFCL:** Raw upstream BFCL schemas triggered `19` HTTP 400 schema errors on `gemini-3-flash-preview-fc`; schema normalization should stay explicitly opt-in/diagnostic if frontier Gemini lanes are evaluated later.
 3. **Upstream TB verifier external fetches:** Canonical `fix-git` tests download `uv` from `astral.sh` at verification time (causing Qwen's `HTTP 504` failure on canonical despite a correct agent fix). Future dynamic TB suites should pre-bake `uv` or run offline verification cleanly inside the container.
-4. **Prioritize counterfactual NOTA & multi-task TB expansion:** Simple MCQA permutation added little signal on already-strong models, whereas `nota-v1` immediately isolated `-14` to `-19 pp` false-positive guessing on absent truths.
+4. **Prioritize counterfactual NOTA & multi-task TB expansion:** Simple MCQA permutation added little signal on already-strong models, whereas `nota-v1` exposed `-14` to `-19 pp` accuracy drops when the original answer option was removed (`true_absent` items; sensitivity requires hardened `nota-v2` position-neutral wording and pre-benchmark controls before attributing guessing or contamination).

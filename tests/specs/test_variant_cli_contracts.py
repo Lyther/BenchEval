@@ -83,7 +83,7 @@ def test_cybermetric_concurrent_eval_preserves_item_order(tmp_path: Path) -> Non
     recs = run_cybermetric_variant_eval(
         dataset=ds,
         attribution={"README.md": readme, "LICENSE-2.0.txt": lic},
-        variant_kind="optperm-v1",
+        variant_kind="optperm-v2",
         model_id="gemini-3-flash-preview",
         output_path=out_path,
         artifacts_dir=tmp_path / "art",
@@ -143,9 +143,9 @@ def test_cli_variant_gpqa_and_tb_mutate_roundtrip(
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["benchmark"] == "gpqa-diamond"
-    assert payload["arms"] == ["canonical", "optperm-v1", "nota-v1"]
+    assert payload["arms"] == ["canonical", "optperm-v2", "nota-v2"]
     assert (gpqa_out / "summary.json").is_file()
-    assert (gpqa_out / "nota-v1.evidence.jsonl").is_file()
+    assert (gpqa_out / "nota-v2.evidence.jsonl").is_file()
 
     # Now exercise `bencheval variant tb-mutate`
     src_tb = tmp_path / "fix-git"
@@ -250,3 +250,104 @@ def test_cli_variant_bfcl_and_cybermetric_dispatch(
     assert isinstance(resolved_ids, tuple)
     assert len(resolved_ids) == 17
     capsys.readouterr()
+
+
+def test_cli_variant_bfcl_rejects_mismatched_canonical_evidence_before_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F006: model/role/population mismatch on --canonical-evidence fails before running BFCL."""
+    from datetime import UTC, datetime
+
+    from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink
+
+    launched = False
+
+    def _should_not_run(**kwargs: object) -> tuple[EvidenceRecord, ...]:
+        nonlocal launched
+        launched = True
+        raise AssertionError("candidate runner must not execute on invalid canonical baseline")
+
+    monkeypatch.setattr("bencheval.bfcl_variants.run_bfcl_variant_eval", _should_not_run)
+    ts = datetime(2026, 12, 10, tzinfo=UTC)
+    sink = JsonlEvidenceSink()
+
+    wrong_model = tmp_path / "wrong-model.jsonl"
+    sink.append_jsonl(
+        wrong_model,
+        EvidenceRecord(
+            run_id="r-other",
+            task_id="multiple_0",
+            model_id="gemini-4-carbon-fc",
+            execution_profile="E3",
+            backend="inspect",
+            primary_pass=True,
+            partial_score=1.0,
+            cost_usd=0.0,
+            latency_sec=0.1,
+            created_at=ts,
+            benchmark_id="bfcl-v4",
+            slice_id="bfcl-canonical",
+            provider_id="bytellm",
+            adapter_metadata={"variant_kind": "canonical"},
+            counts_toward_pass_at_k=True,
+        ),
+    )
+    rc1 = cli_main(
+        [
+            "variant",
+            "bfcl",
+            "--variant",
+            "bfcl-tool-order-v1",
+            "--model",
+            "deepseek-v4.1-flash-fc",
+            "--instance-ids",
+            "multiple_0",
+            "--canonical-evidence",
+            str(wrong_model),
+            "--output-dir",
+            str(tmp_path / "out1"),
+        ]
+    )
+    assert rc1 == 1
+    assert launched is False
+    assert not (tmp_path / "out1").exists()
+
+    variant_as_canon = tmp_path / "variant-as-canon.jsonl"
+    sink.append_jsonl(
+        variant_as_canon,
+        EvidenceRecord(
+            run_id="r-var",
+            task_id="multiple_0",
+            model_id="deepseek-v4.1-flash-fc",
+            execution_profile="E3",
+            backend="inspect",
+            primary_pass=True,
+            partial_score=1.0,
+            cost_usd=0.0,
+            latency_sec=0.1,
+            created_at=ts,
+            benchmark_id="bfcl-v4",
+            slice_id="bfcl-tool-alias-v1",
+            provider_id="bytellm",
+            adapter_metadata={"variant_kind": "bfcl-tool-alias-v1"},
+            counts_toward_pass_at_k=True,
+        ),
+    )
+    rc2 = cli_main(
+        [
+            "variant",
+            "bfcl",
+            "--variant",
+            "bfcl-tool-order-v1",
+            "--model",
+            "deepseek-v4.1-flash-fc",
+            "--instance-ids",
+            "multiple_0",
+            "--canonical-evidence",
+            str(variant_as_canon),
+            "--output-dir",
+            str(tmp_path / "out2"),
+        ]
+    )
+    assert rc2 == 1
+    assert launched is False

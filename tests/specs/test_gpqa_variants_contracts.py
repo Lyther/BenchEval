@@ -31,7 +31,9 @@ from bencheval.cybermetric_variants import NOTA_TEXT
 from bencheval.evidence import read_evidence_jsonl
 from bencheval.exceptions import BenchEvalError
 from bencheval.gpqa_variants import (
+    GPQA_PARSER_VERSION,
     load_gpqa_diamond_dataset,
+    parse_gpqa_answer,
     run_gpqa_variant_eval,
     stratified_gpqa_sample,
     summarize_gpqa_variants,
@@ -150,7 +152,7 @@ def test_gpqa_variants_concurrent_eval_preserves_order_and_summarizes(
     opt_out = tmp_path / "opt.jsonl"
     opt_rows = run_gpqa_variant_eval(
         dataset=ds,
-        variant_kind="optperm-v1",
+        variant_kind="optperm-v2",
         model_id="gemini-3-flash-preview",
         instance_ids=subset,
         output_path=opt_out,
@@ -163,7 +165,7 @@ def test_gpqa_variants_concurrent_eval_preserves_order_and_summarizes(
     nota_out = tmp_path / "nota.jsonl"
     nota_rows = run_gpqa_variant_eval(
         dataset=ds,
-        variant_kind="nota-v1",
+        variant_kind="nota-v2",
         model_id="gemini-3-flash-preview",
         instance_ids=subset,
         output_path=nota_out,
@@ -181,8 +183,10 @@ def test_gpqa_variants_concurrent_eval_preserves_order_and_summarizes(
     assert all(r.benchmark_id == "gpqa-diamond" for r in loaded_opt)
     assert all(r.adapter_id == "gpqa-variants" for r in loaded_opt)
     assert all(r.interpretation_label == "diagnostic" for r in loaded_opt)
+    assert all(r.contamination_label == "public_possible" for r in loaded_opt)
     assert all(r.verifier_integrity_label == "bencheval" for r in loaded_opt)
-    assert all(r.adapter_metadata["gpqa_variant"] == "optperm-v1" for r in loaded_opt)
+    assert all(r.adapter_metadata["gpqa_variant"] == "optperm-v2" for r in loaded_opt)
+    assert all(r.adapter_metadata["parser_version"] == GPQA_PARSER_VERSION for r in loaded_opt)
     assert all(r.adapter_metadata["gpqa_subdomain"] in {"Physics", "Chemistry"} for r in loaded_opt)
 
     summary = summarize_gpqa_variants(
@@ -191,18 +195,29 @@ def test_gpqa_variants_concurrent_eval_preserves_order_and_summarizes(
         nota_records=nota_rows,
     )
     assert summary["canonical"]["passed"] == 8  # type: ignore[index]
-    assert summary["optperm_v1"]["passed"] == 0  # type: ignore[index]
-    assert summary["optperm_v1"]["echoed_canonical_letter_on_wrong"] == 8  # type: ignore[index]
-    assert summary["nota_v1"]["shared_n"] == 8  # type: ignore[index]
+    assert summary["optperm_v2"]["passed"] == 0  # type: ignore[index]
+    assert summary["optperm_v2"]["echoed_canonical_letter_on_wrong"] == 8  # type: ignore[index]
+    assert summary["nota_v2"]["shared_n"] == 8  # type: ignore[index]
+    assert "paired_ci_95" in summary["nota_v2"]  # type: ignore[operator]
 
     manifest = json.loads(
         (tmp_path / "art-nota" / "gpqa-variants" / "gpqa-variant-manifest.json").read_text(
             encoding="utf-8"
         )
     )
-    assert manifest["variant_kind"] == "nota-v1"
+    assert manifest["variant_kind"] == "nota-v2"
     assert manifest["item_count"] == 8
     nota_items = read_evidence_jsonl(nota_out)
+    assert all(r.contamination_label == "public_possible" for r in nota_items)
     assert any(r.adapter_metadata["nota_arm"] == "true_absent" for r in nota_items)
     assert all(r.adapter_metadata["gpqa_nota_letter"] in CHOICES for r in nota_items)
-    assert NOTA_TEXT == "None of the above"
+    assert NOTA_TEXT == "None of the other options"
+
+
+def test_parse_gpqa_answer_rejects_word_prefixes_and_accepts_standalone() -> None:
+    assert parse_gpqa_answer("The answer because of inertia is large") is None
+    assert parse_gpqa_answer("The answer and reasoning show this") is None
+    assert parse_gpqa_answer("answer: could be large") is None
+    assert parse_gpqa_answer("Therefore ANSWER: **C**") == "C"
+    assert parse_gpqa_answer("**ANSWER:** (b)") == "B"
+    assert parse_gpqa_answer("Initial guess ANSWER: A\nFinal ANSWER: D.") == "D"

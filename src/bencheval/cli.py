@@ -750,6 +750,12 @@ def _qualify_passed_registration(
     if not qualification.ok:
         reasons = "; ".join(qualification.reasons)
         return f"error: passed registration evidence is not live-proof qualified: {reasons}"
+    if len(qualification.eligible_rows) < qualification.row_count:
+        rejected = qualification.row_count - len(qualification.eligible_rows)
+        return (
+            f"error: passed registration evidence is not live-proof qualified: "
+            f"{rejected}/{qualification.row_count} rows failed qualification"
+        )
     mismatch = registration_identity_mismatch(
         qualification.eligible_rows,
         run_id=run_id,
@@ -1108,8 +1114,8 @@ def _run_mcqa_variant_cli(
         )
     summary = summarize_fn(
         canonical_records=by_arm.get("canonical", ()),
-        optperm_records=by_arm.get("optperm-v1"),
-        nota_records=by_arm.get("nota-v1"),
+        optperm_records=by_arm.get("optperm-v2"),
+        nota_records=by_arm.get("nota-v2"),
     )
     payload: dict[str, object] = {
         "benchmark": bench_name,
@@ -1155,7 +1161,7 @@ def _variant_cybermetric(args: argparse.Namespace) -> int:
         else None
     )
     arms: tuple[CybermetricVariantKind, ...] = (
-        ("canonical", "optperm-v1", "nota-v1") if args.variant == "all" else (args.variant,)
+        ("canonical", "optperm-v2", "nota-v2") if args.variant == "all" else (args.variant,)
     )
     payload = _run_mcqa_variant_cli(
         args,
@@ -1202,7 +1208,7 @@ def _variant_gpqa(args: argparse.Namespace) -> int:
         else None
     )
     arms: tuple[CybermetricVariantKind, ...] = (
-        ("canonical", "optperm-v1", "nota-v1") if args.variant == "all" else (args.variant,)
+        ("canonical", "optperm-v2", "nota-v2") if args.variant == "all" else (args.variant,)
     )
     payload = _run_mcqa_variant_cli(
         args,
@@ -1253,7 +1259,9 @@ def _variant_bfcl(args: argparse.Namespace) -> int:
         load_param_reinst_recipes,
         run_bfcl_variant_eval,
         summarize_bfcl_variants,
+        validate_bfcl_canonical_baseline,
     )
+    from bencheval.model_binding import resolve_model_binding
 
     recipes_path = Path(args.recipes_path) if args.recipes_path is not None else None
     instance_ids = _parse_bfcl_instance_ids(args.instance_ids)
@@ -1262,6 +1270,19 @@ def _variant_bfcl(args: argparse.Namespace) -> int:
             instance_ids = tuple(r.id for r in load_param_reinst_recipes(recipes_path))
         else:
             raise BenchEvalError(f"--instance-ids is required for BFCL variant {args.variant!r}")
+    canon_records = None
+    if args.canonical_evidence is not None:
+        canon_records = read_evidence_jsonl(Path(args.canonical_evidence))
+        binding = resolve_model_binding(args.model, provider_id=args.provider)
+        bfcl_registry_id = binding.bfcl.registry_id if binding.bfcl is not None else args.model
+        validate_bfcl_canonical_baseline(
+            canon_records,
+            model_id=args.model,
+            provider_id=args.provider,
+            expected_instance_ids=instance_ids,
+            api_model=binding.api_model,
+            bfcl_registry_id=bfcl_registry_id,
+        )
     out_dir = _prepare_variant_output_dir(Path(args.output_dir))
     evidence_path = out_dir / f"{args.variant}.evidence.jsonl"
     artifacts_dir = out_dir / "artifacts"
@@ -1280,12 +1301,11 @@ def _variant_bfcl(args: argparse.Namespace) -> int:
     )
     eligible = [r for r in records if r.counts_toward_pass_at_k is not False]
     passed = sum(1 for r in eligible if r.primary_pass)
-    comparison = None
-    if args.canonical_evidence is not None:
-        canon_records = read_evidence_jsonl(Path(args.canonical_evidence))
-        comparison = summarize_bfcl_variants(
-            canonical_records=canon_records, variant_records=records
-        )
+    comparison = (
+        summarize_bfcl_variants(canonical_records=canon_records, variant_records=records)
+        if canon_records is not None
+        else None
+    )
     payload: dict[str, object] = {
         "variant": args.variant,
         "model_id": args.model,
@@ -1638,7 +1658,7 @@ def _build_parser() -> argparse.ArgumentParser:
     v_cm = variant_sub.add_parser("cybermetric", help="Run CyberMetric-500 variants")
     v_cm.add_argument(
         "--variant",
-        choices=("canonical", "optperm-v1", "nota-v1", "all"),
+        choices=("canonical", "optperm-v2", "nota-v2", "all"),
         default="all",
     )
     v_cm.add_argument("--model", required=True)
@@ -1654,7 +1674,7 @@ def _build_parser() -> argparse.ArgumentParser:
     v_gpqa = variant_sub.add_parser("gpqa", help="Run GPQA Diamond variants")
     v_gpqa.add_argument(
         "--variant",
-        choices=("canonical", "optperm-v1", "nota-v1", "all"),
+        choices=("canonical", "optperm-v2", "nota-v2", "all"),
         default="all",
     )
     v_gpqa.add_argument("--model", required=True)

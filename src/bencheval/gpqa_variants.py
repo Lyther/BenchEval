@@ -11,6 +11,7 @@ import csv
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -38,7 +39,6 @@ from bencheval.cybermetric_adapter import (
     CybermetricRequestRunner,
     CybermetricTransportError,
     default_request_runner,
-    parse_answer,
 )
 from bencheval.cybermetric_variants import (
     _ALL_PERMUTATIONS,
@@ -66,7 +66,12 @@ from bencheval.run_isolation import (
 
 GPQA_VARIANTS_ADAPTER_ID = "gpqa-variants"
 GPQA_VARIANTS_HARNESS_KIND = "gpqa-variants"
-GPQA_VARIANTS_HARNESS_VERSION = "gpqa-variants@1"
+GPQA_VARIANTS_HARNESS_VERSION = "gpqa-variants@2"
+GPQA_PARSER_VERSION = "gpqa-strict-v2"
+GPQA_STRICT_ANSWER_PATTERN = re.compile(
+    r"\bANSWER\*{0,2}\s*:\*{0,2}\s*\*{0,2}\(?([A-D])\)?\*{0,2}(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
 GPQA_BENCHMARK_ID = "gpqa-diamond"
 GPQA_SYSTEM_PROMPT = "You are an expert scientist answering multiple-choice questions."
 GPQA_ARTIFACT_DIR = "gpqa-variants"
@@ -199,7 +204,7 @@ def build_gpqa_variant(
     seed: str | None = None,
     instance_ids: Sequence[str] | None = None,
 ) -> CybermetricVariantBuild:
-    """Build deterministic canonical, optperm-v1, or nota-v1 GPQA items."""
+    """Build deterministic canonical, optperm-v2, or nota-v2 GPQA items."""
     effective_seed = dataset.seed if seed is None else seed
     return build_cybermetric_variant(
         dataset,
@@ -224,6 +229,16 @@ def stratified_gpqa_sample(
         seed=effective_seed,
         exclude_self_referential=exclude_self_referential,
     )
+
+
+def parse_gpqa_answer(text: str | None) -> str | None:
+    """Parse an explicit standalone ``ANSWER: X`` token (last match wins)."""
+    if not text:
+        return None
+    matches = list(GPQA_STRICT_ANSWER_PATTERN.finditer(text))
+    if not matches:
+        return None
+    return matches[-1].group(1).upper()
 
 
 def _request_sha256(request: ChatRequest) -> str:
@@ -302,7 +317,7 @@ def _evaluate_gpqa_question(
             break
         completed = time.monotonic()
         late = completed >= deadline
-        parsed = parse_answer(response.content)
+        parsed = parse_gpqa_answer(response.content)
         for key in usage:
             usage[key] += _token_count(response.usage.get(key))
         latency += float(response.latency_sec)
@@ -347,6 +362,7 @@ def _evaluate_gpqa_question(
     metadata = {
         "protocol_id": GPQA_VARIANTS_HARNESS_VERSION,
         "harness_version": GPQA_VARIANTS_HARNESS_VERSION,
+        "parser_version": GPQA_PARSER_VERSION,
         "attempts": str(len(attempts)),
         "parsed_attempt": str(len(attempts)) if final is not None else "none",
         "served_model": served or "unreported",
@@ -361,6 +377,7 @@ def _evaluate_gpqa_question(
         "solution": question.solution,
         "correct": passed,
         "attempts": len(attempts),
+        "parser_version": GPQA_PARSER_VERSION,
         "transport_error": transport_error,
     }
     return CybermetricInstanceOutcome(
@@ -404,6 +421,8 @@ def _gpqa_variant_metadata(
             "provider_base_url": launch.base_url,
             "model_binding_sha256": binding.sha256,
             "max_wall_clock_sec_per_instance": f"{timeout_sec:g}",
+            "variant_kind": build.variant_kind,
+            "variant_seed": build.seed,
             "gpqa_variant": build.variant_kind,
             "gpqa_variant_seed": build.seed,
             "gpqa_subdomain": subdomain,
@@ -582,9 +601,7 @@ def run_gpqa_variant_eval(
                 native_score=dict(outcome.native_score),
                 normalized_score=1.0 if outcome.primary_pass else 0.0,
                 interpretation_label="diagnostic",
-                contamination_label="known_contaminated"
-                if variant_kind == "canonical"
-                else "public_possible",
+                contamination_label="public_possible",
                 verifier_integrity_label="bencheval" if outcome.counts_toward_pass_at_k else None,
                 cleanup_result="skipped",
                 failure_class=outcome.failure_class,
@@ -631,6 +648,8 @@ __all__ = [
     "GPQA_ARTIFACT_DIR",
     "GPQA_BENCHMARK_ID",
     "GPQA_MANIFEST_NAME",
+    "GPQA_PARSER_VERSION",
+    "GPQA_STRICT_ANSWER_PATTERN",
     "GPQA_SYSTEM_PROMPT",
     "GPQA_VARIANTS_ADAPTER_ID",
     "GPQA_VARIANTS_HARNESS_KIND",
@@ -640,6 +659,7 @@ __all__ = [
     "default_gpqa_csv_path",
     "gpqa_identity_from_catalog",
     "load_gpqa_diamond_dataset",
+    "parse_gpqa_answer",
     "run_gpqa_variant_eval",
     "stratified_gpqa_sample",
     "summarize_gpqa_variants",

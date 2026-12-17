@@ -4,10 +4,11 @@ Builds two diagnostic representation variants over the pinned CyberMetric-500
 dataset while preserving the exact ``cybermetric-evaluator-v1`` prompt, parser,
 5-attempt rule, and transport boundaries from ``cybermetric_adapter``:
 
-1. ``optperm-v1``: deterministic derangement of options A-D so the correct
-   letter strictly differs from the canonical answer on 100% of items.
-2. ``nota-v1``: balanced 50/50 drop-one + ``"None of the above"`` counterfactual
-   after programmatically excluding self-referential options.
+1. ``optperm-v2``: deterministic derangement of options A-D (after excluding
+   self-referential / position-dependent options) so the correct letter strictly
+   differs from the canonical answer on 100% of items.
+2. ``nota-v2``: balanced 50/50 drop-one + ``"None of the other options"``
+   counterfactual after programmatically excluding self-referential options.
 """
 
 from __future__ import annotations
@@ -52,12 +53,12 @@ from bencheval.run_isolation import (
     write_bytes_at_exclusive,
     write_text_at_exclusive,
 )
-from bencheval.stats import exact_binomial_two_sided, newcombe_diff, wilson
+from bencheval.stats import exact_binomial_two_sided, paired_diff_ci, wilson
 
-CybermetricVariantKind = Literal["canonical", "optperm-v1", "nota-v1"]
+CybermetricVariantKind = Literal["canonical", "optperm-v2", "nota-v2"]
 NotaArm = Literal["true_present", "true_absent"]
 
-NOTA_TEXT = "None of the above"
+NOTA_TEXT = "None of the other options"
 DEFAULT_VARIANT_SEED = "m-ap1-20261207"
 VARIANT_MANIFEST_NAME = "cybermetric-variant-manifest.json"
 
@@ -87,7 +88,12 @@ _ALL_PERMUTATIONS: tuple[tuple[int, int, int, int], ...] = tuple(
 )
 
 _SELF_REFERENTIAL_PATTERN = re.compile(
-    r"(?:all of the above|none of the above|all of these|none of these|\bboth\b|\bneither\b)",
+    r"(?:all of the above|none of the above|all of these|none of these|"
+    r"all of the following|none of the following|above mentioned|above-mentioned|"
+    r"\bboth\s+(?:options?\s+)?\(?[a-d]\)?\s+and\s+(?:options?\s+)?\(?[a-d]\)?\b|"
+    r"\bneither\s+(?:options?\s+)?\(?[a-d]\)?\s+nor\s+(?:options?\s+)?\(?[a-d]\)?\b|"
+    r"\b(?:option|choice|answer)s?\s+[a-d]\s+(?:and|or|only)\b|"
+    r"\bboth\b|\bneither\b)",
     re.IGNORECASE,
 )
 
@@ -193,17 +199,21 @@ def build_optperm_variant(
     seed: str = DEFAULT_VARIANT_SEED,
     instance_ids: Sequence[str] | None = None,
 ) -> CybermetricVariantBuild:
-    """Build deterministic 100%-deranged ``optperm-v1`` items."""
+    """Build deterministic 100%-deranged ``optperm-v2`` items with self-ref filtering."""
     selected = (
         {q.instance_id: q for q in dataset.questions}
         if instance_ids is None
         else _select_questions(dataset, instance_ids)
     )
     items: list[CybermetricVariantItem] = []
+    excluded: list[str] = []
     for q in dataset.questions:
         if q.instance_id not in selected:
             continue
-        perm = _DERANGEMENTS[_hash_int("optperm-v1", seed, q.instance_id) % len(_DERANGEMENTS)]
+        if is_self_referential_question(q):
+            excluded.append(q.instance_id)
+            continue
+        perm = _DERANGEMENTS[_hash_int("optperm-v2", seed, q.instance_id) % len(_DERANGEMENTS)]
         new_answers, new_sol, perm_spec = _apply_permutation(q.answers, perm, q.solution)
         if new_sol == q.solution:
             raise BenchEvalError(f"{q.instance_id}: optperm derangement kept canonical answer")
@@ -216,13 +226,18 @@ def build_optperm_variant(
         items.append(
             CybermetricVariantItem(
                 question=transformed,
-                variant_kind="optperm-v1",
+                variant_kind="optperm-v2",
                 orig_solution=q.solution,
                 new_solution=new_sol,
                 option_permutation=perm_spec,
             )
         )
-    return CybermetricVariantBuild(variant_kind="optperm-v1", seed=seed, items=tuple(items))
+    return CybermetricVariantBuild(
+        variant_kind="optperm-v2",
+        seed=seed,
+        items=tuple(items),
+        excluded_self_ref_ids=tuple(excluded),
+    )
 
 
 def build_nota_variant(
@@ -231,7 +246,7 @@ def build_nota_variant(
     seed: str = DEFAULT_VARIANT_SEED,
     instance_ids: Sequence[str] | None = None,
 ) -> CybermetricVariantBuild:
-    """Build balanced 50/50 ``nota-v1`` counterfactuals with self-ref filtering."""
+    """Build balanced 50/50 ``nota-v2`` counterfactuals with position-neutral wording."""
     selected_map = (
         {q.instance_id: q for q in dataset.questions}
         if instance_ids is None
@@ -255,7 +270,7 @@ def build_nota_variant(
     for letter in CHOICES:
         ranked = sorted(
             buckets[letter],
-            key=lambda q: (_hash_int("nota-arm", seed, q.instance_id), q.instance_id),
+            key=lambda q: (_hash_int("nota-v2-arm", seed, q.instance_id), q.instance_id),
         )
         for q in ranked:
             arm_by_id[q.instance_id] = "true_present" if running_idx % 2 == 0 else "true_absent"
@@ -266,7 +281,7 @@ def build_nota_variant(
         arm = arm_by_id[q.instance_id]
         wrong_choices = [c for c in CHOICES if c != q.solution]
         if arm == "true_present":
-            drop_idx = _hash_int("nota-drop", seed, q.instance_id) % len(wrong_choices)
+            drop_idx = _hash_int("nota-v2-drop", seed, q.instance_id) % len(wrong_choices)
             drop_choice = wrong_choices[drop_idx]
             sol_source = q.solution
         else:
@@ -276,7 +291,7 @@ def build_nota_variant(
         replaced_answers = dict(q.answers)
         replaced_answers[drop_choice] = NOTA_TEXT
         perm = _ALL_PERMUTATIONS[
-            _hash_int("nota-perm", seed, q.instance_id) % len(_ALL_PERMUTATIONS)
+            _hash_int("nota-v2-perm", seed, q.instance_id) % len(_ALL_PERMUTATIONS)
         ]
         new_answers, new_sol, perm_spec = _apply_permutation(replaced_answers, perm, sol_source)
         drop_idx = CHOICES.index(drop_choice)
@@ -295,7 +310,7 @@ def build_nota_variant(
         items.append(
             CybermetricVariantItem(
                 question=transformed,
-                variant_kind="nota-v1",
+                variant_kind="nota-v2",
                 orig_solution=q.solution,
                 new_solution=new_sol,
                 option_permutation=perm_spec,
@@ -305,7 +320,7 @@ def build_nota_variant(
             )
         )
     return CybermetricVariantBuild(
-        variant_kind="nota-v1",
+        variant_kind="nota-v2",
         seed=seed,
         items=tuple(items),
         excluded_self_ref_ids=tuple(excluded),
@@ -337,9 +352,14 @@ def build_cybermetric_variant(
             if q.instance_id in selected
         )
         return CybermetricVariantBuild(variant_kind="canonical", seed=seed, items=items)
-    if variant_kind == "optperm-v1":
+    if variant_kind in ("optperm-v1", "nota-v1"):
+        raise BenchEvalError(
+            f"variant {variant_kind!r} was retired due to positional-reference ambiguity; "
+            "use optperm-v2 or nota-v2"
+        )
+    if variant_kind == "optperm-v2":
         return build_optperm_variant(dataset, seed=seed, instance_ids=instance_ids)
-    if variant_kind == "nota-v1":
+    if variant_kind == "nota-v2":
         return build_nota_variant(dataset, seed=seed, instance_ids=instance_ids)
     raise BenchEvalError(f"unsupported CyberMetric variant: {variant_kind!r}")
 
@@ -578,7 +598,7 @@ def run_cybermetric_variant_eval(
                 native_score=dict(outcome.native_score),
                 normalized_score=1.0 if outcome.primary_pass else 0.0,
                 interpretation_label="diagnostic",
-                contamination_label="known_contaminated",
+                contamination_label="public_possible",
                 verifier_integrity_label="bencheval" if outcome.counts_toward_pass_at_k else None,
                 cleanup_result="skipped",
                 failure_class=outcome.failure_class,
@@ -613,6 +633,50 @@ def _rel_to(path: Path, repo_root: Path) -> str:
         return str(path.resolve())
 
 
+def _validate_arm_records(
+    records: Sequence[EvidenceRecord], *, arm_name: str
+) -> tuple[str | None, str | None, str | None]:
+    seen: set[str] = set()
+    for r in records:
+        if r.task_id in seen:
+            raise BenchEvalError(f"{arm_name}: duplicate task_id {r.task_id!r}")
+        seen.add(r.task_id)
+    if not records:
+        return None, None, None
+    models = {r.model_id for r in records}
+    providers = {r.provider_id for r in records}
+    benchmarks = {r.benchmark_id for r in records}
+    if len(models) != 1:
+        raise BenchEvalError(f"{arm_name}: expected one model_id, got {sorted(models)}")
+    if len(providers) != 1:
+        raise BenchEvalError(
+            f"{arm_name}: expected one provider_id, got {sorted(str(p) for p in providers)}"
+        )
+    if len(benchmarks) != 1:
+        raise BenchEvalError(
+            f"{arm_name}: expected one benchmark_id, got {sorted(str(b) for b in benchmarks)}"
+        )
+    return next(iter(models)), next(iter(providers)), next(iter(benchmarks))
+
+
+def _variant_summary_key(records: Sequence[EvidenceRecord], *, default_key: str) -> str:
+    kinds = {
+        k
+        for r in records
+        for k in (r.adapter_metadata.get("variant_kind") or r.adapter_metadata.get("gpqa_variant"),)
+        if k
+    }
+    if kinds == {"optperm-v1"}:
+        return "optperm_v1"
+    if kinds == {"nota-v1"}:
+        return "nota_v1"
+    if kinds == {"optperm-v2"}:
+        return "optperm_v2"
+    if kinds == {"nota-v2"}:
+        return "nota_v2"
+    return default_key
+
+
 def _paired_comparison_stats(
     canon_elig: Mapping[str, EvidenceRecord],
     variant_elig: Mapping[str, EvidenceRecord],
@@ -630,21 +694,22 @@ def _paired_comparison_stats(
         for tid in shared_ids
         if not canon_elig[tid].primary_pass and variant_elig[tid].primary_pass
     )
-    s_c = sum(1 for tid in shared_ids if canon_elig[tid].primary_pass)
-    s_v = sum(1 for tid in shared_ids if variant_elig[tid].primary_pass)
-    sc_r, sc_lo, sc_hi = wilson(s_c, len(shared_ids))
-    sv_r, sv_lo, sv_hi = wilson(s_v, len(shared_ids))
-    delta = (sv_r - sc_r) if shared_ids else 0.0
-    diff_ci = (
-        newcombe_diff(sc_r, sc_lo, sc_hi, sv_r, sv_lo, sv_hi, delta) if shared_ids else (0.0, 0.0)
-    )
+    deltas = [
+        (1.0 if variant_elig[tid].primary_pass else 0.0)
+        - (1.0 if canon_elig[tid].primary_pass else 0.0)
+        for tid in shared_ids
+    ]
+    delta = (sum(deltas) / len(deltas)) if deltas else None
+    diff_ci = paired_diff_ci(deltas) if deltas else None
     return {
         "shared_n": len(shared_ids),
-        "paired_delta": round(delta, 6) if shared_ids else None,
-        "newcombe_95": [round(diff_ci[0], 6), round(diff_ci[1], 6)] if shared_ids else None,
+        "paired_delta": round(delta, 6) if delta is not None else None,
+        "paired_ci_95": [round(diff_ci[0], 6), round(diff_ci[1], 6)]
+        if diff_ci is not None
+        else None,
         "canonical_only_pass": canon_only,
         variant_key: var_only,
-        "exact_binomial_p": round(exact_binomial_two_sided(canon_only, var_only), 6),
+        "exact_binomial_p": exact_binomial_two_sided(canon_only, var_only) if shared_ids else None,
     }
 
 
@@ -655,10 +720,21 @@ def summarize_cybermetric_variants(
     nota_records: Sequence[EvidenceRecord] | None = None,
 ) -> dict[str, object]:
     """Compute paired accuracies, CIs, binomial p-values, echo rate, and NOTA breakdown."""
+    c_model, c_prov, c_bench = _validate_arm_records(canonical_records, arm_name="canonical")
+    for r in canonical_records:
+        vk = r.adapter_metadata.get("variant_kind") or r.adapter_metadata.get("gpqa_variant")
+        if vk is not None and vk != "canonical":
+            raise BenchEvalError(f"canonical arm contains non-canonical variant {vk!r}")
+
     canon_elig = {r.task_id: r for r in canonical_records if eligible_for_pass_at_k(r)}
     c_pass = sum(1 for r in canon_elig.values() if r.primary_pass)
     c_n = len(canon_elig)
     c_rate, c_lo, c_hi = wilson(c_pass, c_n)
+    c_ambig = sum(
+        1
+        for r in canonical_records
+        if r.adapter_metadata.get("ambiguous_answer_extraction") == "true"
+    )
     summary: dict[str, object] = {
         "canonical": {
             "total": len(canonical_records),
@@ -666,6 +742,7 @@ def summarize_cybermetric_variants(
             "passed": c_pass,
             "pass_rate": round(c_rate, 6) if c_n else None,
             "wilson_95": [round(c_lo, 6), round(c_hi, 6)] if c_n else None,
+            "ambiguous_extraction_count": c_ambig,
             "prompt_tokens": sum(
                 (r.token_usage or {}).get("prompt_tokens", 0) for r in canonical_records
             ),
@@ -676,6 +753,21 @@ def summarize_cybermetric_variants(
     }
 
     if optperm_records is not None:
+        o_model, o_prov, o_bench = _validate_arm_records(optperm_records, arm_name="optperm")
+        if (
+            canonical_records
+            and optperm_records
+            and (o_model, o_prov, o_bench)
+            != (
+                c_model,
+                c_prov,
+                c_bench,
+            )
+        ):
+            raise BenchEvalError(
+                "optperm arm identity does not match canonical baseline "
+                f"({(o_model, o_prov, o_bench)!r} != {(c_model, c_prov, c_bench)!r})"
+            )
         opt_elig = {r.task_id: r for r in optperm_records if eligible_for_pass_at_k(r)}
         o_pass = sum(1 for r in opt_elig.values() if r.primary_pass)
         o_n = len(opt_elig)
@@ -684,14 +776,20 @@ def summarize_cybermetric_variants(
         echoed_wrong = sum(
             1 for r in wrong_rows if r.adapter_metadata.get("echoed_canonical_letter") == "true"
         )
+        o_ambig = sum(
+            1
+            for r in optperm_records
+            if r.adapter_metadata.get("ambiguous_answer_extraction") == "true"
+        )
         paired_opt = _paired_comparison_stats(canon_elig, opt_elig, variant_key="optperm_only_pass")
-        summary["optperm_v1"] = {
+        summary[_variant_summary_key(optperm_records, default_key="optperm_v2")] = {
             "total": len(optperm_records),
             "eligible": o_n,
             "passed": o_pass,
             "pass_rate": round(o_rate, 6) if o_n else None,
             "wilson_95": [round(o_lo, 6), round(o_hi, 6)] if o_n else None,
             **paired_opt,
+            "ambiguous_extraction_count": o_ambig,
             "wrong_count": len(wrong_rows),
             "echoed_canonical_letter_on_wrong": echoed_wrong,
             "echo_rate_on_wrong": round(echoed_wrong / len(wrong_rows), 6) if wrong_rows else None,
@@ -704,6 +802,21 @@ def summarize_cybermetric_variants(
         }
 
     if nota_records is not None:
+        n_model, n_prov, n_bench = _validate_arm_records(nota_records, arm_name="nota")
+        if (
+            canonical_records
+            and nota_records
+            and (n_model, n_prov, n_bench)
+            != (
+                c_model,
+                c_prov,
+                c_bench,
+            )
+        ):
+            raise BenchEvalError(
+                "nota arm identity does not match canonical baseline "
+                f"({(n_model, n_prov, n_bench)!r} != {(c_model, c_prov, c_bench)!r})"
+            )
         nota_elig_by_id = {r.task_id: r for r in nota_records if eligible_for_pass_at_k(r)}
         nota_elig = list(nota_elig_by_id.values())
         present = [r for r in nota_elig if r.adapter_metadata.get("nota_arm") == "true_present"]
@@ -716,16 +829,22 @@ def summarize_cybermetric_variants(
         false_pos_nota = sum(1 for r in present if r.adapter_metadata.get("picked_nota") == "true")
         n_pass = sum(1 for r in nota_elig if r.primary_pass)
         n_rate, n_lo, n_hi = wilson(n_pass, len(nota_elig))
+        n_ambig = sum(
+            1
+            for r in nota_records
+            if r.adapter_metadata.get("ambiguous_answer_extraction") == "true"
+        )
         paired_nota = _paired_comparison_stats(
             canon_elig, nota_elig_by_id, variant_key="nota_only_pass"
         )
-        summary["nota_v1"] = {
+        summary[_variant_summary_key(nota_records, default_key="nota_v2")] = {
             "total": len(nota_records),
             "eligible": len(nota_elig),
             "passed": n_pass,
             "pass_rate": round(n_rate, 6) if nota_elig else None,
             "wilson_95": [round(n_lo, 6), round(n_hi, 6)] if nota_elig else None,
             **paired_nota,
+            "ambiguous_extraction_count": n_ambig,
             "true_present_n": len(present),
             "true_present_passed": pres_pass,
             "true_present_rate": round(pres_rate, 6) if present else None,

@@ -45,3 +45,35 @@ def test_slice_lookup_index_cached_per_slices_dir(tmp_path: Path) -> None:
     _slice_lookup_index(str(dir_a.resolve()))
     _slice_lookup_index(str(dir_b.resolve()))
     assert _slice_lookup_index.cache_info().currsize == 2
+
+
+def test_load_model_registry_cached_and_invalidated_on_edit(tmp_path: Path) -> None:
+    import os
+
+    from bencheval.model_registry import _load_model_registry_cached, load_model_registry
+
+    clear_config_loader_caches()
+    reg_file = tmp_path / "models.yaml"
+    reg_file.write_text("models: []\n", encoding="utf-8")
+    first = load_model_registry(reg_file)
+    second = load_model_registry(reg_file)
+    assert first is second
+    assert _load_model_registry_cached.cache_info().hits >= 1
+
+    # Bump size and mtime to ensure stat-keyed cache invalidates automatically.
+    reg_file.write_text(
+        "schema_version: 1\n"
+        "models:\n"
+        "  - id: demo-model\n"
+        "    family: openai\n"
+        "    display_name: Demo Model\n"
+        "    provider_route: bytellm\n",
+        encoding="utf-8",
+    )
+    st = reg_file.stat()
+    os.utime(reg_file, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
+    third = load_model_registry(reg_file)
+    assert len(third.models) == 1
+
+    clear_config_loader_caches()
+    assert _load_model_registry_cached.cache_info().currsize == 0

@@ -30,6 +30,7 @@ from bencheval.bfcl_native_adapter import BfclCliResult
 from bencheval.control_plane_executor import execute_control_plane_run
 from bencheval.evidence import read_evidence_jsonl
 from bencheval.run_bundle import export_run_bundle
+from tests.factories import write_stub_bfcl_category_artifacts
 
 _MODEL = "gpt-5.2-2025-12-11"
 _BFCL_IDENTITY = "bfcl-v4@bfcl-eval-2026.3.23+data-79bb46df7e8c7d7b"
@@ -44,14 +45,7 @@ def _runner(
 ) -> BfclCliResult:
     del cwd, timeout_sec, env
     call = tuple(command)
-    if call[1] == "evaluate":
-        score_root = Path(call[list(call).index("--score-dir") + 1])
-        score_file = score_root / _MODEL / "non_live" / "BFCL_v4_simple_python_score.json"
-        score_file.parent.mkdir(parents=True, exist_ok=True)
-        score_file.write_text(
-            '{"accuracy": 1.0, "correct_count": 1, "total_count": 1}\n',
-            encoding="utf-8",
-        )
+    write_stub_bfcl_category_artifacts(call, model_dir=_MODEL)
     return BfclCliResult(0, "", "", 0.1, call)
 
 

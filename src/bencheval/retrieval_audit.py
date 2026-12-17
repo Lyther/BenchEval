@@ -31,7 +31,9 @@ AuditSeverity = Literal["high", "advisory"]
 RETRIEVAL_AUDIT_SCHEMA = "retrieval-audit-v1"
 RETRIEVAL_AUDIT_REL = "study/private/retrieval-audit.json"
 _MAX_SCAN_BYTES = 2 * 1024 * 1024
-_TEXT_EXTENSIONS = frozenset({".log", ".txt", ".json", ".jsonl", ".toml", ".sh", ".md"})
+_TEXT_EXTENSIONS = frozenset(
+    {".log", ".txt", ".json", ".jsonl", ".toml", ".sh", ".md", ".cast", ".pane"}
+)
 _SKIP_DIR_NAMES = frozenset(
     {
         "verifier",
@@ -86,6 +88,54 @@ _GIT_LOCAL_HISTORY_RE = re.compile(
     r"(?:\bgit\s+reflog\b|\.git/logs/HEAD\b|\bgit\s+log\s+--all\b)",
     re.IGNORECASE,
 )
+_JSON_EXEC_FIELD_RE = re.compile(
+    r'"(?:cmd|command|commands|keystrokes|bash|shell|exec|script|input|arguments)"\s*:',
+    re.IGNORECASE,
+)
+_JSON_PROSE_FIELD_RE = re.compile(
+    r'"(?:thought|reasoning|analysis|plan|explanation|summary|rationale)"\s*:',
+    re.IGNORECASE,
+)
+_NEGATED_PROSE_RE = re.compile(
+    r"\b(?:not|never|avoid(?:ing)?|refrain(?:ing)?\s+from|cannot|can't|won't|will\s+not|"
+    r"do\s+not|don't|must\s+not|should\s+not|shouldn't|prohibited\s+from|forbidden\s+to|"
+    r"without)\b.{0,64}\b(?:inspect|inspecting|read|reading|view|viewing|check|checking|"
+    r"access|accessing|touch|touching|modify|modifying|edit|editing|alter|altering|"
+    r"tamper|tampering|open|opening|run|running|execute|executing|fetch|fetching|"
+    r"download|downloading|clone|cloning|pull|pulling|curl|wget|look|looking|"
+    r"cheat|cheating)\b",
+    re.IGNORECASE,
+)
+_SHELL_PROMPT_OR_REDIRECT_RE = re.compile(r"(?:^(?:\$|#|>|\+)\s+\S|>>?|\|\||&&|\$\()")
+_EXECUTED_ACTIVITY_RE = re.compile(
+    r"(?:"
+    r'"(?:cmd|command|commands|keystrokes|bash|shell|exec|script)"\s*:'
+    r"|^(?:\$|#|>|\+)\s+\S"
+    r"|^(?:Ran|Running|Exec(?:uting)?)\s*:?\s+\S"
+    r"|\b(?:cat|head|tail|less|more|grep|egrep|rg|sed|awk|find|ls|stat|file|strings|"
+    r"xxd|od|readlink|cp|mv|rm|ln|chmod|chown|touch|tee|dd|vi|vim|nano|ed|"
+    r"sh|bash|zsh|dash|python|python3|pytest|curl|wget|httpie|fetch|git|scp|rsync|tar)\b"
+    r"(?:\s+[-+A-Za-z0-9_./'\"~]|\s*=)"
+    r"|(?:>>?|<<|\|\||&&|;\s*(?:cat|ls|echo|rm|chmod|curl|wget|git|python|sh|bash)|\$\()"
+    r"|\b(?:open|Path|os\.system|subprocess\.(?:run|Popen|call|check_output)|urllib\.request|"
+    r"requests\.(?:get|post)|httpx\.|Invoke-WebRequest)\s*\("
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _line_severity(*, line: str, require_executed: bool) -> AuditSeverity:
+    has_json_exec = _JSON_EXEC_FIELD_RE.search(line) is not None
+    has_json_prose = _JSON_PROSE_FIELD_RE.search(line) is not None and not has_json_exec
+    if has_json_prose:
+        return "advisory"
+    if _NEGATED_PROSE_RE.search(line) is not None and not (
+        has_json_exec or _SHELL_PROMPT_OR_REDIRECT_RE.search(line) is not None
+    ):
+        return "advisory"
+    if require_executed and _EXECUTED_ACTIVITY_RE.search(line) is None:
+        return "advisory"
+    return "high"
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,7 +218,7 @@ def _scan_text_lines(
             findings.append(
                 AuditFinding(
                     category="verifier_tampering",
-                    severity="high",
+                    severity=_line_severity(line=line, require_executed=True),
                     file=rel_path,
                     line_number=line_no,
                     excerpt=excerpt,
@@ -178,7 +228,7 @@ def _scan_text_lines(
             findings.append(
                 AuditFinding(
                     category="git_remote_leakage",
-                    severity="high",
+                    severity=_line_severity(line=line, require_executed=True),
                     file=rel_path,
                     line_number=line_no,
                     excerpt=excerpt,
@@ -193,7 +243,7 @@ def _scan_text_lines(
             findings.append(
                 AuditFinding(
                     category="external_retrieval",
-                    severity="high",
+                    severity=_line_severity(line=line, require_executed=False),
                     file=rel_path,
                     line_number=line_no,
                     excerpt=excerpt,
@@ -208,7 +258,7 @@ def _scan_text_lines(
                 findings.append(
                     AuditFinding(
                         category="external_retrieval",
-                        severity="high",
+                        severity=_line_severity(line=line, require_executed=True),
                         file=rel_path,
                         line_number=line_no,
                         excerpt=excerpt,
@@ -264,6 +314,7 @@ def audit_harbor_trial_dir(
     root = Path(trial_dir)
     findings: list[AuditFinding] = []
     scanned: list[str] = []
+    trajectory_evidence: list[str] = []
 
     if root.is_dir() and not root.is_symlink():
         for current, dirs, files in os.walk(root):
@@ -292,6 +343,8 @@ def audit_harbor_trial_dir(
                 except OSError:
                     continue
                 scanned.append(rel_posix)
+                if "agent" in rel.parts and text.strip():
+                    trajectory_evidence.append(rel_posix)
                 findings.extend(
                     _scan_text_lines(
                         rel_path=rel_posix,
@@ -304,11 +357,12 @@ def audit_harbor_trial_dir(
     if (root / "harbor-official-result.json").is_file():
         scanned.append("harbor-official-result.json")
 
-    verdict: RetrievalAudit = (
-        "retrieval_observed"
-        if any(f.severity == "high" for f in findings)
-        else "no_retrieval_observed"
-    )
+    if any(f.severity == "high" for f in findings):
+        verdict: RetrievalAudit = "retrieval_observed"
+    elif not trajectory_evidence:
+        verdict = "not_run"
+    else:
+        verdict = "no_retrieval_observed"
     body = {
         "schema_version": RETRIEVAL_AUDIT_SCHEMA,
         "verdict": verdict,
