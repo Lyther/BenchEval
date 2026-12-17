@@ -866,7 +866,10 @@ def _default_process_runner(
             f"inspect eval timed out after {timeout_sec}s",
             failure_label="runtime_budget_exceeded",
             latency_sec=elapsed,
-            adapter_metadata={"gpqa_command": " ".join(command)},
+            adapter_metadata={
+                "gpqa_command": " ".join(command),
+                "process_launched": "true",
+            },
         ) from e
     except OSError as e:
         elapsed = time.monotonic() - start
@@ -874,7 +877,10 @@ def _default_process_runner(
             f"inspect eval launch failed: {e}",
             failure_label="runtime_launch_failure",
             latency_sec=elapsed,
-            adapter_metadata={"gpqa_command": " ".join(command)},
+            adapter_metadata={
+                "gpqa_command": " ".join(command),
+                "process_launched": "false",
+            },
         ) from e
     return GpqaCliResult(
         returncode=proc.returncode,

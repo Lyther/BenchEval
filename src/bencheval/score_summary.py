@@ -816,7 +816,16 @@ def is_prelaunch_or_unlaunched_record(row: EvidenceRecord) -> bool:
         return False
     meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
     native = row.native_score if isinstance(row.native_score, Mapping) else {}
-    # If an explicit launch command or non-zero call count exists, it launched.
+    # Explicit adapter launch facts take precedence over heuristic inference.
+    if meta.get("process_launched") == "false":
+        return True
+    if meta.get("process_launched") == "true" or meta.get("bfcl_generation_executed") == "true":
+        return False
+    if meta.get("hle_prediction_launched") == "true" or meta.get("hle_judge_launched") == "true":
+        return False
+    if meta.get("hle_prediction_launched") == "false" and meta.get("hle_judge_launched") == "false":
+        return True
+    # Legacy fallback for historical records without explicit launch flags.
     if (
         meta.get("hle_prediction_command")
         or meta.get("hle_command")
@@ -873,6 +882,11 @@ def _row_physical_calls(row: EvidenceRecord) -> int | None:
         return explicit_attempts
     if is_prelaunch_or_unlaunched_record(row):
         return 0
+    meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+    if meta.get("bfcl_generation_executed") == "true" and not native:
+        # BFCL category generation ran before post-generation validation failed,
+        # without independent transport-level per-request call telemetry.
+        return None
     if is_aggregate_evidence_record(row):
         # Whole-slice aggregate evidence (including post-launch HLE/GPQA failures
         # expanded across planned slots) without independent request telemetry

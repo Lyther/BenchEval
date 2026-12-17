@@ -1295,7 +1295,10 @@ def _default_process_runner(
             f"hle harness timed out after {timeout_sec}s",
             failure_label="runtime_budget_exceeded",
             latency_sec=elapsed,
-            adapter_metadata={"hle_command": " ".join(command)},
+            adapter_metadata={
+                "hle_command": " ".join(command),
+                "process_launched": "true",
+            },
         ) from e
     except OSError as e:
         elapsed = time.monotonic() - start
@@ -1303,7 +1306,10 @@ def _default_process_runner(
             f"hle harness launch failed: {e}",
             failure_label="runtime_launch_failure",
             latency_sec=elapsed,
-            adapter_metadata={"hle_command": " ".join(command)},
+            adapter_metadata={
+                "hle_command": " ".join(command),
+                "process_launched": "false",
+            },
         ) from e
     return HleCliResult(
         returncode=proc.returncode,
@@ -1483,6 +1489,7 @@ def run_hle_slice(
         prediction_cmd_launched: tuple[str, ...] | None = None
         judge_cmd_launched: tuple[str, ...] | None = None
         launched_cap: int | None = None
+        prediction_launched = False
         prediction_completed = False
         judge_launched = False
         last_phase: str | None = None
@@ -1496,14 +1503,16 @@ def run_hle_slice(
         ) -> dict[str, str]:
             out = {
                 "hle_command": " ".join(cmd),
+                "process_launched": "true" if (prediction_launched or judge_launched) else "false",
+                "hle_prediction_launched": "true" if prediction_launched else "false",
                 "hle_prediction_completed": "true" if prediction_completed else "false",
                 "hle_judge_launched": "true" if judge_launched else "false",
             }
-            if prediction_cmd_launched is not None:
+            if prediction_launched and prediction_cmd_launched is not None:
                 out["hle_prediction_command"] = " ".join(prediction_cmd_launched)
-            if launched_cap is not None:
+            if prediction_launched and launched_cap is not None:
                 out["hle_requested_max_completion_tokens"] = str(launched_cap)
-            if judge_cmd_launched is not None:
+            if judge_launched and judge_cmd_launched is not None:
                 out["hle_judge_command"] = " ".join(judge_cmd_launched)
             if prediction_returncode is not None:
                 out["hle_prediction_returncode"] = str(prediction_returncode)
@@ -1529,22 +1538,29 @@ def run_hle_slice(
                     latency_sec=total_latency,
                     adapter_metadata=_post_launch_meta(command, failed_phase=phase_name),
                 )
+            pred_cap_arg: int | None = None
             if index == 0:
-                prediction_cmd_launched = tuple(command)
-                launched_cap = _extract_max_completion_tokens_arg(prediction_cmd_launched)
-                if launched_cap != confirmed_max_completion_tokens:
+                pred_cap_arg = _extract_max_completion_tokens_arg(command)
+                if pred_cap_arg != confirmed_max_completion_tokens:
                     raise AdapterFailureError(
                         "hle prediction argv --max_completion_tokens drifted from confirmed plan",
                         failure_label="runtime_config_drift",
                         latency_sec=total_latency,
+                        adapter_metadata={"process_launched": "false"},
                     )
-            elif index == 1:
-                judge_cmd_launched = tuple(command)
-                judge_launched = True
             last_phase = phase_name
             try:
                 cli = runner(command, cwd=cwd, timeout_sec=remaining, env=phase_envs[index])
             except AdapterFailureError as exc:
+                spawn_failed = exc.adapter_metadata.get("process_launched") == "false"
+                if not spawn_failed:
+                    if index == 0:
+                        prediction_launched = True
+                        prediction_cmd_launched = tuple(command)
+                        launched_cap = pred_cap_arg
+                    elif index == 1:
+                        judge_launched = True
+                        judge_cmd_launched = tuple(command)
                 raise AdapterFailureError(
                     str(exc),
                     failure_label=exc.failure_label,
@@ -1554,6 +1570,13 @@ def run_hle_slice(
                         **_post_launch_meta(command, failed_phase=phase_name),
                     },
                 ) from exc
+            if index == 0:
+                prediction_launched = True
+                prediction_cmd_launched = tuple(command)
+                launched_cap = pred_cap_arg
+            elif index == 1:
+                judge_launched = True
+                judge_cmd_launched = tuple(command)
             work_identity_error = dir_identity_error(
                 work_fd,
                 paths.work_dir,

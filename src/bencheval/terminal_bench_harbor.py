@@ -605,7 +605,10 @@ def _default_process_runner(
             f"harbor CLI timed out after {timeout_sec}s",
             failure_label="runtime_budget_exceeded",
             latency_sec=elapsed,
-            adapter_metadata={"harbor_command": _sanitized_command_for_metadata(command)},
+            adapter_metadata={
+                "harbor_command": _sanitized_command_for_metadata(command),
+                "process_launched": "true",
+            },
         ) from e
     except OSError as e:
         elapsed = time.monotonic() - start
@@ -613,7 +616,10 @@ def _default_process_runner(
             f"harbor CLI launch failed: {e}",
             failure_label="runtime_launch_failure",
             latency_sec=elapsed,
-            adapter_metadata={"harbor_command": _sanitized_command_for_metadata(command)},
+            adapter_metadata={
+                "harbor_command": _sanitized_command_for_metadata(command),
+                "process_launched": "false",
+            },
         ) from e
     return HarborCliResult(
         returncode=proc.returncode,
@@ -1462,6 +1468,7 @@ def run_harbor_dataset_instance(
                 raise
             timeout_metadata = {
                 "harbor_command": _sanitized_command_for_metadata(command),
+                "process_launched": "true",
             }
             if retained_rel is not None:
                 timeout_metadata["harbor_official_result"] = retained_rel
@@ -1477,7 +1484,10 @@ def run_harbor_dataset_instance(
                 f"harbor CLI launch failed: {e}",
                 failure_label="runtime_launch_failure",
                 latency_sec=elapsed,
-                adapter_metadata={"harbor_command": _sanitized_command_for_metadata(command)},
+                adapter_metadata={
+                    "harbor_command": _sanitized_command_for_metadata(command),
+                    "process_launched": "false",
+                },
             ) from e
         identity_error = dir_identity_error(
             instance_fd,
@@ -1492,7 +1502,10 @@ def run_harbor_dataset_instance(
                 identity_error,
                 failure_label="evidence_corrupt",
                 latency_sec=cli.latency_sec,
-                adapter_metadata={"harbor_command": _sanitized_command_for_metadata(cli.command)},
+                adapter_metadata={
+                    "harbor_command": _sanitized_command_for_metadata(cli.command),
+                    "process_launched": "true",
+                },
             )
         # Harbor nests the job result below --jobs-dir; bind the located chain
         # now (same window-free region as the root check) so the scored read

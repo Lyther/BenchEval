@@ -315,7 +315,7 @@ def _default_process_runner(
             f"bfcl harness timed out after {timeout_sec}s",
             failure_label="runtime_budget_exceeded",
             latency_sec=elapsed,
-            adapter_metadata=_bfcl_command_metadata(command),
+            adapter_metadata={**_bfcl_command_metadata(command), "process_launched": "true"},
         ) from e
     except OSError as e:
         elapsed = time.monotonic() - start
@@ -323,7 +323,7 @@ def _default_process_runner(
             f"bfcl harness launch failed: {e}",
             failure_label="runtime_launch_failure",
             latency_sec=elapsed,
-            adapter_metadata=_bfcl_command_metadata(command),
+            adapter_metadata={**_bfcl_command_metadata(command), "process_launched": "false"},
         ) from e
     return BfclCliResult(
         returncode=proc.returncode,
@@ -1658,6 +1658,7 @@ def run_bfcl_instance(
     # The generate concurrency is known only once the launch command is built;
     # a failure before that point has no effective launch to describe.
     effective_num_threads: int | None = None
+    generation_executed = False
     try:
         staging = _prepare_staged_package(
             plan=plan,
@@ -1785,6 +1786,7 @@ def run_bfcl_instance(
             timeout_sec=wall,
             env=launch_environment,
         )
+        generation_executed = True
         _raise_on_dir_drift(pins)
         if generate_cli.returncode != 0:
             return _finish_outcome(
@@ -1917,6 +1919,11 @@ def run_bfcl_instance(
         # that had a launch; never mask an earlier failure to attach it.
         if effective_num_threads is not None:
             error.adapter_metadata.setdefault("bfcl_num_threads", str(effective_num_threads))
+        if generation_executed:
+            error.adapter_metadata["process_launched"] = "true"
+            error.adapter_metadata["bfcl_generation_executed"] = "true"
+        elif "process_launched" not in error.adapter_metadata:
+            error.adapter_metadata["process_launched"] = "false"
         raise
     finally:
         for fd, _path, _role in pins:

@@ -560,3 +560,208 @@ def test_fsv04_fsv09_hle_phase_attribution_and_reasoning_at_limit_telemetry(
     assert out_ok.adapter_metadata["hle_reasoning_tokens_rows_present"] == "2"
     assert out_ok.adapter_metadata["hle_completion_tokens_at_limit_count"] == "1"
     assert out_ok.adapter_metadata["hle_completion_tokens_at_limit_denominator"] == "2"
+
+
+def test_r2_04_r2_05_exec_launch_boundaries_and_single_slice_latency(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R2-04 & R2-05: pre-exec spawn failures stay unlaunched; slice latency is charged once."""
+    import sys
+    from datetime import UTC, datetime
+
+    from bencheval import terminal_bench_harbor as tb
+    from bencheval.application import OperatorOperations
+    from bencheval.cli import main
+    from bencheval.control_plane_executor import execute_control_plane_run
+    from bencheval.evidence import read_evidence_jsonl
+    from bencheval.exceptions import AdapterFailureError
+    from bencheval.hle_adapter import _default_process_runner
+    from bencheval.live_run_manifest import LiveRunRecord, append_live_run
+    from bencheval.proof_bundle import explain_private_proof, export_private_proof
+    from bencheval.score_summary import extract_run_protocol_snapshots
+    from tests.specs import test_bfcl_derived_run_contracts as derived
+
+    # 1. HLE pre-exec OSError on predict vs judge preserves only actually launched phases.
+    home = tmp_path / "hle-home"
+    scripts = home / "hle_eval"
+    scripts.mkdir(parents=True)
+    monkeypatch.setenv("BENCHEVAL_HLE_HOME", str(home))
+    plan = plan_control_plane(
+        benchmark_id="hle",
+        slice_id="smoke",
+        runtime_id=None,
+        model_id="gpt-5.2-2025-12-11",
+        cleanup_policy="never",
+    )
+    empty_path = tmp_path / "empty-path"
+    empty_path.mkdir()
+    for phase in ("predict", "judge"):
+        art = tmp_path / f"raw-{phase}"
+        ev = tmp_path / f"ev-{phase}.jsonl"
+        rid = f"r2-exec-{phase}"
+        paths = hle_run_paths(
+            artifacts_dir=art, run_id=rid, provider_id=plan.provider_id, model_id=plan.model_id
+        )
+        pred_target = str(paths.default_predictions_path)
+        (scripts / "run_model_predictions.py").write_text(
+            f"from pathlib import Path\nPath({pred_target!r}).write_text('{{}}')\n",
+            encoding="utf-8",
+        )
+        (scripts / "run_judge_results.py").write_text(
+            "raise AssertionError('should not run')\n", encoding="utf-8"
+        )
+
+        def _spawn_runner(command, *, cwd, timeout_sec, env, _phase=phase):
+            name = "judge" if "--judge" in command else "predict"
+            exe = tuple(command) if name == _phase else (sys.executable, *command[1:])
+            return _default_process_runner(
+                exe, cwd=cwd, timeout_sec=4, env={"PATH": str(empty_path)}
+            )
+
+        execute_control_plane_run(
+            plan=plan,
+            output_path=ev,
+            artifacts_dir=art,
+            hle_process_runner=_spawn_runner,
+            run_id=rid,
+        )
+        rows = read_evidence_jsonl(ev)
+        snap = extract_run_protocol_snapshots(rows)[0]
+        m = tmp_path / f"manifest-{phase}.jsonl"
+        append_live_run(
+            m,
+            LiveRunRecord(
+                run_id=rid,
+                host="offline",
+                benchmark="hle",
+                slice_id="smoke",
+                runtime=None,
+                model_id=plan.model_id,
+                evidence_path=str(ev),
+                status="failed",
+                generated_at=datetime.now(UTC),
+            ),
+        )
+        pf = export_private_proof(
+            run_id=rid,
+            evidence_path=ev,
+            artifacts_dir=art,
+            manifest_path=m,
+            output_dir=tmp_path / f"proof-{phase}",
+        )
+        expl = explain_private_proof(pf.root)
+        assert expl.protocol_capture["failed_phase"] == phase
+        assert expl.protocol_capture["judge_launched"] is False
+        assert expl.protocol_capture["prediction_completed"] == (phase == "judge")
+        if phase == "predict":
+            assert (
+                expl.protocol_capture["requested_max_completion_tokens_status"]
+                == "declared_in_plan_not_launched"
+            )
+            assert snap.execution_outcomes["physical_calls"] == 0
+            assert snap.fields["provider_config_hash"].source == "requested"
+        else:
+            assert (
+                expl.protocol_capture["requested_max_completion_tokens_status"]
+                == "captured_from_launch_and_plan"
+            )
+
+    # 2. Harbor OSError spawn failure: 0 physical calls, 1 prelaunch rejection, requested hash.
+    monkeypatch.setenv("OLLAMA_API_KEY", "offline-test-placeholder")
+    tb_plan = plan_control_plane(
+        benchmark_id="terminal-bench",
+        slice_id="tier1-one",
+        runtime_id=None,
+        agent_id="terminus-2",
+        model_id="ollama-qwen3.5-397b-fc",
+        diagnostic=True,
+    )
+    tb_ev = tmp_path / "tb-exec-fail.jsonl"
+
+    def _harbor_exec_fail(command, *, cwd, timeout_sec):
+        return tb._default_process_runner(
+            (str(tmp_path / "missing-harbor"), *command[1:]), cwd=cwd, timeout_sec=timeout_sec
+        )
+
+    execute_control_plane_run(
+        plan=tb_plan,
+        output_path=tb_ev,
+        artifacts_dir=tmp_path / "tb-raw",
+        harbor_process_runner=_harbor_exec_fail,
+        run_id="r2-tb-exec",
+    )
+    tb_snap = extract_run_protocol_snapshots(read_evidence_jsonl(tb_ev))[0]
+    assert tb_snap.execution_outcomes["physical_calls"] == 0
+    assert tb_snap.execution_outcomes["prelaunch_rejected_slots"] == 1
+    assert tb_snap.fields["provider_config_hash"].source == "requested"
+
+    # 3. BFCL post-generation drift marks executed instance as launched (not prelaunch).
+    bfcl_src = derived._source(tmp_path / "bfcl-src")
+    bfcl_plan = derived._plan()
+    bfcl_ev = tmp_path / "bfcl-drift.jsonl"
+
+    def _mutate_during(root: Path) -> None:
+        (root / "bfcl_eval" / "data" / "BFCL_v4_multiple.json").write_text("{}\n", encoding="utf-8")
+
+    execute_control_plane_run(
+        plan=bfcl_plan,
+        output_path=bfcl_ev,
+        artifacts_dir=tmp_path / "bfcl-raw",
+        bfcl_process_runner=derived._runner([], during_generate=_mutate_during),
+        bfcl_derived_source=bfcl_src,
+        run_id="r2-bfcl-during",
+    )
+    bfcl_snap = extract_run_protocol_snapshots(read_evidence_jsonl(bfcl_ev))[0]
+    assert bfcl_snap.execution_outcomes["prelaunch_rejected_slots"] == 1
+    assert bfcl_snap.execution_outcomes["physical_calls"] is None
+
+    # 4. R2-05: HLE failed slice charges combined elapsed latency once on CLI report and Console.
+    art_lat = tmp_path / "raw-lat"
+    ev_lat = tmp_path / "ev-lat.jsonl"
+    paths_lat = hle_run_paths(
+        artifacts_dir=art_lat, run_id="r2-lat", provider_id=plan.provider_id, model_id=plan.model_id
+    )
+
+    def _lat_runner(command, *, cwd, timeout_sec, env):
+        del cwd, timeout_sec, env
+        if "--judge" not in command:
+            paths_lat.default_predictions_path.write_text("{}", encoding="utf-8")
+            return HleCliResult(0, "", "", 0.35, tuple(command))
+        raise AdapterFailureError(
+            "hle harness timed out after 1s",
+            failure_label="runtime_budget_exceeded",
+            latency_sec=1.0,
+            adapter_metadata={"hle_command": " ".join(command)},
+        )
+
+    execute_control_plane_run(
+        plan=plan,
+        output_path=ev_lat,
+        artifacts_dir=art_lat,
+        hle_process_runner=_lat_runner,
+        run_id="r2-lat",
+    )
+    rep_lat = tmp_path / "rep-lat.md"
+    assert main(["report", str(ev_lat), "--output", str(rep_lat)]) == 0
+    lat_lines = [
+        s for s in rep_lat.read_text(encoding="utf-8").splitlines() if "Total latency (sec)" in s
+    ]
+    assert len(lat_lines) == 1 and float(lat_lines[0].rsplit(":", 1)[-1]) == pytest.approx(1.35)
+    m_lat = tmp_path / "manifest-lat.jsonl"
+    append_live_run(
+        m_lat,
+        LiveRunRecord(
+            run_id="r2-lat",
+            host="offline",
+            benchmark="hle",
+            slice_id="smoke",
+            runtime=None,
+            model_id=plan.model_id,
+            evidence_path=str(ev_lat),
+            status="failed",
+            generated_at=datetime.now(UTC),
+        ),
+    )
+    op_lat = OperatorOperations().run_detail("r2-lat", manifest_path=m_lat).operational_summary
+    assert op_lat is not None and op_lat.total_latency_sec == pytest.approx(1.35)

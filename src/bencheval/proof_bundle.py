@@ -1341,7 +1341,10 @@ def explain_private_proof(
             int_raw_rc = (
                 raw_rc if isinstance(raw_rc, int) and not isinstance(raw_rc, bool) else None
             )
-            judge_ran = (
+            explicit_judge_not_launched = (
+                judge_launched_flag == "false" or first_native.get("judge_launched") is False
+            )
+            judge_ran = not explicit_judge_not_launched and (
                 judge_launched_flag == "true"
                 or first_native.get("judge_launched") is True
                 or judge_cmd_str is not None
@@ -1349,8 +1352,7 @@ def explain_private_proof(
                 or "run_judge_results.py" in last_cmd_str
             )
             pred_only_failure = (
-                judge_launched_flag == "false"
-                or first_native.get("judge_launched") is False
+                explicit_judge_not_launched
                 or failed_phase == "predict"
                 or (
                     not judge_ran
