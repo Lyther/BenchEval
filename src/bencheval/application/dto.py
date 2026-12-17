@@ -271,6 +271,21 @@ class ProofExplanationDTO(ViewDTO):
     summary_line: str = ""
 
 
+class ProtocolDiffDTO(ViewDTO):
+    """Settings-only protocol diff + 4-field disclosure; never returns a score delta."""
+
+    left_run_id: str
+    right_run_id: str
+    diffs: tuple[dict[str, object], ...]
+    left_execution_outcomes: dict[str, int | None]
+    right_execution_outcomes: dict[str, int | None]
+    disclosure: dict[str, object]
+    note: str = (
+        "Diagnostic protocol settings view only; computes no score delta and leaves "
+        "ADR-SV-02 comparison refusals unchanged."
+    )
+
+
 class ReadinessItemDTO(ViewDTO):
     benchmark_id: str
     executable: bool

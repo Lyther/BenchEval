@@ -705,3 +705,66 @@ def test_sv14_console_compare_refusal_survives_ui_redaction(tmp_path: Path) -> N
     assert "unsupported comparison unit" in redacted
     assert "bencheval report" in redacted
     assert "[redacted-path]" not in redacted
+
+
+def test_sv24_console_protocol_diff_returns_settings_only_while_compare_refusal_holds(
+    tmp_path: Path,
+) -> None:
+    hle_8k = tmp_path / "hle-8k.jsonl"
+    hle_64k = tmp_path / "hle-64k.jsonl"
+    for path, rid, cap, acc, correct in (
+        (hle_8k, "hle-8k", "8192", 0.0, 0),
+        (hle_64k, "hle-64k", "65536", 0.5, 1),
+    ):
+        row = EvidenceRecord(
+            run_id=rid,
+            task_id="hle-smoke-aggregate",
+            instance_id="hle-smoke-aggregate",
+            benchmark_id="hle",
+            slice_id="smoke",
+            adapter_id="hle",
+            harness_kind="hle-native",
+            harness_version="hle@73ae974",
+            model_id="deepseek-v4-pro",
+            execution_profile="E3",
+            backend="inspect",
+            primary_pass=False,
+            partial_score=acc,
+            cost_usd=0.0,
+            latency_sec=10.0,
+            verifier_integrity_label="native",
+            counts_toward_pass_at_k=True,
+            artifact_paths=[],
+            verifier_log_path=None,
+            native_score={
+                "accuracy": acc,
+                "correct": correct,
+                "total": 2,
+                "planned_sample_slots": 2,
+            },
+            adapter_metadata={
+                "evidence_shape": "aggregate_slice",
+                "hle_requested_max_completion_tokens": cap,
+            },
+            created_at=datetime.now(tz=UTC),
+        )
+        path.write_text(row.model_dump_json() + "\n", encoding="utf-8")
+
+    ops = OperatorOperations()
+    # 1. Settings-only protocol diff succeeds and exposes NO score delta.
+    diff_dto = ops.protocol_diff(hle_8k, hle_64k)
+    dumped = diff_dto.model_dump(mode="json")
+    assert "pass_rate_delta" not in dumped
+    by_field = {row["field"]: row for row in diff_dto.diffs}
+    assert by_field["max_completion_tokens"]["status"] == "changed"
+    assert by_field["max_completion_tokens"]["left_value"] == 8192
+    assert by_field["max_completion_tokens"]["right_value"] == 65536
+    assert by_field["model_id"]["status"] == "equal"
+    assert by_field["temperature"]["status"] == "unknown"
+    assert "exposure_controls" in diff_dto.disclosure
+
+    # 2. ADR-SV-02 comparison refusal remains strictly in force.
+    out = tmp_path / "refused.json"
+    with pytest.raises(BenchEvalError, match="unsupported comparison unit"):
+        ops.compare(hle_8k, hle_64k, out, output_format="json")
+    assert not out.exists()

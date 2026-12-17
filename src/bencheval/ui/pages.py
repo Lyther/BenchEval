@@ -657,7 +657,23 @@ def compare_page() -> None:
             except (BenchEvalError, OSError, ValueError) as exc:
                 _notify_error(exc)
 
-        ui.button("Compare", icon="compare_arrows", on_click=action).props("color=teal")
+        def protocol_diff_action() -> None:
+            try:
+                value = OPS.protocol_diff(
+                    Path(str(baseline.value)),
+                    Path(str(current.value)),
+                )
+                _set_json(result, value)
+            except (BenchEvalError, OSError, ValueError) as exc:
+                _notify_error(exc)
+
+        with ui.row().classes("gap-3"):
+            ui.button("Compare", icon="compare_arrows", on_click=action).props("color=teal")
+            ui.button(
+                "Inspect protocol diff",
+                icon="tune",
+                on_click=protocol_diff_action,
+            ).props("outline color=primary")
 
     _study_section()
 

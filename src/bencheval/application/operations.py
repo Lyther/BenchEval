@@ -29,6 +29,7 @@ from bencheval.application.dto import (
     PlanRequestDTO,
     ProofExplanationDTO,
     ProofViewDTO,
+    ProtocolDiffDTO,
     QualificationViewDTO,
     ReadinessItemDTO,
     RunDetailDTO,
@@ -118,6 +119,9 @@ from bencheval.runtime_compare import (
 )
 from bencheval.runtime_registry import load_runtime_catalog
 from bencheval.score_summary import (
+    build_four_field_disclosure,
+    diff_run_protocol_snapshots,
+    extract_run_protocol_snapshots,
     format_native_score_line,
     require_per_instance_comparison_unit,
     summarize_native_scores,
@@ -1146,6 +1150,34 @@ class OperatorOperations:
                 "valid": valid,
                 "detail": details or (() if valid else ("comparison is invalid",)),
             },
+        )
+
+    def protocol_diff(
+        self,
+        baseline_path: Path,
+        current_path: Path,
+    ) -> ProtocolDiffDTO:
+        """Compare safe protocol settings and execution coverage without computing a score delta."""
+        baseline = _read_console_evidence(baseline_path, role="baseline evidence")
+        current = _read_console_evidence(current_path, role="current evidence")
+        left_snaps = extract_run_protocol_snapshots(baseline)
+        right_snaps = extract_run_protocol_snapshots(current)
+        if len(left_snaps) != 1 or len(right_snaps) != 1:
+            raise BenchEvalError(
+                "protocol diff requires exactly one unambiguous run configuration per file "
+                f"(got baseline={len(left_snaps)}, current={len(right_snaps)})",
+            )
+        left_snap = left_snaps[0]
+        right_snap = right_snaps[0]
+        diffs = diff_run_protocol_snapshots(left_snap, right_snap)
+        disclosure = build_four_field_disclosure([*baseline, *current])
+        return ProtocolDiffDTO(
+            left_run_id=left_snap.run_id,
+            right_run_id=right_snap.run_id,
+            diffs=tuple(d.to_dict() for d in diffs),
+            left_execution_outcomes=dict(left_snap.execution_outcomes),
+            right_execution_outcomes=dict(right_snap.execution_outcomes),
+            disclosure=disclosure.to_dict(),
         )
 
     # --- exposure studies ---------------------------------------------------------

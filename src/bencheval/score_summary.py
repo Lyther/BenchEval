@@ -1204,19 +1204,569 @@ def render_paired_accounting_markdown(
     return lines
 
 
+# ---------------------------------------------------------------------------
+# SV2.4 — Protocol field comparison and four-field disclosure (ADR-SV-05)
+# ---------------------------------------------------------------------------
+
+ProtocolSource = Literal["requested", "dispatched", "observed", "unknown"]
+ProtocolDiffStatus = Literal["equal", "changed", "unknown"]
+_ScalarValue = str | int | float | bool | None
+
+_EVALSPEC_PATHS: dict[str, str] = {
+    "effective_model_id": "model_info.name",
+    "max_completion_tokens": "generation_config.generation_args.max_tokens",
+    "temperature": "generation_config.generation_args.temperature",
+}
+
+_NON_CERTIFICATION_NOTE = (
+    "Completing this disclosure records observed provenance, controls, and explicit "
+    "unknowns; it never certifies cleanliness or absence of contamination."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ProtocolFieldValue:
+    """One safe protocol setting with its observation provenance."""
+
+    value: _ScalarValue
+    source: ProtocolSource
+    evalspec_path: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "value": self.value,
+            "source": self.source,
+            "evalspec_path": self.evalspec_path,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RunProtocolSnapshot:
+    """Safe protocol and execution-outcome summary for one ``(run_id, config)``."""
+
+    run_id: str
+    benchmark_id: str | None
+    slice_id: str | None
+    fields: dict[str, ProtocolFieldValue]
+    execution_outcomes: dict[str, int | None]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "run_id": self.run_id,
+            "benchmark_id": self.benchmark_id,
+            "slice_id": self.slice_id,
+            "fields": {k: v.to_dict() for k, v in self.fields.items()},
+            "execution_outcomes": dict(self.execution_outcomes),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ProtocolFieldDiff:
+    """Field-level protocol diff across two runs; two unknowns never compare equal."""
+
+    field: str
+    evalspec_path: str | None
+    status: ProtocolDiffStatus
+    left_value: _ScalarValue
+    left_source: ProtocolSource
+    right_value: _ScalarValue
+    right_source: ProtocolSource
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "field": self.field,
+            "evalspec_path": self.evalspec_path,
+            "status": self.status,
+            "left_value": self.left_value,
+            "left_source": self.left_source,
+            "right_value": self.right_value,
+            "right_source": self.right_source,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class FourFieldDisclosure:
+    """Structured four-field evaluation disclosure (arXiv:2608.29463, ADR-SV-05)."""
+
+    strata_and_uncertainty: str
+    harness_budget_and_resolution: str
+    exposure_controls: dict[str, str]
+    generation_provenance: str
+    non_certification_note: str = _NON_CERTIFICATION_NOTE
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "strata_and_uncertainty": self.strata_and_uncertainty,
+            "harness_budget_and_resolution": self.harness_budget_and_resolution,
+            "exposure_controls": dict(self.exposure_controls),
+            "generation_provenance": self.generation_provenance,
+            "non_certification_note": self.non_certification_note,
+        }
+
+
+def _uniform_attr(rows: Sequence[EvidenceRecord], attr: str) -> str | None:
+    vals = {getattr(row, attr) for row in rows if getattr(row, attr) is not None}
+    if len(vals) == 1:
+        val = next(iter(vals))
+        return str(val)
+    return None
+
+
+def _uniform_meta(rows: Sequence[EvidenceRecord], key: str) -> str | None:
+    vals: set[str] = set()
+    for row in rows:
+        meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+        val = meta.get(key)
+        if isinstance(val, str) and val.strip():
+            vals.add(val.strip())
+    return next(iter(vals)) if len(vals) == 1 else None
+
+
+def _parse_int_or_none(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        return int(value.strip())
+    return None
+
+
+def _extract_group_execution_outcomes(group: Sequence[EvidenceRecord]) -> dict[str, int | None]:
+    """Distinguish unique items, physical calls, retries, prelaunch drops, empty & parse misses."""
+    unique_items = len({_item_id_for_record(row) for row in group})
+    physical_calls = _physical_call_count(group)
+    prelaunch_rejected = 0
+    scored_items = 0
+    scored_empty = 0
+    empty_seen = False
+    parse_failures = 0
+    retries_observed = 0
+    unobserved_calls = 0
+
+    for row in group:
+        meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+        native = row.native_score if isinstance(row.native_score, Mapping) else {}
+        is_elig = eligible_for_pass_at_k(row)
+        if row.failure_class == "runtime_config_drift" and not is_elig and row.native_score is None:
+            prelaunch_rejected += 1
+            continue
+
+        if is_elig:
+            if is_aggregate_evidence_record(row):
+                n_tot = _as_positive_int(native.get("total"))
+                scored_items += n_tot if n_tot is not None else 1
+            else:
+                scored_items += 1
+
+        if row.failure_class in ("model_output_invalid", "runtime_output_unparseable"):
+            parse_failures += 1
+
+        # Retries: explicit attempts_used > 1, logical_attempt_number > 1, or extra rows per item.
+        raw_attempts = native.get("attempt_count") or meta.get("attempts_used")
+        att_n = _parse_int_or_none(raw_attempts)
+        if att_n is not None and att_n > 1:
+            retries_observed += att_n - 1
+        elif row.logical_attempt_number is not None and row.logical_attempt_number > 1:
+            retries_observed += 1
+
+        # Empty scored responses: aggregate count or per-row boolean/string flag.
+        agg_empty = _as_non_negative_int(native.get("empty_or_whitespace_response_count"))
+        if agg_empty is not None:
+            empty_seen = True
+            scored_empty += agg_empty
+        elif isinstance(native.get("empty_response"), bool):
+            empty_seen = True
+            if native["empty_response"] and is_elig:
+                scored_empty += 1
+        elif meta.get("empty_response") in ("true", "false"):
+            empty_seen = True
+            if meta.get("empty_response") == "true" and is_elig:
+                scored_empty += 1
+
+        # Unobserved / missing response data (cannot establish call outcome).
+        agg_missing = _as_non_negative_int(native.get("missing_response_count"))
+        if agg_missing is not None:
+            unobserved_calls += agg_missing
+        elif row.failure_class in ("remote_infra_failure", "runtime_timeout") and not is_elig:
+            unobserved_calls += 1
+
+    if len(group) > unique_items and retries_observed == 0:
+        retries_observed = len(group) - unique_items
+
+    return {
+        "unique_items": unique_items,
+        "physical_calls": physical_calls,
+        "scored_items": scored_items,
+        "prelaunch_rejected_slots": prelaunch_rejected,
+        "scored_empty_responses": scored_empty if empty_seen else None,
+        "parse_failures": parse_failures,
+        "retries_observed": retries_observed,
+        "unobserved_or_missing_calls": unobserved_calls,
+    }
+
+
+def extract_run_protocol_snapshots(
+    records: Sequence[EvidenceRecord],
+) -> tuple[RunProtocolSnapshot, ...]:
+    """Extract safe, non-secret protocol field snapshots per distinct ``(run_id, config)``."""
+    if not records:
+        return ()
+    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+    source_rows = deduped if not conflicts else list(records)
+    grouped: dict[tuple[str, tuple[object, ...]], list[EvidenceRecord]] = {}
+    order: list[tuple[str, tuple[object, ...]]] = []
+    for row in source_rows:
+        key = (row.run_id, _evaluated_config_key(row))
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append(row)
+
+    snapshots: list[RunProtocolSnapshot] = []
+    for key in order:
+        group = grouped[key]
+        first = group[0]
+        raw_cap = _uniform_meta(group, "hle_requested_max_completion_tokens")
+        cap_val = _parse_int_or_none(raw_cap)
+        if cap_val is None:
+            native_caps = {
+                _parse_int_or_none(r.native_score.get("requested_max_completion_tokens"))
+                for r in group
+                if isinstance(r.native_score, Mapping)
+            }
+            native_caps.discard(None)
+            if len(native_caps) == 1:
+                cap_val = next(iter(native_caps))
+
+        eff_model = _uniform_meta(group, "effective_model_id") or _uniform_meta(group, "api_model")
+        temp_val = _uniform_meta(group, "temperature")
+        parser_val = _uniform_meta(group, "parser_version")
+
+        def _mk(
+            name: str,
+            val: _ScalarValue,
+            src: ProtocolSource,
+        ) -> ProtocolFieldValue:
+            return ProtocolFieldValue(
+                value=val,
+                source=src if val is not None else "unknown",
+                evalspec_path=_EVALSPEC_PATHS.get(name),
+            )
+
+        fields: dict[str, ProtocolFieldValue] = {
+            "benchmark_version": _mk(
+                "benchmark_version", _uniform_attr(group, "benchmark_version"), "observed"
+            ),
+            "adapter_id": _mk("adapter_id", _uniform_attr(group, "adapter_id"), "requested"),
+            "harness_kind": _mk("harness_kind", _uniform_attr(group, "harness_kind"), "requested"),
+            "harness_version": _mk(
+                "harness_version", _uniform_attr(group, "harness_version"), "observed"
+            ),
+            "model_id": _mk("model_id", _uniform_attr(group, "model_id"), "requested"),
+            "effective_model_id": _mk("effective_model_id", eff_model, "dispatched"),
+            "judge_model_id": _mk(
+                "judge_model_id", _uniform_attr(group, "judge_model_id"), "requested"
+            ),
+            "provider_id": _mk("provider_id", _uniform_attr(group, "provider_id"), "requested"),
+            "provider_config_hash": _mk(
+                "provider_config_hash",
+                _uniform_attr(group, "provider_config_hash"),
+                "dispatched",
+            ),
+            "runtime_id": _mk("runtime_id", _uniform_attr(group, "runtime_id"), "requested"),
+            "runtime_version": _mk(
+                "runtime_version", _uniform_attr(group, "runtime_version"), "observed"
+            ),
+            "agent_id": _mk("agent_id", _uniform_attr(group, "agent_id"), "requested"),
+            "max_completion_tokens": _mk("max_completion_tokens", cap_val, "dispatched"),
+            "temperature": _mk("temperature", temp_val, "dispatched"),
+            "parser_version": _mk("parser_version", parser_val, "dispatched"),
+        }
+        snapshots.append(
+            RunProtocolSnapshot(
+                run_id=first.run_id,
+                benchmark_id=first.benchmark_id,
+                slice_id=first.slice_id,
+                fields=fields,
+                execution_outcomes=_extract_group_execution_outcomes(group),
+            )
+        )
+    return tuple(snapshots)
+
+
+def diff_run_protocol_snapshots(
+    left: RunProtocolSnapshot,
+    right: RunProtocolSnapshot,
+) -> tuple[ProtocolFieldDiff, ...]:
+    """Compare safe protocol fields across two runs; two unknowns are never equal."""
+    all_fields = list(dict.fromkeys([*left.fields.keys(), *right.fields.keys()]))
+    diffs: list[ProtocolFieldDiff] = []
+    for name in all_fields:
+        lv = left.fields.get(name, ProtocolFieldValue(None, "unknown", _EVALSPEC_PATHS.get(name)))
+        rv = right.fields.get(name, ProtocolFieldValue(None, "unknown", _EVALSPEC_PATHS.get(name)))
+        if lv.value is None or rv.value is None:
+            status: ProtocolDiffStatus = "unknown"
+        elif lv.value == rv.value:
+            status = "equal"
+        else:
+            status = "changed"
+        diffs.append(
+            ProtocolFieldDiff(
+                field=name,
+                evalspec_path=lv.evalspec_path or rv.evalspec_path,
+                status=status,
+                left_value=lv.value,
+                left_source=lv.source,
+                right_value=rv.value,
+                right_source=rv.source,
+            )
+        )
+    return tuple(diffs)
+
+
+def build_four_field_disclosure(
+    records: Sequence[EvidenceRecord],
+    summaries: Sequence[RunNativeScoreSummary] | None = None,
+) -> FourFieldDisclosure:
+    """Build structured four-field disclosure (ADR-SV-05) with explicit unknowns."""
+    resolved_summaries = (
+        tuple(summaries) if summaries is not None else summarize_native_scores(records)
+    )
+    snapshots = extract_run_protocol_snapshots(records)
+
+    # 1. Strata, sizes, and uncertainty / aggregate explanation.
+    strata_parts: list[str] = []
+    for s in resolved_summaries:
+        label = f"{s.benchmark_id or 'legacy'}/{s.slice_id or 'unknown'}"
+        if s.evidence_shape == "aggregate_slice":
+            detail = (
+                f"{s.native_total} {s.unit}" if s.native_total is not None else "unscored aggregate"
+            )
+            if s.unique_samples is not None and s.epochs is not None:
+                detail += f" ({s.unique_samples} unique x {s.epochs} epochs)"
+            strata_parts.append(
+                f"{s.run_id} [{label}]: whole-slice aggregate ({detail}; "
+                f"interpretation={s.interpretation_label or 'unassessed'})",
+            )
+        elif s.evidence_shape == "prelaunch_or_unscored":
+            strata_parts.append(
+                f"{s.run_id} [{label}]: prelaunch/unscored across "
+                f"{s.planned_slots or s.total_rows} planned slots",
+            )
+        else:
+            strata_parts.append(
+                f"{s.run_id} [{label}]: {s.eligible_rows}/{s.total_rows} eligible items "
+                f"(interpretation={s.interpretation_label or 'unassessed'})",
+            )
+    strata_text = "; ".join(strata_parts) if strata_parts else "unassessed (no evidence records)"
+
+    # 2. Harness, budget, attempts, and resolution rule.
+    harness_parts: list[str] = []
+    for snap, summ in zip(
+        snapshots,
+        resolved_summaries[: len(snapshots)],
+        strict=False,
+    ):
+        hv = snap.fields["harness_version"].value or "unverifiable"
+        cap = snap.fields["max_completion_tokens"].value
+        cap_str = str(cap) if cap is not None else "unverifiable (not captured)"
+        eo = snap.execution_outcomes
+        harness_parts.append(
+            f"{snap.run_id}: harness={hv}, max_completion_tokens={cap_str}, "
+            f"items={eo['unique_items']}, physical_calls={eo['physical_calls']}, "
+            f"scoring_authority={summ.scoring_authority}",
+        )
+    harness_text = "; ".join(harness_parts) if harness_parts else "unverifiable"
+
+    # 3. Separate exposure controls (direct, derivative, temporal, distributional, eval-time).
+    contam_labels = sorted({r.contamination_label for r in records if r.contamination_label})
+    direct_ctrl = (
+        f"recorded contamination_label={','.join(contam_labels)} (no direct-exposure test)"
+        if contam_labels
+        else "unassessed"
+    )
+    variant_kinds = sorted(
+        {
+            str(r.adapter_metadata.get("variant_kind"))
+            for r in records
+            if isinstance(r.adapter_metadata, Mapping) and r.adapter_metadata.get("variant_kind")
+        }
+    )
+    derivative_ctrl = (
+        f"diagnostic derivative variant={','.join(variant_kinds)} "
+        "(sensitivity only, not clean score)"
+        if variant_kinds
+        else "unassessed"
+    )
+    retrieval_vals = sorted({r.retrieval_audit for r in records if r.retrieval_audit})
+    egress_vals = sorted({r.egress_control for r in records if r.egress_control})
+    egress_txt = ",".join(egress_vals) or "unverifiable"
+    if "retrieval_observed" in retrieval_vals:
+        eval_time_ctrl = "alert: retrieval_observed in trial audit"
+    elif retrieval_vals == ["no_retrieval_observed"]:
+        eval_time_ctrl = f"observed: retrieval_audit=no_retrieval_observed, egress={egress_txt}"
+    elif retrieval_vals == ["not_run"] and egress_vals == ["not_applicable"]:
+        eval_time_ctrl = "not_applicable (model-only host lane; no container agent)"
+    elif retrieval_vals:
+        eval_time_ctrl = (
+            f"unverifiable (retrieval_audit={','.join(retrieval_vals)}, egress={egress_txt})"
+        )
+    else:
+        eval_time_ctrl = "unassessed"
+
+    exposure_controls = {
+        "direct_exposure": direct_ctrl,
+        "derivative_exposure": derivative_ctrl,
+        "temporal_exposure": "unverifiable (no pre-cutoff training provenance attached)",
+        "distributional_exposure": "unassessed",
+        "evaluation_time_exposure": eval_time_ctrl,
+    }
+
+    # 4. Generation procedure vs output availability.
+    has_captured_harness = any(
+        snap.fields["harness_version"].value is not None for snap in snapshots
+    )
+    has_artifacts = any(bool(r.verifier_log_path or r.artifact_paths) for r in records)
+    if has_captured_harness and has_artifacts:
+        gen_prov = (
+            "pinned harness identity and output artifact references recorded "
+            "(outputs local/private)"
+        )
+    elif has_artifacts:
+        gen_prov = "output references recorded; generation procedure partially unverifiable"
+    else:
+        gen_prov = (
+            "unverifiable (only evidence summary rows present; "
+            "generation artifacts withheld/absent)"
+        )
+
+    return FourFieldDisclosure(
+        strata_and_uncertainty=strata_text,
+        harness_budget_and_resolution=harness_text,
+        exposure_controls=exposure_controls,
+        generation_provenance=gen_prov,
+    )
+
+
+def render_protocol_and_disclosure_markdown(
+    records: Sequence[EvidenceRecord],
+    summaries: Sequence[RunNativeScoreSummary] | None = None,
+) -> list[str]:
+    """Render protocol settings (or two-run field diff) and 4-field disclosure."""
+    snapshots = extract_run_protocol_snapshots(records)
+    if not snapshots:
+        return []
+    lines: list[str] = []
+    if len(snapshots) == 2:
+        left, right = snapshots
+        diffs = diff_run_protocol_snapshots(left, right)
+        lines.extend(
+            [
+                "## Protocol Configuration Comparison",
+                "",
+                f"Settings comparison only (`{left.run_id}` vs `{right.run_id}`); "
+                "two unknown values never compare equal, and no score delta is computed here.",
+                "",
+                f"| Field | EvalSpec path | `{_md_cell(left.run_id)}` (source) "
+                f"| `{_md_cell(right.run_id)}` (source) | Status |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+        )
+        for d in diffs:
+            ep = f"`{d.evalspec_path}`" if d.evalspec_path else "-"
+            lv = f"`{d.left_value}` ({d.left_source})" if d.left_value is not None else "unknown"
+            rv = f"`{d.right_value}` ({d.right_source})" if d.right_value is not None else "unknown"
+            lines.append(f"| `{d.field}` | {ep} | {_md_cell(lv)} | {_md_cell(rv)} | `{d.status}` |")
+        lines.append("")
+    else:
+        lines.extend(["## Protocol & Execution Settings", ""])
+        for snap in snapshots:
+            known_bits = [
+                f"{k}={v.value} ({v.source})" for k, v in snap.fields.items() if v.value is not None
+            ]
+            unknown_bits = [k for k, v in snap.fields.items() if v.value is None]
+            eo = snap.execution_outcomes
+            lines.append(
+                f"- **`{_md_cell(snap.run_id)}`**: "
+                + (", ".join(known_bits) if known_bits else "no known protocol fields")
+                + (f"; unknown: {', '.join(unknown_bits)}" if unknown_bits else "")
+            )
+            scored_empty_str = (
+                str(eo["scored_empty_responses"])
+                if eo["scored_empty_responses"] is not None
+                else "unknown"
+            )
+            lines.append(
+                f"  - Execution outcomes: unique_items={eo['unique_items']}, "
+                f"physical_calls={eo['physical_calls']}, scored_items={eo['scored_items']}, "
+                f"prelaunch_rejected={eo['prelaunch_rejected_slots']}, "
+                f"scored_empty={scored_empty_str}, "
+                f"parse_failures={eo['parse_failures']}, retries={eo['retries_observed']}, "
+                f"unobserved_calls={eo['unobserved_or_missing_calls']}"
+            )
+        lines.append("")
+
+    if len(snapshots) == 2:
+        for snap in snapshots:
+            eo = snap.execution_outcomes
+            scored_empty_str = (
+                str(eo["scored_empty_responses"])
+                if eo["scored_empty_responses"] is not None
+                else "unknown"
+            )
+            lines.append(
+                f"- Execution outcomes (`{_md_cell(snap.run_id)}`): "
+                f"unique_items={eo['unique_items']}, physical_calls={eo['physical_calls']}, "
+                f"scored_items={eo['scored_items']}, "
+                f"prelaunch_rejected={eo['prelaunch_rejected_slots']}, "
+                f"scored_empty={scored_empty_str}, "
+                f"parse_failures={eo['parse_failures']}, retries={eo['retries_observed']}, "
+                f"unobserved_calls={eo['unobserved_or_missing_calls']}"
+            )
+        lines.append("")
+
+    disclosure = build_four_field_disclosure(records, summaries)
+    lines.extend(
+        [
+            "## Evaluation Disclosure",
+            "",
+            f"- **Strata, sizes & uncertainty:** {disclosure.strata_and_uncertainty}",
+            "- **Harness, budget, attempts & resolution:** "
+            f"{disclosure.harness_budget_and_resolution}",
+            "- **Exposure controls:** "
+            + "; ".join(f"{k}={v}" for k, v in disclosure.exposure_controls.items()),
+            f"- **Generation provenance:** {disclosure.generation_provenance}",
+            f"- **Limitation:** {disclosure.non_certification_note}",
+            "",
+        ]
+    )
+    return lines
+
+
 __all__ = [
     "EvidenceShapeKind",
+    "FourFieldDisclosure",
     "PairedCoverageSummary",
     "PairedOutcomeBreakdown",
+    "ProtocolDiffStatus",
+    "ProtocolFieldDiff",
+    "ProtocolFieldValue",
+    "ProtocolSource",
     "RunNativeScoreSummary",
+    "RunProtocolSnapshot",
     "ScoreStatus",
     "ScoreUnit",
     "WholeSliceOutcome",
+    "build_four_field_disclosure",
     "build_paired_item_accounting",
+    "diff_run_protocol_snapshots",
+    "extract_run_protocol_snapshots",
     "format_native_score_line",
     "is_aggregate_evidence_record",
     "render_native_score_summary_markdown",
     "render_paired_accounting_markdown",
+    "render_protocol_and_disclosure_markdown",
     "require_per_instance_comparison_unit",
     "summarize_native_scores",
 ]

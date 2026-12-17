@@ -25,6 +25,7 @@ from bencheval.runtime_compare import (
 from bencheval.score_summary import (
     is_aggregate_evidence_record,
     render_native_score_summary_markdown,
+    render_protocol_and_disclosure_markdown,
     summarize_native_scores,
 )
 from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
@@ -366,6 +367,7 @@ def generate_evidence_report(
         ]
     )
     lines = summary_lines
+    lines.extend(render_protocol_and_disclosure_markdown(records, native_summaries))
     lines.extend(_control_plane_axes_section(records))
     lines.extend(
         [
