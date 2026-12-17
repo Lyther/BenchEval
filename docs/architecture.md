@@ -1243,7 +1243,7 @@ The September [research record](context/bfcl-mitigation-research.md) and [design
 
 ## 25. Score validity proposal
 
-**PROPOSED · 2026-12-17** · [Concept G-SV01–G-SV03](context/concept-zero.md#goals-non-goals-and-constraints) · [Implementation sequence](roadmap.md#current-roadmap)
+**IMPLEMENTED (`SV0`–`SV2`, 2026-12-17, `feat/score-validity`; `SV-R1`–`SV-R3` conditional)** · [Concept G-SV01–G-SV03](context/concept-zero.md#goals-non-goals-and-constraints) · [Implementation sequence](roadmap.md#current-roadmap)
 
 For existing results, start where an operator reads the score. Use the existing report and Run Detail, with an optional check against a copied proof. Show what a score measures before calculating any difference. Change how a future run captures settings only where the first slice demonstrates a missing fact. The local process, five executable benchmarks, native grading paths, access policy, proof format and release tiers stay as defined in §§1–23. The registration check below can proceed independently of the report.
 
