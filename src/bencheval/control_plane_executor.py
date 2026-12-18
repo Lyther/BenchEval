@@ -795,6 +795,19 @@ def _record_instance_failure(
 
     metadata = dict(error.adapter_metadata)
     metadata.setdefault("adapter_id", plan.adapter_id)
+    merged_artifacts: list[str] = []
+    for candidate in (
+        *extra_artifact_paths,
+        *error.artifact_paths,
+        *(
+            (metadata["harbor_official_result"],)
+            if isinstance(metadata.get("harbor_official_result"), str)
+            and metadata["harbor_official_result"]
+            else ()
+        ),
+    ):
+        if candidate not in merged_artifacts:
+            merged_artifacts.append(candidate)
 
     return EvidenceRecord(
         run_id=run_id,
@@ -807,7 +820,7 @@ def _record_instance_failure(
         cost_usd=error.cost_usd,
         latency_sec=error.latency_sec,
         failure_labels=[error.failure_label],
-        artifact_paths=list(extra_artifact_paths),
+        artifact_paths=merged_artifacts,
         verifier_log_path=rel_log,
         adapter_metadata=metadata,
         created_at=datetime.now(tz=UTC),
@@ -1485,6 +1498,7 @@ def _slice_slot_failure_error(
             cost_usd=error.cost_usd,
             latency_sec=error.latency_sec,
             adapter_metadata=meta,
+            artifact_paths=error.artifact_paths,
         )
     meta.setdefault("slice_latency_attribution", "attributed_to_first_slot")
     return AdapterFailureError(
@@ -1493,6 +1507,7 @@ def _slice_slot_failure_error(
         cost_usd=0.0,
         latency_sec=0.0,
         adapter_metadata=meta,
+        artifact_paths=error.artifact_paths,
     )
 
 

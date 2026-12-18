@@ -434,18 +434,28 @@ def is_dual_axis_comparison_drift(
     baseline: list[EvidenceRecord],
     current: list[EvidenceRecord],
 ) -> bool:
-    """Both model_id and runtime_id differ between baseline and current files."""
+    """Both model_id and actor (runtime_id/agent_id) differ between baseline and current files."""
     if not baseline or not current:
         return False
-    if not _control_plane_axes_complete(baseline) or not _control_plane_axes_complete(current):
+    all_rows = baseline + current
+    if not all(
+        r.benchmark_id
+        and r.slice_id
+        and r.adapter_id
+        and r.model_id
+        and not (r.runtime_id and r.agent_id)
+        for r in all_rows
+    ):
+        return False
+    if not any(r.runtime_id or r.agent_id for r in all_rows):
         return False
     models_b = {r.model_id for r in baseline}
     models_c = {r.model_id for r in current}
-    runtimes_b = {r.runtime_id for r in baseline}
-    runtimes_c = {r.runtime_id for r in current}
-    if len(models_b) != 1 or len(models_c) != 1 or len(runtimes_b) != 1 or len(runtimes_c) != 1:
+    actors_b = {(r.runtime_id, r.agent_id) for r in baseline}
+    actors_c = {(r.runtime_id, r.agent_id) for r in current}
+    if len(models_b) != 1 or len(models_c) != 1 or len(actors_b) != 1 or len(actors_c) != 1:
         return False
-    return models_b != models_c and runtimes_b != runtimes_c
+    return models_b != models_c and actors_b != actors_c
 
 
 def _fmt_runtime_cost(

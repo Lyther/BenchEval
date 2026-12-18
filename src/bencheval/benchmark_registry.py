@@ -258,7 +258,12 @@ def _fold_key(value: str) -> str:
 
 
 @lru_cache(maxsize=4)
-def _load_benchmark_catalog_cached(catalog_path_str: str) -> BenchmarkCatalog:
+def _load_benchmark_catalog_cached(
+    catalog_path_str: str,
+    mtime_ns: int,
+    size: int,
+) -> BenchmarkCatalog:
+    del mtime_ns, size
     catalog_path = Path(catalog_path_str)
     try:
         raw = yaml.safe_load(catalog_path.read_text(encoding="utf-8-sig"))
@@ -279,8 +284,13 @@ def clear_benchmark_catalog_cache() -> None:
 
 
 def load_benchmark_catalog(path: Path | None = None) -> BenchmarkCatalog:
-    catalog_path = (path or default_benchmarks_path()).resolve()
-    return _load_benchmark_catalog_cached(str(catalog_path))
+    catalog_path = path or default_benchmarks_path()
+    try:
+        resolved = catalog_path.resolve()
+        st = resolved.stat()
+    except OSError as e:
+        raise BenchEvalError(f"cannot read benchmark catalog {catalog_path}: {e}") from e
+    return _load_benchmark_catalog_cached(str(resolved), st.st_mtime_ns, st.st_size)
 
 
 def execution_support_label(entry: BenchmarkEntry) -> str:

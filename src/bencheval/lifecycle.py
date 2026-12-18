@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import signal
 import stat
 import subprocess
+import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 _STDLIB_SUBPROCESS_RUN = subprocess.run
+
+SubprocessGroupObserver = Callable[[Literal["start", "end"], int], None]
+_OBSERVER_LOCK = threading.Lock()
+_SUBPROCESS_GROUP_OBSERVERS: list[SubprocessGroupObserver] = []
 
 CleanupPolicy = Literal["never", "on-success", "always"]
 RunMode = Literal["batch", "single"]
@@ -79,7 +85,7 @@ def cleanup_transient_artifacts(
     )
 
 
-def _group_alive(pgid: int) -> bool:
+def process_group_alive(pgid: int) -> bool:
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -87,6 +93,32 @@ def _group_alive(pgid: int) -> bool:
     except PermissionError:
         return True
     return True
+
+
+_group_alive = process_group_alive
+
+
+@contextlib.contextmanager
+def observe_subprocess_groups(observer: SubprocessGroupObserver) -> Iterator[None]:
+    """Register a callback notified on bounded subprocess-group start and end."""
+    with _OBSERVER_LOCK:
+        _SUBPROCESS_GROUP_OBSERVERS.append(observer)
+    try:
+        yield
+    finally:
+        with _OBSERVER_LOCK:
+            try:
+                _SUBPROCESS_GROUP_OBSERVERS.remove(observer)
+            except ValueError:
+                pass
+
+
+def _notify_subprocess_group(event: Literal["start", "end"], pgid: int) -> None:
+    with _OBSERVER_LOCK:
+        observers = tuple(_SUBPROCESS_GROUP_OBSERVERS)
+    for observer in observers:
+        with contextlib.suppress(OSError, RuntimeError):
+            observer(event, pgid)
 
 
 def _terminate_process_group(proc: subprocess.Popen[bytes], *, grace_sec: float) -> None:
@@ -164,6 +196,7 @@ def run_bounded_subprocess_group(
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
+    _notify_subprocess_group("start", proc.pid)
     try:
         stdout_b, stderr_b = proc.communicate(timeout=timeout_sec)
     except subprocess.TimeoutExpired as exc:
@@ -178,6 +211,15 @@ def run_bounded_subprocess_group(
             output=out_b.decode("utf-8", errors="replace"),
             stderr=err_b.decode("utf-8", errors="replace"),
         ) from exc
+    except BaseException:
+        _terminate_process_group(proc, grace_sec=grace_sec)
+        try:
+            proc.communicate(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            pass
+        raise
+    finally:
+        _notify_subprocess_group("end", proc.pid)
     return subprocess.CompletedProcess(
         args=list(command),
         returncode=proc.returncode,

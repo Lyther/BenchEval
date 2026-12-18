@@ -415,8 +415,23 @@ def run_builder_page() -> None:
 def _format_operational_summary(op: OperationalSummaryDTO | None) -> str:
     if op is None:
         return "No evidence records loaded."
+    if op.attempt_conflict_tasks or op.pass_count is None or op.eligible_count is None:
+        tasks = ", ".join(op.attempt_conflict_tasks) if op.attempt_conflict_tasks else "unknown"
+        headline = f"conflicting duplicate attempts ({tasks}); score totals suppressed"
+    elif op.pass_unit_label == "all_correct_categories":
+        headline = (
+            f"all-correct categories {op.pass_count}/{op.eligible_count} eligible "
+            f"({op.invalid_count} invalid)"
+        )
+    elif op.pass_unit_label == "whole_slices":
+        headline = (
+            f"whole-slice pass {op.pass_count}/{op.eligible_count} eligible "
+            f"({op.invalid_count} invalid)"
+        )
+    else:
+        headline = f"pass {op.pass_count}/{op.eligible_count} eligible ({op.invalid_count} invalid)"
     parts = [
-        f"pass {op.pass_count}/{op.eligible_count} eligible ({op.invalid_count} invalid)",
+        headline,
         f"latency {op.total_latency_sec:.1f}s",
     ]
     if op.phase_timings_sec:
@@ -548,14 +563,22 @@ def _detail_expansion() -> None:
                 detail = OPS.run_detail(str(detail_run_id.value or ""))
                 op = detail.operational_summary
                 conflicts = op.dual_outcome_conflict_count if op is not None else 0
-                conflict_badge.text = (
-                    f"{conflicts} runtime error with verifier pass"
-                    if conflicts
-                    else "0 outcome conflicts"
+                dup_conflicts = len(op.attempt_conflict_tasks) if op is not None else 0
+                if dup_conflicts and conflicts:
+                    conflict_badge.text = (
+                        f"{dup_conflicts} duplicate attempt conflict(s); "
+                        f"{conflicts} runtime error with verifier pass"
+                    )
+                elif dup_conflicts:
+                    conflict_badge.text = f"{dup_conflicts} duplicate attempt conflict(s)"
+                elif conflicts:
+                    conflict_badge.text = f"{conflicts} runtime error with verifier pass"
+                else:
+                    conflict_badge.text = "0 outcome conflicts"
+                badge_color = (
+                    "warning" if (conflicts or dup_conflicts) else ("positive" if op else "grey")
                 )
-                conflict_badge.props(
-                    f"color={'warning' if conflicts else 'positive' if op else 'grey'}"
-                )
+                conflict_badge.props(f"color={badge_color}")
                 conflict_badge.update()
                 native_lines = [
                     s.summary_line for s in detail.native_score_summaries if s.summary_line

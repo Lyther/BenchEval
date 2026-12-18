@@ -41,8 +41,27 @@ def load_runtime_profile(path: Path | str) -> RuntimeProfile:
         raise BenchEvalError(f"{p.name}: {e}") from e
 
 
+def _dir_yaml_signature(d: Path) -> tuple[tuple[str, int, int], ...]:
+    if not d.is_dir():
+        return ()
+    sig: list[tuple[str, int, int]] = []
+    for entry in sorted(d.iterdir()):
+        if not entry.is_file() or entry.suffix.lower() not in (".yaml", ".yml"):
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        sig.append((entry.name, st.st_mtime_ns, st.st_size))
+    return tuple(sig)
+
+
 @lru_cache(maxsize=4)
-def _load_runtime_catalog_cached(dir_path_str: str) -> RuntimeCatalog:
+def _load_runtime_catalog_cached(
+    dir_path_str: str,
+    entries_sig: tuple[tuple[str, int, int], ...],
+) -> RuntimeCatalog:
+    del entries_sig
     d = Path(dir_path_str)
     if not d.is_dir():
         raise BenchEvalError(f"runtime profiles directory not found: {d}")
@@ -70,8 +89,8 @@ def clear_runtime_catalog_cache() -> None:
 
 def load_runtime_catalog(dir_path: Path | str | None = None) -> RuntimeCatalog:
     """Load every ``*.yaml`` runtime profile under ``dir_path`` (default config/runtimes)."""
-    d = Path(dir_path) if dir_path is not None else default_runtimes_dir()
-    return _load_runtime_catalog_cached(str(d.resolve()))
+    d = (Path(dir_path) if dir_path is not None else default_runtimes_dir()).resolve()
+    return _load_runtime_catalog_cached(str(d), _dir_yaml_signature(d))
 
 
 __all__ = [

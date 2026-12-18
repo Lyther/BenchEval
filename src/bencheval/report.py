@@ -231,10 +231,10 @@ def generate_evidence_report(
             ],
         )
 
-    pop = (
-        prepared
-        if prepared is not None
-        else prepare_evidence_population(records, scope_by_config=True)
+    pop = prepare_evidence_population(
+        prepared if prepared is not None else records,
+        scope_by_config=True,
+        allow_conflicts=False,
     )
     if not pop.records:
         return "\n".join(
@@ -494,10 +494,10 @@ def generate_runtime_comparison_panel(
     prepared: PreparedEvidencePopulation | None = None,
 ) -> str | None:
     """Pairwise runtime panels when evidence has multiple runtimes on one benchmark/slice."""
-    pop = (
-        prepared
-        if prepared is not None
-        else prepare_evidence_population(records, scope_by_config=True)
+    pop = prepare_evidence_population(
+        prepared if prepared is not None else records,
+        scope_by_config=True,
+        allow_conflicts=False,
     )
     deduped = list(pop.records)
     if not is_runtime_comparison_evidence(deduped):

@@ -47,6 +47,7 @@ from bencheval.benchmark_registry import (
     execution_support_label,
     load_benchmark_catalog,
 )
+from bencheval.config_cache import clear_config_loader_caches
 from bencheval.control_plane_executor import diagnostic_capable_benchmark, execute_control_plane_run
 from bencheval.doctor import run_doctor, run_native_doctor, run_pilot_doctor, run_plan_doctor
 from bencheval.domain import RunPlan
@@ -181,28 +182,56 @@ def _build_operational_summary(
 ) -> OperationalSummaryDTO | None:
     if not records:
         return None
-    pop = (
-        prepared
-        if prepared is not None
-        else prepare_evidence_population(records, scope_by_config=True, allow_conflicts=True)
+    pop = prepare_evidence_population(
+        prepared if prepared is not None else records,
+        scope_by_config=True,
+        allow_conflicts=True,
     )
+    if pop.conflicts:
+        raw_rows = list(pop.raw_records)
+        conflict_count = sum(
+            1
+            for row in raw_rows
+            if extract_record_diagnostics(row).dual_outcome_conflict is not None
+        )
+        est = estimate_records_cost(raw_rows, pricing_sheet)
+        return OperationalSummaryDTO(
+            pass_count=None,
+            eligible_count=None,
+            invalid_count=None,
+            pass_unit_label="items",
+            attempt_conflict_tasks=pop.conflicts,
+            dual_outcome_conflict_count=conflict_count,
+            total_latency_sec=round(sum(row.latency_sec for row in raw_rows), 3),
+            phase_timings_sec=aggregate_phase_timings(raw_rows),
+            pass_hat_k={},
+            total_tokens=est.total_tokens,
+            unattributed_tokens=est.unattributed_tokens,
+            estimated_cost_usd=est.estimated_usd,
+            estimated_cost_basis=est.basis,
+            pricing_version=est.pricing_version,
+        )
     deduped = list(pop.records)
     eligible = list(pop.eligible_records)
     conflict_count = sum(
         1 for row in deduped if extract_record_diagnostics(row).dual_outcome_conflict is not None
     )
     est = estimate_records_cost(deduped, pricing_sheet)
-    if pop.conflicts:
-        pass_hat: dict[int, float] = {}
-    else:
-        pass_hat = {
-            k: round(val, 6)
-            for k, (val, _) in sorted(aggregate_pass_hat_k(deduped, prepared=pop).items())
-        }
+    pass_hat = {
+        k: round(val, 6)
+        for k, (val, _) in sorted(aggregate_pass_hat_k(deduped, prepared=pop).items())
+    }
+    unit_label: Literal["items", "all_correct_categories", "whole_slices"] = (
+        "all_correct_categories"
+        if pop.all_bfcl_category
+        else ("whole_slices" if pop.all_aggregate_slice else "items")
+    )
     return OperationalSummaryDTO(
         pass_count=sum(1 for row in eligible if row.primary_pass),
         eligible_count=len(eligible),
         invalid_count=len(deduped) - len(eligible),
+        pass_unit_label=unit_label,
+        attempt_conflict_tasks=(),
         dual_outcome_conflict_count=conflict_count,
         total_latency_sec=round(sum(row.latency_sec for row in deduped), 3),
         phase_timings_sec=aggregate_phase_timings(deduped),
@@ -574,6 +603,7 @@ class OperatorOperations:
     """Small application facade; it owns composition, never benchmark semantics."""
 
     def catalog(self) -> CatalogSnapshotDTO:
+        clear_config_loader_caches()
         benchmarks = load_benchmark_catalog().benchmarks
         items: list[CatalogItemDTO] = []
         for entry in benchmarks:
@@ -686,6 +716,7 @@ class OperatorOperations:
         return CatalogPageDTO(items=page, source_revision=source, next_cursor=next_cursor)
 
     def plan(self, request: PlanRequestDTO) -> PlanPreviewDTO:
+        clear_config_loader_caches()
         benchmark, plan = self._resolve_plan(request)
         fingerprint = _plan_fingerprint(plan, request)
         executable = benchmark.executable
@@ -760,6 +791,7 @@ class OperatorOperations:
 
     def preflight(self, request: PlanRequestDTO) -> DoctorViewDTO:
         """Preflight exactly the plan `plan` resolves for this request."""
+        clear_config_loader_caches()
         _, plan = self._resolve_plan(request)
         report = run_plan_doctor(plan)
         return DoctorViewDTO(

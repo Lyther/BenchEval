@@ -82,7 +82,8 @@ def _instance_ids_for_manifest(manifest: SliceManifest, slice_yaml_path: Path) -
 
 
 @lru_cache(maxsize=64)
-def _load_slice_manifest_cached(path_str: str) -> SliceManifest:
+def _load_slice_manifest_cached(path_str: str, mtime_ns: int, size: int) -> SliceManifest:
+    del mtime_ns, size
     p = Path(path_str)
     try:
         raw = yaml.safe_load(p.read_text(encoding="utf-8-sig"))
@@ -111,7 +112,13 @@ def clear_slice_manifest_cache() -> None:
 
 def load_slice_manifest(path: Path | str) -> SliceManifest:
     """Load and validate a typed slice manifest YAML."""
-    return _load_slice_manifest_cached(str(Path(path).resolve()))
+    p = Path(path)
+    try:
+        resolved = p.resolve()
+        st = resolved.stat()
+    except OSError as e:
+        raise BenchEvalError(f"cannot read slice manifest {p}: {e}") from e
+    return _load_slice_manifest_cached(str(resolved), st.st_mtime_ns, st.st_size)
 
 
 def slice_instance_ids(manifest: SliceManifest, slice_yaml_path: Path | str) -> tuple[str, ...]:

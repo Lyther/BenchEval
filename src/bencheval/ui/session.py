@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import multiprocessing
 import os
@@ -13,31 +14,50 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from multiprocessing.connection import Connection
 from multiprocessing.connection import wait as wait_connections
+from typing import Literal
 
 from bencheval.application.dto import PlanRequestDTO, RunExecutionDTO
 from bencheval.application.operations import OperatorOperations
 from bencheval.exceptions import BenchEvalError
 from bencheval.ids import new_run_id
+from bencheval.lifecycle import observe_subprocess_groups, process_group_alive
 from bencheval.redaction import env_secret_values, redact_string
 
 
+class _WorkerTerminated(BaseException):
+    """Raised on SIGTERM so bounded child process groups unwind cleanly."""
+
+
 def _run_worker(request_json: str, fingerprint: str, run_id: str, sender: Connection) -> None:
+    def _handle_sigterm(_signum: int, _frame: object) -> None:
+        raise _WorkerTerminated("cancelled")
+
+    def _notify_child_group(event: Literal["start", "end"], pgid: int) -> None:
+        frame = "child_group_started" if event == "start" else "child_group_ended"
+        with contextlib.suppress(BrokenPipeError, OSError):
+            sender.send(json.dumps({"event": frame, "pgid": pgid}))
+
     try:
         if hasattr(os, "setsid"):
             os.setsid()
+        signal.signal(signal.SIGTERM, _handle_sigterm)
         sender.send(json.dumps({"event": "ready"}))
-        result = OperatorOperations().start(
-            PlanRequestDTO.model_validate_json(request_json),
-            expected_fingerprint=fingerprint,
-            run_id=run_id,
-        )
+        with observe_subprocess_groups(_notify_child_group):
+            result = OperatorOperations().start(
+                PlanRequestDTO.model_validate_json(request_json),
+                expected_fingerprint=fingerprint,
+                run_id=run_id,
+            )
         sender.send(json.dumps({"ok": True, "value": result.model_dump(mode="json")}))
+    except _WorkerTerminated:
+        return
     except BaseException as exc:
         message = redact_string(
             str(exc).splitlines()[0][:500],
             extra_secrets=env_secret_values(),
         )
-        sender.send(json.dumps({"ok": False, "error": message}))
+        with contextlib.suppress(BrokenPipeError, OSError):
+            sender.send(json.dumps({"ok": False, "error": message}))
     finally:
         sender.close()
 
@@ -58,6 +78,7 @@ class RunSessionController:
         self._lock = threading.Lock()
         self._process: multiprocessing.Process | None = None
         self._process_group_id: int | None = None
+        self._child_group_ids: set[int] = set()
         self._receiver: Connection | None = None
         self._state = "idle"
         self._started_at: str | None = None
@@ -82,6 +103,7 @@ class RunSessionController:
             sender.close()
             self._process = process
             self._process_group_id = None
+            self._child_group_ids = set()
             self._receiver = receiver
             self._state = "running"
             self._started_at = datetime.now(tz=UTC).isoformat()
@@ -100,7 +122,7 @@ class RunSessionController:
             self._refresh_locked()
             process = self._process
             process_exited = process is None or self._process_exited_without_reaping(process)
-            if process_exited and self._process_group_id is None:
+            if process_exited and self._process_group_id is None and not self._child_group_ids:
                 return self._view_locked()
             cleanup_error = None
             try:
@@ -122,7 +144,6 @@ class RunSessionController:
         process: multiprocessing.Process | None,
     ) -> str | None:
         group_id = self._process_group_id
-        group_signalled = False
         cleanup_errors: list[str] = []
         if (
             group_id is None
@@ -134,38 +155,50 @@ class RunSessionController:
             # setsid-created group. A pre-setsid worker has no matching group,
             # so killpg fails without signalling the console's own group.
             group_id = process.pid
-        if group_id is not None and hasattr(os, "killpg"):
-            try:
-                os.killpg(group_id, signal.SIGTERM)
-                group_signalled = True
-            except OSError as exc:
-                if not isinstance(exc, ProcessLookupError):
-                    cleanup_errors.append(f"SIGTERM {type(exc).__name__}: {exc}")
-        if not group_signalled and process is not None and process.is_alive():
+        target_groups: list[int] = []
+        if group_id is not None:
+            target_groups.append(group_id)
+        for child_pgid in sorted(self._child_group_ids):
+            if child_pgid not in target_groups:
+                target_groups.append(child_pgid)
+
+        signalled_groups: list[int] = []
+        if hasattr(os, "killpg"):
+            for gid in target_groups:
+                try:
+                    os.killpg(gid, signal.SIGTERM)
+                    signalled_groups.append(gid)
+                except OSError as exc:
+                    if not isinstance(exc, ProcessLookupError):
+                        cleanup_errors.append(f"SIGTERM {type(exc).__name__}: {exc}")
+        worker_group_signalled = group_id is not None and group_id in signalled_groups
+        if not worker_group_signalled and process is not None and process.is_alive():
             process.terminate()
         grace_deadline = time.monotonic() + 2
-        if group_signalled:
+        if signalled_groups:
             if process is not None:
                 # Waiting on the sentinel observes exit without waitpid. Keep
                 # the leader unreaped so its PID/PGID cannot be reused before
                 # the final group signal.
                 wait_connections([process.sentinel], timeout=2)
-            remaining = grace_deadline - time.monotonic()
-            if remaining > 0:
-                time.sleep(remaining)
+            while time.monotonic() < grace_deadline:
+                if not any(process_group_alive(gid) for gid in signalled_groups):
+                    break
+                time.sleep(0.05)
         elif process is not None:
             process.join(timeout=2)
-        if group_signalled and group_id is not None:
+        for gid in signalled_groups:
             try:
-                os.killpg(group_id, signal.SIGKILL)
+                os.killpg(gid, signal.SIGKILL)
             except OSError as exc:
                 if not isinstance(exc, ProcessLookupError):
                     cleanup_errors.append(f"SIGKILL {type(exc).__name__}: {exc}")
-        elif process is not None and process.is_alive():
+        if not worker_group_signalled and process is not None and process.is_alive():
             process.kill()
         if process is not None:
             process.join(timeout=2)
         self._process_group_id = None
+        self._child_group_ids.clear()
         return "; ".join(cleanup_errors) or None
 
     def _refresh_locked(self) -> None:
@@ -177,6 +210,16 @@ class RunSessionController:
                 if payload.get("event") == "ready":
                     if self._process is not None:
                         self._process_group_id = self._process.pid
+                    continue
+                if payload.get("event") == "child_group_started":
+                    pgid = payload.get("pgid")
+                    if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 0:
+                        self._child_group_ids.add(pgid)
+                    continue
+                if payload.get("event") == "child_group_ended":
+                    pgid = payload.get("pgid")
+                    if isinstance(pgid, int) and not isinstance(pgid, bool):
+                        self._child_group_ids.discard(pgid)
                     continue
                 if payload.get("ok") is True:
                     result = RunExecutionDTO.model_validate(payload["value"])
@@ -205,7 +248,7 @@ class RunSessionController:
             self._receiver = None
         if self._process is not None and self._process_exited_without_reaping(self._process):
             cleanup_error = None
-            if self._process_group_id is not None:
+            if self._process_group_id is not None or self._child_group_ids:
                 cleanup_error = self._stop_owned_process_locked(self._process)
             else:
                 self._process.join(timeout=0)
