@@ -318,22 +318,39 @@ def test_cli_register_allows_missing_with_dev_flag(tmp_path: Path) -> None:
 
 
 def test_preflight_only_mode_exits_zero_without_incrementing_failed(tmp_path: Path) -> None:
+    import sys
+
     repo_root = Path(__file__).resolve().parents[2]
     for rel in ("scripts/run-live-pilot-matrix.sh", "config/models.yaml"):
         dest = tmp_path / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(repo_root / rel, dest)
+    write_preflight = repo_root / "scripts" / "write_preflight.py"
+    has_writer = write_preflight.is_file()
+    if has_writer:
+        shutil.copyfile(write_preflight, tmp_path / "scripts" / "write_preflight.py")
 
     shim_dir = tmp_path / "bin"
     shim_dir.mkdir()
     audit_log = tmp_path / "uv_calls.log"
     uv_shim = shim_dir / "uv"
+    py_exe = sys.executable
+    preflight_action = (
+        f'exec "{py_exe}" "${{@:4}}"'
+        if has_writer
+        else (
+            'out=""; prev=""; for arg in "$@"; do '
+            'if [[ "$prev" == "--output" ]]; then out="$arg"; break; fi; '
+            'prev="$arg"; done; '
+            'mkdir -p "$(dirname "$out")" && printf \'{"ok":false}\\n\' > "$out"; exit 0'
+        )
+    )
     uv_shim.write_text(
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
         'case "$*" in\n'
         '  "run --no-sync bencheval doctor "*) echo doctor >> "$AUDIT_LOG"; exit 1 ;;\n'
-        '  *write_preflight.py*) echo preflight >> "$AUDIT_LOG"; exit 0 ;;\n'
+        f'  *write_preflight.py*) echo preflight >> "$AUDIT_LOG"; {preflight_action} ;;\n'
         '  "run --no-sync bencheval run "*) echo "launch $*" >> "$AUDIT_LOG"; exit 77 ;;\n'
         '  *) echo "unexpected $*" >> "$AUDIT_LOG"; exit 77 ;;\n'
         "esac\n",
@@ -360,3 +377,4 @@ def test_preflight_only_mode_exits_zero_without_incrementing_failed(tmp_path: Pa
     assert "preflight-only" in (proc.stdout + proc.stderr).lower()
     recorded = audit_log.read_text(encoding="utf-8").splitlines()
     assert recorded == ["doctor", "preflight", "doctor", "preflight"]
+    assert len(list((tmp_path / "results" / "preflight").glob("*.json"))) == 2

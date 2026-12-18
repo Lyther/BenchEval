@@ -161,7 +161,12 @@ start_anthropic_role_shim() {
 preflight() {
   local out="$1"
   shift
-  uv run --no-sync python "${SCRIPT_DIR}/write_preflight.py" --output "${out}" "$@"
+  rm -f -- "${out}"
+  if ! uv run --no-sync python "${SCRIPT_DIR}/write_preflight.py" --output "${out}" "$@" || [[ ! -s ${out} ]]; then
+    printf 'error: failed to persist negative preflight evidence to %s\n' "${out}" >&2
+    FAILED=$((FAILED + 1))
+    return 1
+  fi
   BLOCKED=$((BLOCKED + 1))
 }
 
