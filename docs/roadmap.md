@@ -2,7 +2,7 @@
 
 Status: ACCEPTED
 Source architecture: [docs/architecture.md](architecture.md)
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 
 This document tracks BenchEval's shipped baseline, live proof ledger, retained offline acceptance cases, and executable work phases. Completed historical milestones (`X0`–`X5`, `CF1`–`CF3`, `SEC1`, `M-OC1`, `SV0`–`SV2`, Round 8 + `C1`/`C2`) live in git history.
 
@@ -43,10 +43,10 @@ Five private proofs on `dev-box-cpu` (`BenchEval-r5/results/proofs/sha256/`) ser
 **Objective:** Land verified Round 9–10 fixes onto `main` and close the two remaining `SV` operational items at near-zero spend (`< $0.20`).
 **Exit gate:** `main` passes `make check-production-v1` with Rounds 9–10 merged; one post-`SV2.1` 2-sample HLE `private_proof_v1` is exported and verified via `proof explain`; offline GPQA `proof explain` passes synthetic contracts and retained proof `sha256:a8f17d90...`.
 
-- [ ] `SV-Close.1` Land `fix/round9-remediation` and reconcile Dependabot CI branch
-  - Files: branch merge into `main`; `.github/workflows/` (`origin/dependabot/github_actions/github-actions-33fc1cad45`).
-  - Scope: Push and merge `fix/round9-remediation` (`c9206d8`) once owner approves PR; review and merge or close the GitHub Actions Dependabot bump; do not include untracked `docs/deliverables/`.
-  - Dependencies: Owner push/PR authorization.
+- [ ] `SV-Close.1` Land `fix/round9-remediation` and reconcile Dependabot PR `#28`
+  - Files: branch merge into `main`; `.github/workflows/` (`origin/dependabot/github_actions/github-actions-33fc1cad45`, open PR `#28`).
+  - Scope: Push `fix/round9-remediation` (`c9206d8`) and open its PR into `main` per `USER_DECISION C1` (`2026-12-19`); review and merge or close open Dependabot PR `#28`; keep untracked `docs/deliverables/` excluded.
+  - Dependencies: Owner `C1` execution go-ahead after doc review.
   - Acceptance evidence: GitHub CI green on `main` (including `uv audit` and `make check-production-v1`).
 
 - [ ] `SV-Close.2` Align HLE smoke judge route and capture post-`SV2.1` live proof
@@ -68,21 +68,21 @@ Five private proofs on `dev-box-cpu` (`BenchEval-r5/results/proofs/sha256/`) ser
 **Objective:** Land non-mutating external item-quality overlays (`ADR-SV-03`) and turn the already-paid `dev-box-cpu` 8+ model `ap1_tier1` corpus into reconciled, score-validity-compliant evidence at `$0` API spend.
 **Exit gate:** `item_audit.py` and `config/audits/` pass unit, non-mutation, and wheel-bundle checks; `report`/`compare`/`proof explain` render separate item-quality sensitivity sections; reconciled `ap1_tier1` multi-model findings are recorded under `docs/context/`.
 
-- [ ] `SV-R1.1` Add `item_audit.py`, pinned `config/audits/` manifests, and wheel packaging
-  - Files: `src/bencheval/item_audit.py` (new), `config/audits/hle-verified-v1.yaml` (new), `config/audits/gpqa-diamond-clean-v1.yaml` (new), `config/audits/cybermetric-500-audit-v1.yaml` (new), `pyproject.toml`, `scripts/export-config-bundle.sh`, `tests/specs/test_item_audit_contracts.py` (new).
-  - Scope: Implement frozen `ItemAuditManifest` (`item_audit_v1`) enforcing `benchmark_id` and `source_dataset_sha256` match against catalog pins; bundle `config/audits` in `pyproject.toml` `[tool.hatch.build.targets.wheel.force-include]` and `scripts/export-config-bundle.sh`. Populate pinned manifests from `HLE-Verified` (`arXiv:2602.13964`), `GPQA-Diamond-Clean` (Zenodo `10.5281/zenodo.21613590`) + Epoch AI defect flags, and CyberMetric deterministic exclusions. Do not modify any scoring adapter or `EvidenceRecord` schema.
+- [ ] `SV-R1.1` Add `item_audit.py`, tiered `config/audits/` manifests, and wheel packaging (`USER_DECISION A1`)
+  - Files: `src/bencheval/item_audit.py` (new), `config/audits/hle-verified-v1.yaml` (new), `config/audits/cybermetric-500-structural-v1.yaml` (new), `pyproject.toml`, `scripts/export-config-bundle.sh`, `tests/specs/test_item_audit_contracts.py` (new).
+  - Scope: Implement frozen `ItemAuditManifest` (`item_audit_v1`) with `AuditEvidenceTier` (`peer_reviewed_revision`, `deterministic_structural`, `external_unverified`) enforcing `benchmark_id` and `source_dataset_sha256` match against catalog pins; bundle `config/audits` in `pyproject.toml` `[tool.hatch.build.targets.wheel.force-include]` and `scripts/export-config-bundle.sh`. Ship **only** `hle-verified-v1.yaml` (`arXiv:2602.13964` v4, `peer_reviewed_revision`) and `cybermetric-500-structural-v1.yaml` (`deterministic_structural`, 7 self-referential items + `cybermetric-33f7c21cab97aaa0`); exclude `GPQA-Diamond-Clean` from `config/audits/` and support local cross-checks via `--audit-file <path.yaml>` forced/validated as `external_unverified`. Do not modify any scoring adapter or `EvidenceRecord` schema.
   - Dependencies: `SV-Close.1`.
-  - Acceptance evidence: Contract tests pass for valid matching, hash-mismatch fail-closed refusal, non-mutation of `EvidenceRecord`/`NativeScoreSummary`/`private_proof_v1`, and wheel/bundle lookup via `BENCHEVAL_HOME`.
+  - Acceptance evidence: Contract tests pass for valid matching, `evidence_tier` enforcement, hash-mismatch fail-closed refusal, non-mutation of `EvidenceRecord`/`NativeScoreSummary`/`private_proof_v1`, and wheel/bundle lookup via `BENCHEVAL_HOME`.
 
-- [ ] `SV-R1.2` Wire `--audit` overlays into `report`, `compare`, `proof explain`, and Console
+- [ ] `SV-R1.2` Wire `--audit` and `--audit-file` overlays into `report`, `compare`, `proof explain`, and Console
   - Files: `src/bencheval/score_summary.py`, `src/bencheval/report.py`, `src/bencheval/proof_bundle.py`, `src/bencheval/cli.py`, `src/bencheval/application/dto.py`, `src/bencheval/application/operations.py`, `src/bencheval/ui/pages.py`, `tests/test_report.py`, `tests/test_operator_console.py`.
-  - Scope: Add optional `--audit <audit_id>` (plus dataset-hash-matched separate disclosure) rendering `## External Item-Quality Sensitivity` (`clean` / `revised` / `defective` / `uncertain` item counts and stratum accuracies) strictly below native score summaries. Preserve `Q-02` non-mutation invariant.
+  - Scope: Add optional `--audit <bundled_audit_id>` and CLI `--audit-file <path.yaml>` (restricting Console selectors to bundled `config/audits/` manifests) rendering `## External Item-Quality Sensitivity` (`clean` / `revised` / `defective` / `uncertain` item counts and stratum accuracies) strictly below native score summaries. Display an explicit unverified-source warning banner for `external_unverified` files and block them from populating VAW Layer 3 (`USER_DECISION A1`). Preserve `Q-02` non-mutation invariant.
   - Dependencies: `SV-R1.1`, `SV-Close.3`.
-  - Acceptance evidence: `bencheval report`, `bencheval compare`, `bencheval proof explain --audit`, and Console Run Detail / Proofs render native scores identically with or without `--audit`, and fail closed on unknown or mismatched audit IDs.
+  - Acceptance evidence: `bencheval report`, `bencheval compare`, `bencheval proof explain --audit` / `--audit-file`, and Console Run Detail / Proofs render native scores identically with or without overlays, fail closed on unknown or mismatched audit IDs/hashes, and stamp unverified banners on `--audit-file` outputs.
 
 - [ ] `SV-R1.3` Zero-spend offline reanalysis of retained `dev-box-cpu` `ap1_tier1` corpus
   - Files: `docs/context/anti-pollution-evaluation-results-20261207.md` (or companion `docs/context/ap1-tier1-reanalysis-202612.md`), local gitignored `.archify/` EN/ZH explainers (`< 500 KB` each).
-  - Scope: Reanalyze retained `~/BenchEval-ap1/results/ap1_tier1/` outputs on `dev-box-cpu` (8+ models across HLE-50 `8k` vs `65k` + dual-judge `gpt-6.1-sol`/`gpt-6.2-astra`, GPQA-198, CyberMetric-500, BFCL 3 tracks, and `deepseek-v4.1-flash` vs `1214`) through `SV0`–`SV2` + `SV-R1` overlays at `$0` API spend, separating native scores, Horowitz-Manski bounds, truncation counts, and external audit strata.
+  - Scope: Reanalyze retained `~/BenchEval-ap1/results/ap1_tier1/` outputs on `dev-box-cpu` (8+ models across HLE-50 `8k` vs `65k` + dual-judge `gpt-6.1-sol`/`gpt-6.2-astra`, GPQA-198, CyberMetric-500, BFCL 3 tracks, and `deepseek-v4.1-flash` vs `1214`) through `SV0`–`SV2` + bundled `hle-verified-v1` and `cybermetric-500-structural-v1` overlays at `$0` API spend. Report `GPQA-Diamond-Clean` strictly as an explicitly labeled `external_unverified` cross-check arm alongside Epoch AI's manual audit context (~2–3 invalid items), and stamp historical runs lacking `finish_reason` as `truncation_observability="unmeasured"` alongside separate proxy cap/empty counts (`USER_DECISION A1 + B1`).
   - Dependencies: `SV-R1.2`.
   - Acceptance evidence: Reproducible offline recount script produces reconciled tables matching retained JSONL/proof hashes with `$0` model spend; refreshed EN/ZH `.archify/` HTML files verify `< 500 KB`.
 
@@ -99,11 +99,11 @@ Five private proofs on `dev-box-cpu` (`BenchEval-r5/results/proofs/sha256/`) ser
   - Dependencies: `SV-Close.1`.
   - Acceptance evidence: Hypothesis property tests prove `hm_lo == mono_lo <= mono_hi <= hm_hi`, `m_hard == 0` reproduces Horowitz-Manski identically, and `m_hard + m_exo == 0` collapses both intervals to point estimates.
 
-- [ ] `VAW.2` Implement 4-layer Variance Attribution Waterfall across `score_summary`, `report`, comparators, and Console
-  - Files: `src/bencheval/score_summary.py`, `src/bencheval/report.py`, `src/bencheval/evidence_compare.py`, `src/bencheval/model_compare.py`, `src/bencheval/runtime_compare.py`, `src/bencheval/product_compare.py`, `src/bencheval/application/dto.py`, `src/bencheval/application/operations.py`, `src/bencheval/ui/pages.py`, `tests/specs/test_score_validity_contracts.py`.
-  - Scope: Add `classify_protocol_cliff()`, `SingleRunErrorWaterfall`, and `PairedVarianceWaterfall` per [architecture.md §4](architecture.md#four-layer-variance-attribution-waterfall-proposed-phase-2--vaw2); promote `truncated_at_cap_count` and `format_extraction_miss_count` to top-line diagnostics; render the 4-layer waterfall in Markdown/JSON reports, comparison artifacts, and Console Compare. Never drop or override native scores or `ADR-SV-02` unit refusals.
+- [ ] `VAW.2` Implement native `finish_reason` capture and 4-layer Variance Attribution Waterfall (`USER_DECISION A1 + B1`)
+  - Files: `src/bencheval/cybermetric_adapter.py`, `src/bencheval/score_summary.py`, `src/bencheval/report.py`, `src/bencheval/evidence_compare.py`, `src/bencheval/model_compare.py`, `src/bencheval/runtime_compare.py`, `src/bencheval/product_compare.py`, `src/bencheval/application/dto.py`, `src/bencheval/application/operations.py`, `src/bencheval/ui/pages.py`, `tests/specs/test_cybermetric_contracts.py`, `tests/specs/test_score_validity_contracts.py`.
+  - Scope: Capture passive `choices[0].finish_reason` directly in `cybermetric_adapter.py` (preserving `ChatRequest`, `EVALUATOR_SHA256`, and `cybermetric_harness_version()`); add `classify_protocol_cliff()`, `SingleRunErrorWaterfall`, and `PairedVarianceWaterfall` per [architecture.md §4](architecture.md#four-layer-variance-attribution-waterfall-proposed-phase-2--vaw2). Require explicit captured stop reasons (`finish_reason == "length"`, Inspect `stop_reason in {"max_tokens", "model_length"}`, or `runtime_output_cap_reached`) for Layer-2 `truncated_at_cap` (never inferring from `completion_tokens >= cap` and never wrapping pinned CAIS HLE in an HTTP proxy); emit `truncation_observability` (`captured` / `partial` / `unmeasured`, setting `truncated_at_cap_count=None` when `unmeasured`); block `external_unverified` manifests from Layer 3 (`A1`); render the 4-layer waterfall in Markdown/JSON reports, comparison artifacts, and Console Compare without weakening native scores or `ADR-SV-02` unit refusals.
   - Dependencies: `SV-R1.2`, `VAW.1`.
-  - Acceptance evidence: `Q-01` verified across synthetic, Hypothesis, and retained `ap1_tier1` HLE/GPQA/CyberMetric fixtures: `abs((L2 + L3 + L4) - shared_delta) <= 1e-12`, single-run buckets sum exactly to `non_pass_total`, and exact replay invariance holds.
+  - Acceptance evidence: `Q-01` verified across synthetic, Hypothesis, and retained `ap1_tier1` HLE/GPQA/CyberMetric fixtures: `abs((L2 + L3 + L4) - shared_delta) <= 1e-12` over measured partitions, single-run buckets sum exactly to `non_pass_total`, `unmeasured` runs emit `truncated_at_cap_count=None`, `external_unverified` audits yield `audit_bound=False` in Layer 3, `cybermetric_harness_version()` stays unchanged, and exact replay invariance holds.
 
 - [ ] `VAW.3` Add Harbor ATIF trajectory parsing and deterministic forensics scanners in `retrieval_audit.py`
   - Files: `src/bencheval/retrieval_audit.py`, `src/bencheval/terminal_bench_harbor.py`, `tests/specs/test_retrieval_audit_contracts.py`.

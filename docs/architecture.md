@@ -2,7 +2,7 @@
 
 Status: ACCEPTED
 Source concept: [docs/context/concept-zero.md](context/concept-zero.md)
-Last updated: 2026-12-18
+Last updated: 2026-12-19
 
 ## 1. Executive Decision, Source Reconciliation, and Drivers
 
@@ -20,9 +20,9 @@ BenchEval is a single local Python 3.12 control plane (`bencheval` CLI + optiona
 - `G-01` Official execution and provenance (`IMPLEMENTED`): Every executable adapter runs upstream generation/scoring and binds official verdict bytes; only `cybermetric-500` runs local `cybermetric-evaluator-v1` (`verifier_integrity_label="bencheval"`). Gate: `make check-production-v1` + Tier-1 proof ledger.
 - `G-02` Config-first onboarding (`IMPLEMENTED`): Models, providers, and Harbor profiles bind through strict Pydantic YAML (`extra="forbid"`). Gate: `tests/specs/test_config_first_*`.
 - `G-03` Controlled comparisons and honest units (`IMPLEMENTED`): Unit classifier refuses aggregate/category rows from per-instance comparison; frozen model, judge, and actor digests must match across non-varied axes. Gate: `tests/test_model_compare.py`, `tests/regressions/test_round10_remediation.py`.
-- `G-04` Variance Attribution Waterfall (`PROPOSED Phase 2`): `stats.py` computes monotone-attrition sub-bounds nested inside worst-case Horowitz-Manski bounds; `score_summary.py`, `report.py`, and comparators emit disjoint 4-layer single-run and paired waterfalls. Gate: `Q-01` exact additive identity (`1e-12`) + Hypothesis bounds tests.
+- `G-04` Variance Attribution Waterfall (`PROPOSED Phase 2`, `USER_DECISION B1`): `stats.py` computes monotone-attrition sub-bounds nested inside worst-case Horowitz-Manski bounds; `cybermetric_adapter.py` captures `choices[0].finish_reason` directly; `score_summary.py`, `report.py`, and comparators emit disjoint 4-layer single-run and paired waterfalls requiring explicit captured stop reasons for Layer-2 `truncated_at_cap` and stamping `truncation_observability="unmeasured"` on CAIS HLE and historical runs without guessing from `completion_tokens >= cap`. Gate: `Q-01` exact additive identity (`1e-12`) + Hypothesis bounds tests.
 - `G-05` Offline portable proof explanation (`IMPLEMENTED` for HLE; `PROPOSED Phase 0` for GPQA): `proof_bundle.py` verifies `inventory.json` once and explains inventoried HLE and GPQA artifacts offline with zero prompt/CoT output. Gate: `Q-04` + retained `dev-box-cpu` proof replay.
-- `G-06` External item-audit overlays and ATIF trajectory forensics (`PROPOSED Phase 1 / Phase 2`): `item_audit.py` + `config/audits/` attach non-mutating item-defect strata (`HLE-Verified`, `GPQA-Diamond-Clean`, `cybermetric-audit`); `retrieval_audit.py` parses Harbor ATIF trajectories and flags Search-Time Contamination, `git log` lookahead, pager stalls, and verifier-env `504`s. Gate: `Q-02`, `Q-03`.
+- `G-06` External item-audit overlays and ATIF trajectory forensics (`PROPOSED Phase 1 / Phase 2`, `USER_DECISION A1`): `item_audit.py` + `config/audits/` bundle only `hle-verified-v1.yaml` (`peer_reviewed_revision`) and `cybermetric-500-structural-v1.yaml` (`deterministic_structural`), while unverified external audits (such as `GPQA-Diamond-Clean`) load only via `--audit-file` (`evidence_tier="external_unverified"`) and stay excluded from VAW Layer 3; `retrieval_audit.py` parses Harbor ATIF trajectories and flags Search-Time Contamination, `git log` lookahead, pager stalls, and verifier-env `504`s. Gate: `Q-02`, `Q-03`.
 - `G-07` CLI and loopback console parity (`IMPLEMENTED`): Shared `application/operations.py` executors back both `cli.py` and `ui/pages.py`. Gate: `tests/test_operator_console.py` + browser acceptance suite.
 - Explicit exclusions (`N-01`–`N-07`): No dollar shutoffs, no hosted/multi-user DB/queue/PKI, no clean-model certification, no scorer forks, no dual-use exploit execution, no `EvalSpec` exporter (`ADR-SV-09`), and no GPU anchor calibration gate (`ADR-SV-09`).
 
@@ -72,7 +72,7 @@ resolve typed plan + immutable benchmark/model/judge/actor bindings
 | `gpqa-diamond` | Inspect Evals `inspect_evals/gpqa_diamond` (model-only) | Successful Inspect eval log accuracy (copied to run-owned `gpqa-official-log.json`) |
 | `hle` | CAIS `run_model_predictions.py` then `run_judge_results.py` (model-only) | Exact run-owned `judged_<predictions>.json` (`dirfd`-pinned inside `hle-work`) |
 | `bfcl-v4` | `bfcl generate` then `bfcl evaluate` (model-only) | Official `BFCL_v4_<category>_score.json` JSONL reconciled against generation records |
-| `cybermetric-500` | In-process stdlib POST to `<base_url>/chat/completions` (model-only) | Local `cybermetric-evaluator-v1` (`verifier_integrity_label: "bencheval"`) |
+| `cybermetric-500` | In-process stdlib POST to `<base_url>/chat/completions` (model-only; `PROPOSED Phase 2 / VAW.2` records passive `choices[0].finish_reason`) | Local `cybermetric-evaluator-v1` (`verifier_integrity_label: "bencheval"`) |
 | `swe-bench-verified` (`diagnostic` only) | Inspect Evals + Inspect SWE (`codex-cli`) then isolated `swebench==5.0.1` | Official per-instance `report.json[id]["resolved"]` + coherent schema-v2 summary (`empty_patch_ids` is a valid model failure) |
 
 ### Offline Proof Explanation (`bencheval proof explain`)
@@ -95,10 +95,15 @@ resolve typed plan + immutable benchmark/model/judge/actor bindings
 
 ### External Item-Audit Overlays (`PROPOSED Phase 1 / SV-R1`)
 
-One new pure module `src/bencheval/item_audit.py` loads digest-pinned audit manifests from `config/audits/*.yaml`:
+One new pure module `src/bencheval/item_audit.py` loads digest-pinned bundled manifests from `config/audits/*.yaml` and explicit local cross-check files via `--audit-file <path.yaml>`:
 
 ```python
 ItemAuditStatus = Literal["clean", "revised", "defective", "uncertain"]
+AuditEvidenceTier = Literal[
+    "peer_reviewed_revision",
+    "deterministic_structural",
+    "external_unverified",
+]
 
 class AuditedItemEntry(BaseModel):  # frozen=True, extra="forbid"
     status: ItemAuditStatus
@@ -107,6 +112,7 @@ class AuditedItemEntry(BaseModel):  # frozen=True, extra="forbid"
 class ItemAuditManifest(BaseModel):  # frozen=True, extra="forbid"
     schema_version: Literal["item_audit_v1"] = "item_audit_v1"
     audit_id: str
+    evidence_tier: AuditEvidenceTier
     benchmark_id: str
     source_dataset_sha256: str      # verified against benchmark catalog identity pin
     upstream_name: str
@@ -115,8 +121,11 @@ class ItemAuditManifest(BaseModel):  # frozen=True, extra="forbid"
     items: dict[str, AuditedItemEntry]
 ```
 
-- Initial pinned manifests: `config/audits/hle-verified-v1.yaml` (`skylenage/HLE-Verified`, `arXiv:2602.13964`, keyed by 24-hex HLE ID), `config/audits/gpqa-diamond-clean-v1.yaml` (`GPQA-Diamond-Clean` Zenodo `10.5281/zenodo.21613590` `9` defective items + Epoch AI `8.1%` flags, keyed by GPQA `Record ID` `rec...`), and `config/audits/cybermetric-500-audit-v1.yaml` (self-referential + `cybermetric-33f7c21cab97aaa0` flags).
-- **Non-mutation contract (`ADR-SV-03`):** Loading or applying an `ItemAuditManifest` fails closed if `benchmark_id` or `source_dataset_sha256` disagrees with the pinned dataset, never alters `EvidenceRecord`, `NativeScoreSummary`, `qualify_passed_registration_evidence`, or `private_proof_v1` bytes, and renders strictly inside a separate `## External Item-Quality Sensitivity` / `item_audit_overlay` diagnostic section via optional `--audit <audit_id>` (or auto-matched dataset-hash disclosure).
+- **Bundled manifests shipped in `config/audits/` (`USER_DECISION A1`):**
+  - `config/audits/hle-verified-v1.yaml` (`evidence_tier="peer_reviewed_revision"`, `skylenage/HLE-Verified`, `arXiv:2602.13964` v4, all 2,500 items keyed by 24-hex HLE ID).
+  - `config/audits/cybermetric-500-structural-v1.yaml` (`evidence_tier="deterministic_structural"`, deterministic dataset-byte flags for the 7 self-referential option items plus duplicate-distractor `cybermetric-33f7c21cab97aaa0`).
+- **Demoted external cross-checks (`USER_DECISION A1`):** Single-author, non-peer-reviewed, model-adjudicated `GPQA-Diamond-Clean` (Zenodo `10.5281/zenodo.21613590`, 9/198 items) is **excluded** from `config/audits/` and the Python wheel. Operators and `SV-R1.3` offline research reanalysis may load local files explicitly via `--audit-file <path.yaml>`, which `item_audit.py` forces/validates as `evidence_tier="external_unverified"` (still enforcing `benchmark_id` and `source_dataset_sha256` fail-closed), renders with an explicit unverified-source warning banner, and **refuses** from populating VAW Layer 3 (`audited_key_defects`).
+- **Non-mutation contract (`ADR-SV-03`):** Loading or applying any `ItemAuditManifest` fails closed if `benchmark_id` or `source_dataset_sha256` disagrees with the pinned dataset, never alters `EvidenceRecord`, `NativeScoreSummary`, `qualify_passed_registration_evidence`, or `private_proof_v1` bytes, and renders strictly inside a separate `## External Item-Quality Sensitivity` / `item_audit_overlay` diagnostic section via optional `--audit <bundled_audit_id>` or `--audit-file <path.yaml>`.
 
 ### Monotone-Attrition Sub-Bounds (`PROPOSED Phase 2 / VAW.1`)
 
@@ -133,18 +142,25 @@ $$\text{rate}_{\text{mono}} \in \left[\frac{s}{N},\ \frac{s + m^{\text{hard}} \h
 
 ### Four-Layer Variance Attribution Waterfall (`PROPOSED Phase 2 / VAW.2`)
 
-Add `classify_protocol_cliff(record) -> Literal["none", "truncated_at_cap", "format_extraction_miss"]`, `SingleRunErrorWaterfall`, and `PairedVarianceWaterfall` in `src/bencheval/score_summary.py`, surfaced in `report.py`, comparison modules, CLI JSON/MD, and Console Compare:
+Add passive stop-reason capture in `src/bencheval/cybermetric_adapter.py` alongside `classify_protocol_cliff(record) -> Literal["none", "truncated_at_cap", "format_extraction_miss"]`, `SingleRunErrorWaterfall`, and `PairedVarianceWaterfall` in `src/bencheval/score_summary.py`, surfaced in `report.py`, comparison modules, CLI JSON/MD, and Console Compare (`USER_DECISION B1`):
 
-- **Protocol-cliff classifier:**
-  - `truncated_at_cap`: `failure_class == "runtime_output_cap_reached"` or `adapter_metadata` / `native_score` records `at_completion_token_limit=True`, `finish_reason="length"`, `stop_reason="max_tokens"`, or cap-hit empty response.
-  - `format_extraction_miss`: non-truncated failure with `failure_class == "model_output_invalid"`, `"model_output_invalid" in failure_labels`, or non-empty response with `extracted_answer is None`.
-- **Single-run waterfall (`SingleRunErrorWaterfall`):** Over planned/observed items $N$ with $S$ passes, partition all $N - S$ non-passes into four disjoint buckets summing exactly to $N - S$: (1) `missing_or_ineligible`, (2) `protocol_cliff_failures` (`truncated_at_cap` + `format_extraction_miss`), (3) `audited_key_defect_failures` (eligible non-cliff failures on items with `audit.status != "clean"`), and (4) `clean_item_failures`.
+- **Native stop-reason capture (no CAIS proxy):**
+  - `cybermetric_adapter.py` reads `choices[0].get("finish_reason")` directly from the `/chat/completions` JSON envelope (`ChatResponse.raw`, adding `AttemptRecord.finish_reason: str | None = None`, `native_score["finish_reason"]`, and `adapter_metadata["finish_reason"]`) without modifying `ChatRequest`, `EVALUATOR_SHA256`, or `cybermetric_harness_version()`.
+  - `gpqa_adapter.py` reads Inspect's native `sample.output.stop_reason` in `parse_gpqa_official_log_explanation()` (`SV-Close.3`).
+  - Official CAIS HLE scripts (`73ae974`) stay unwrapped with zero loopback HTTP proxy: CAIS is whole-slice `aggregate_slice` (already excluded from `PairedVarianceWaterfall` by `ADR-SV-02`), discards `finish_reason`, and drops `content is None` via `return None` unless wire payloads are mutated.
+- **Strict protocol-cliff classifier (`classify_protocol_cliff`):**
+  - `truncated_at_cap`: **only** when stop reason is explicitly captured (`failure_class == "runtime_output_cap_reached"`, `adapter_metadata["finish_reason"] == "length"`, `native_score["finish_reason"] == "length"`, or Inspect `stop_reason in {"max_tokens", "model_length"}`). **Never** infer `truncated_at_cap` from `completion_tokens >= requested_cap` or empty response strings alone.
+  - `format_extraction_miss`: non-truncated failure where raw output was observed and extraction failed (`failure_class == "model_output_invalid"`, `"model_output_invalid" in failure_labels`, or non-empty response with `extracted_answer is None`).
+- **Explicit truncation observability (`truncation_observability: Literal["captured", "partial", "unmeasured"]`):**
+  - `"captured"` when every eligible evaluated attempt records explicit stop-reason metadata (or `runtime_output_cap_reached`); `"partial"` when only a strict subset does; `"unmeasured"` when none do (official CAIS HLE and historical `ap1_tier1` runs lacking `finish_reason`).
+  - When `"unmeasured"`, `truncated_at_cap_count` is `None` (never presented as `0` verified truncations); HLE `completion_tokens_at_limit_count` and `empty_or_whitespace_response_count` remain separate proxy diagnostics, and CAIS `content is None` dropouts are disclosed under Layer 1 attrition.
+- **Single-run waterfall (`SingleRunErrorWaterfall`):** Over planned/observed items $N$ with $S$ passes, partition all $N - S$ non-passes into four disjoint buckets summing exactly to $N - S$: (1) `missing_or_ineligible`, (2) `protocol_cliff_failures` (measured `truncated_at_cap` + `format_extraction_miss`), (3) `audited_key_defect_failures` (eligible non-cliff failures on items with `audit.status != "clean"` under an admitted `peer_reviewed_revision` or `deterministic_structural` manifest), and (4) `clean_item_failures`, accompanied by `truncation_observability`.
 - **Paired comparison waterfall (`PairedVarianceWaterfall`):** Over universe $\mathcal{U}$ and shared eligible set $\mathcal{S}_{\text{shared}}$ ($n_{\text{shared}} = |\mathcal{S}_{\text{shared}}|$):
   - **Layer 1 (Attrition and identification over $\mathcal{U}$):** planned/union counts, `shared_eligible`, worst-case Horowitz-Manski diff bounds, and monotone-attrition diff bounds.
-  - **Layer 2 (Protocol cliffs on $\mathcal{S}_{\text{proto}} \subseteq \mathcal{S}_{\text{shared}}$):** items where either side hit `truncated_at_cap` or `format_extraction_miss`; additive contribution $\Delta_{\text{contrib}}^{\text{proto}} = \sum_{i \in \mathcal{S}_{\text{proto}}} (Y_{C,i} - Y_{B,i}) / n_{\text{shared}}$.
-  - **Layer 3 (Audited key defects on $\mathcal{S}_{\text{defect}} \subseteq \mathcal{S}_{\text{shared}} \setminus \mathcal{S}_{\text{proto}}$):** items with `audit.status != "clean"` when an `ItemAuditManifest` is bound (`0.0`, `audit_bound=False` when unbound); additive contribution $\Delta_{\text{contrib}}^{\text{defect}} = \sum_{i \in \mathcal{S}_{\text{defect}}} (Y_{C,i} - Y_{B,i}) / n_{\text{shared}}$.
+  - **Layer 2 (Protocol cliffs on $\mathcal{S}_{\text{proto}} \subseteq \mathcal{S}_{\text{shared}}$):** items where either side hit measured `truncated_at_cap` or `format_extraction_miss`, carrying `truncation_observability`; additive contribution $\Delta_{\text{contrib}}^{\text{proto}} = \sum_{i \in \mathcal{S}_{\text{proto}}} (Y_{C,i} - Y_{B,i}) / n_{\text{shared}}$.
+  - **Layer 3 (Audited key defects on $\mathcal{S}_{\text{defect}} \subseteq \mathcal{S}_{\text{shared}} \setminus \mathcal{S}_{\text{proto}}$):** populated **only** when a bound `ItemAuditManifest` has `evidence_tier in {"peer_reviewed_revision", "deterministic_structural"}` (`USER_DECISION A1`); when unbound or loaded via `--audit-file` with `evidence_tier == "external_unverified"`, $\mathcal{S}_{\text{defect}} = \emptyset$ (`audit_bound=False`, contribution `0.0`); otherwise $\Delta_{\text{contrib}}^{\text{defect}} = \sum_{i \in \mathcal{S}_{\text{defect}}} (Y_{C,i} - Y_{B,i}) / n_{\text{shared}}$.
   - **Layer 4 (Clean shared residual on $\mathcal{S}_{\text{clean}} = \mathcal{S}_{\text{shared}} \setminus (\mathcal{S}_{\text{proto}} \cup \mathcal{S}_{\text{defect}})$):** additive contribution $\Delta_{\text{contrib}}^{\text{clean}} = \sum_{i \in \mathcal{S}_{\text{clean}}} (Y_{C,i} - Y_{B,i}) / n_{\text{shared}}$, plus conditional clean-subset pass-rate delta $\Delta_{\text{clean}}$, Newcombe 95% CI, and exact two-sided binomial $p$-value on $\mathcal{S}_{\text{clean}}$.
-  - **Exact arithmetic invariant (`Q-01`):** $\Delta_{\text{contrib}}^{\text{proto}} + \Delta_{\text{contrib}}^{\text{defect}} + \Delta_{\text{contrib}}^{\text{clean}} = \Delta_{\text{shared}}$ within `1e-12`.
+  - **Exact arithmetic invariant (`Q-01`):** Over measured partitions $\mathcal{S}_{\text{shared}} = \mathcal{S}_{\text{proto}} \sqcup \mathcal{S}_{\text{defect}} \sqcup \mathcal{S}_{\text{clean}}$, $\Delta_{\text{contrib}}^{\text{proto}} + \Delta_{\text{contrib}}^{\text{defect}} + \Delta_{\text{contrib}}^{\text{clean}} = \Delta_{\text{shared}}$ within `1e-12`.
 
 ## 5. Config-First Bindings, BFCL Staging, and Exposure Studies
 
@@ -180,7 +196,7 @@ config/
   models.yaml                         - Model registry with provider routes, exact api_model bindings, and BFCL registration metadata.
   bfcl-v4-supported-models.yaml       - Canonical BFCL upstream support allowlist.
   experiments.yaml                    - Empty placeholder matrix (deferred; no wired loader).
-  audits/                             - [PROPOSED Phase 1] Pinned item_audit_v1 YAML manifests (HLE-Verified, GPQA-Diamond-Clean, CyberMetric).
+  audits/                             - [PROPOSED Phase 1] Pinned item_audit_v1 YAML manifests (HLE-Verified and deterministic CyberMetric structural flags; GPQA-Diamond-Clean excluded per A1).
   pricing/                            - Dated token reference pricing sheets for observational cost estimates.
   providers/, runtimes/, agents/      - Typed provider routes, Harbor runtime pins, and native/scaffold agent profiles.
   slices/, studies/                   - Typed slice manifests (with budgets/judges) and exposure study manifests/selections.
@@ -223,7 +239,7 @@ src/bencheval/
   hle_adapter.py                      - Two-phase CAIS HLE predict/judge adapter, completion-cap binding, and dirfd-pinned score parser.
   bfcl_native_adapter.py              - Official bfcl generate/evaluate adapter reconciling generation inference errors against score JSONL.
   bfcl_package.py                     - Read-only bfcl-eval tree hashing and run-owned registration/overlay package staging.
-  cybermetric_adapter.py              - Narrow stdlib HTTP CyberMetric-500 evaluator (verifier_integrity_label="bencheval").
+  cybermetric_adapter.py              - Narrow stdlib HTTP CyberMetric-500 evaluator (verifier_integrity_label="bencheval") and [PROPOSED Phase 2] passive finish_reason capture.
   swebench_adapter.py                 - Diagnostic-only two-phase Inspect SWE (codex-cli) + swebench==5.0.1 evaluator adapter.
   swebench_pro_harbor.py              - Pending SWE-bench Pro Harbor wrapper (not wired for live dispatch).
   cybergym_adapter.py                 - Pending catalog-only CyberGym stub (v1 dual-use excluded).
@@ -234,7 +250,7 @@ src/bencheval/
   access_evidence.py                  - Concrete launch effective-access evidence builders (never inferred from RunPlan.network_policy).
   retrieval_audit.py                  - Deterministic trajectory/log auditor, observation_status gating, and [PROPOSED Phase 2] ATIF/verifier scanners.
   provenance_gates.py                 - Captured-axis, provisional-version, and harness-version validity predicates.
-  item_audit.py                       - [PROPOSED Phase 1] Pure loader and matcher for config/audits/*.yaml item_audit_v1 overlays; never mutates verdicts.
+  item_audit.py                       - [PROPOSED Phase 1] Pure loader/matcher for config/audits/*.yaml and --audit-file overlays enforcing evidence_tier; never mutates verdicts.
   score_summary.py                    - PreparedEvidencePopulation, unit classifier, native summaries, protocol snapshots, and [PROPOSED Phase 2] 4-layer waterfall.
   stats.py                            - Attempt deduplication, Wilson/Newcombe CIs, exact binomial p, Horowitz-Manski, and [PROPOSED Phase 2] monotone-attrition bounds.
   pricing.py                          - Dated YAML pricing-sheet loader and observational record cost estimation.
@@ -285,9 +301,9 @@ src/bencheval/
 ### Architecture Decisions
 
 - **`ADR-SV-02` (`ACCEPTED`):** Refuse whole-slice (`aggregate_slice`) and BFCL category (`category_aggregate`) rows in all per-instance comparisons and `pass^k`; direct operators to native `bencheval report` or exact-case slices.
-- **`ADR-SV-03` (`ACCEPTED`):** External item-quality audits (`SV-R1`) live as digest-pinned `config/audits/*.yaml` manifests loaded by `item_audit.py`. They are strictly read-only overlays and never alter `EvidenceRecord`, native scores, registration, or `private_proof_v1` digests.
+- **`ADR-SV-03` (`ACCEPTED`, `USER_DECISION A1`):** External item-quality audits (`SV-R1`) carry an explicit `evidence_tier` (`peer_reviewed_revision`, `deterministic_structural`, `external_unverified`) loaded by `item_audit.py`. Only `hle-verified-v1.yaml` and `cybermetric-500-structural-v1.yaml` ship inside `config/audits/`; single-author uncertified `GPQA-Diamond-Clean` loads only via `--audit-file` as `external_unverified` and is barred from populating VAW Layer 3. All overlays are strictly read-only and never alter `EvidenceRecord`, native scores, registration, or `private_proof_v1` digests.
 - **`ADR-SV-05` (`ACCEPTED`):** Bind HLE `max_completion_tokens` in `RunPlan`, report nested coverage/Horowitz-Manski bounds on per-instance comparisons, track `observation_status` in `retrieval_audit.py`, and render 4-field disclosures.
-- **`ADR-SV-08` (`ACCEPTED`):** Decompose score movement through the 4-layer Variance Attribution Waterfall (`PairedVarianceWaterfall` / `SingleRunErrorWaterfall`) with strictly disjoint Layers 2–4 summing identically to `shared_delta`, plus monotone-attrition sub-bounds nested inside worst-case Horowitz-Manski bounds (restricting monotone clamping strictly to endogenous timeout/cap `FailureLabel`s).
+- **`ADR-SV-08` (`ACCEPTED`, `USER_DECISION B1`):** Decompose score movement through the 4-layer Variance Attribution Waterfall (`PairedVarianceWaterfall` / `SingleRunErrorWaterfall`) with strictly disjoint Layers 2–4 summing identically to `shared_delta`, plus monotone-attrition sub-bounds nested inside worst-case Horowitz-Manski bounds (restricting monotone clamping strictly to endogenous timeout/cap `FailureLabel`s). Capture `finish_reason` directly in `cybermetric_adapter.py` and Inspect `stop_reason` in GPQA `proof explain`, require explicit captured stop reasons for Layer-2 `truncated_at_cap` (never inferring from `completion_tokens >= cap`), keep pinned CAIS HLE unwrapped with zero HTTP proxy, and emit explicit `truncation_observability` (`captured` / `partial` / `unmeasured`).
 - **`ADR-SV-09` (`ACCEPTED`, `USER_DECISION`):** Reject building third-party `EvalSpec` / `Every Eval Ever` metadata-exchange exporters and reject building self-hosted pre-cutoff GPU anchor calibration gates. Keep BenchEval focused on local native-authority proofs, `SV-R1` overlays, waterfall forensics, and ATIF trajectory audits.
 
 ### Implementation Guardrails and Revisit Triggers
