@@ -73,7 +73,7 @@ def _runtime_record(
 def _model_only_record(*, model_id: str, primary_pass: bool) -> EvidenceRecord:
     return EvidenceRecord(
         run_id=f"bfcl-{model_id}",
-        task_id="simple_python",
+        task_id="simple_python_0",
         model_id=model_id,
         execution_profile="E3",
         backend="inspect",
@@ -84,14 +84,14 @@ def _model_only_record(*, model_id: str, primary_pass: bool) -> EvidenceRecord:
         created_at=_TS,
         benchmark_id="bfcl-v4",
         benchmark_version="bfcl-v4@bfcl-eval-2026.3.23+data-79bb46df7e8c7d7b",
-        slice_id="smoke-5",
+        slice_id="exposure-plumbing-5",
         adapter_id="bfcl",
         harness_kind="bfcl-native",
         harness_version="bfcl-eval@2026.3.23",
         runtime_id=None,
         provider_id="bytellm",
         provider_config_hash="sha256:bytellm-test",
-        instance_id="simple_python",
+        instance_id="simple_python_0",
         interpretation_label="adapter_smoke",
         counts_toward_pass_at_k=True,
     )

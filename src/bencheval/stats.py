@@ -223,7 +223,7 @@ def aggregate_pass_hat_k(
     of a single task.
     """
     from bencheval.evidence import eligible_for_pass_at_k
-    from bencheval.score_summary import is_aggregate_evidence_record
+    from bencheval.score_summary import is_non_instance_aggregate_record
 
     deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
     if conflicts:
@@ -231,7 +231,7 @@ def aggregate_pass_hat_k(
             f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
         )
     eligible = [
-        r for r in deduped if eligible_for_pass_at_k(r) and not is_aggregate_evidence_record(r)
+        r for r in deduped if eligible_for_pass_at_k(r) and not is_non_instance_aggregate_record(r)
     ]
     if not eligible:
         return {}

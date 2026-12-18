@@ -133,6 +133,11 @@ def is_bfcl_category_record(record: EvidenceRecord) -> bool:
     return target_id in _BFCL_CATEGORY_IDS
 
 
+def is_non_instance_aggregate_record(record: EvidenceRecord) -> bool:
+    """Return True when a record summarizes a slice or BFCL category rather than one item."""
+    return is_aggregate_evidence_record(record) or is_bfcl_category_record(record)
+
+
 def _bfcl_category_case_total(record: EvidenceRecord) -> int | None:
     """Return the total case count of a BFCL category record when explicitly recorded."""
     native = record.native_score if isinstance(record.native_score, Mapping) else {}
@@ -150,25 +155,19 @@ def require_per_instance_comparison_unit(
     baseline_label: str | None = None,
     current_label: str | None = None,
 ) -> None:
-    """Refuse per-instance comparisons when either side holds whole-slice evidence.
+    """Refuse per-instance comparisons when either side holds aggregate evidence.
 
-    Implements ADR-SV-02: prevents comparing whole-slice ``primary_pass`` flags
-    as if they were per-question outcomes, directing the operator to inspect
-    each run's native report instead.
+    Implements ADR-SV-02: prevents comparing whole-slice or BFCL category-level
+    ``primary_pass`` flags as if they were per-question outcomes, directing the
+    operator to inspect each run's native report or use an exact-case slice.
     """
     base_agg = any(is_aggregate_evidence_record(row) for row in baseline)
     cur_agg = any(is_aggregate_evidence_record(row) for row in current)
-    if not (base_agg or cur_agg):
+    base_cat = any(is_bfcl_category_record(row) for row in baseline)
+    cur_cat = any(is_bfcl_category_record(row) for row in current)
+    if not (base_agg or cur_agg or base_cat or cur_cat):
         return
 
-    adapters = sorted(
-        {
-            row.adapter_id
-            for row in (*baseline, *current)
-            if row.adapter_id is not None and is_aggregate_evidence_record(row)
-        },
-    )
-    adapter_desc = ", ".join(adapters) if adapters else "aggregate_slice"
     base_cmd = (
         f"bencheval report {shlex.quote(baseline_label)} --output baseline-report.md"
         if baseline_label
@@ -179,10 +178,32 @@ def require_per_instance_comparison_unit(
         if current_label
         else "bencheval report <current-evidence.jsonl> --output current-report.md"
     )
+    if base_agg or cur_agg:
+        adapters = sorted(
+            {
+                row.adapter_id
+                for row in (*baseline, *current)
+                if row.adapter_id is not None and is_aggregate_evidence_record(row)
+            },
+        )
+        adapter_desc = ", ".join(adapters) if adapters else "aggregate_slice"
+        raise ComparisonError(
+            f"unsupported comparison unit: whole-slice aggregate evidence ({adapter_desc}) "
+            "cannot be compared with per-instance pass-rate deltas; inspect each native report "
+            f"separately: `{base_cmd}` and `{cur_cmd}`",
+        )
+    cat_adapters = sorted(
+        {
+            row.adapter_id
+            for row in (*baseline, *current)
+            if row.adapter_id is not None and is_bfcl_category_record(row)
+        },
+    )
+    cat_desc = ", ".join(cat_adapters) if cat_adapters else "bfcl"
     raise ComparisonError(
-        f"unsupported comparison unit: whole-slice aggregate evidence ({adapter_desc}) cannot be "
-        "compared with per-instance pass-rate deltas; inspect each native report separately: "
-        f"`{base_cmd}` and `{cur_cmd}`",
+        f"unsupported comparison unit: category-level aggregate evidence ({cat_desc}) cannot be "
+        "compared with per-instance pass-rate deltas; use an exact-case slice or inspect each "
+        f"native report separately: `{base_cmd}` and `{cur_cmd}`",
     )
 
 
@@ -2495,6 +2516,7 @@ __all__ = [
     "format_native_score_line",
     "is_aggregate_evidence_record",
     "is_bfcl_category_record",
+    "is_non_instance_aggregate_record",
     "is_prelaunch_or_unlaunched_record",
     "render_native_score_summary_markdown",
     "render_paired_accounting_markdown",

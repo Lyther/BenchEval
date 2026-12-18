@@ -14,16 +14,22 @@ import yaml
 from pydantic import ValidationError
 
 from bencheval.agent_registry import load_agent_catalog
+from bencheval.application.operations import OperatorOperations
+from bencheval.benchmark_plan import plan_control_plane
 from bencheval.benchmark_registry import load_benchmark_catalog
-from bencheval.evidence import EvidenceRecord
-from bencheval.exceptions import BenchEvalError
+from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink
+from bencheval.exceptions import BenchEvalError, ComparisonError
+from bencheval.live_proof import qualify_passed_registration_evidence
 from bencheval.model_registry import (
     ModelRegistry,
     clear_model_registry_cache,
     load_model_registry,
 )
 from bencheval.provider_registry import load_provider_catalog
+from bencheval.report import generate_evidence_report_with_runtime_panel
 from bencheval.runtime_registry import load_runtime_catalog
+from bencheval.score_summary import summarize_native_scores
+from bencheval.stats import aggregate_pass_hat_k
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -259,3 +265,189 @@ def test_r8_02_cli_report_and_compare_reject_input_aliasing_and_allow_refresh(
     )
     assert res_cur.returncode == 1, res_cur.stdout
     assert right.read_bytes() == right_bytes
+
+
+# --- R8-01: BFCL category aggregates excluded from binary comparison/pass^k -
+
+
+def _bfcl_category_rows(
+    tmp_path: Path,
+    *,
+    run_id: str,
+    misses: tuple[int, int, int, int, int],
+) -> tuple[list[EvidenceRecord], Path]:
+    categories = (
+        ("simple_python", 400),
+        ("irrelevance", 240),
+        ("parallel", 200),
+        ("multiple", 200),
+        ("parallel_multiple", 200),
+    )
+    rows: list[EvidenceRecord] = []
+    evidence_path = tmp_path / f"{run_id}.jsonl"
+    sink = JsonlEvidenceSink()
+    for (cat, total), miss in zip(categories, misses, strict=True):
+        correct = total - miss
+        acc = correct / total
+        score_file = tmp_path / run_id / cat / f"BFCL_v4_{cat}_score.json"
+        score_file.parent.mkdir(parents=True, exist_ok=True)
+        score_file.write_text('{"accuracy": 1.0}\n', encoding="utf-8")
+        row = EvidenceRecord(
+            run_id=run_id,
+            task_id=cat,
+            instance_id=cat,
+            model_id="gpt-5.2-2025-12-11-FC",
+            execution_profile="E0",
+            backend="inspect",
+            benchmark_id="bfcl-v4",
+            benchmark_version="bfcl-v4@bfcl-eval-2026.3.23+data-79bb46df7e8c7d7b",
+            slice_id="smoke-5",
+            adapter_id="bfcl",
+            harness_kind="bfcl-native",
+            harness_version="bfcl-eval@2026.3.23",
+            runtime_id=None,
+            provider_id="bytellm",
+            provider_config_hash="sha256:bytellm-test",
+            primary_pass=(miss == 0),
+            partial_score=acc,
+            normalized_score=acc,
+            native_score={
+                "accuracy": acc,
+                "correct_count": correct,
+                "total_count": total,
+                "generation_count": total,
+                "generation_error_count": 0,
+            },
+            cost_usd=0.0,
+            latency_sec=5.0,
+            failure_labels=[] if miss == 0 else ["model_wrong_solution"],
+            failure_class=None if miss == 0 else "model_wrong_solution",
+            artifact_paths=[str(score_file)],
+            verifier_log_path=str(score_file),
+            interpretation_label="adapter_smoke",
+            contamination_label="public_possible",
+            verifier_integrity_label="native",
+            counts_toward_pass_at_k=True,
+            adapter_metadata={
+                "adapter_id": "bfcl",
+                "evidence_shape": "category_aggregate",
+                "producer_content_sha256": f"sha256:{'a' * 64}",
+                "producer_git_commit": "0" * 40,
+            },
+            created_at=datetime(2026, 12, 18, tzinfo=UTC),
+        )
+        rows.append(row)
+        sink.append_jsonl(evidence_path, row)
+    return rows, evidence_path
+
+
+def test_r8_01_bfcl_category_aggregates_rejected_in_compare_pass_hat_k_and_generic_rate(
+    tmp_path: Path,
+) -> None:
+    rows_a, path_a = _bfcl_category_rows(tmp_path, run_id="bfcl-a", misses=(1, 1, 1, 1, 1))
+    rows_b, path_b = _bfcl_category_rows(tmp_path, run_id="bfcl-b", misses=(100, 0, 0, 0, 0))
+
+    assert summarize_native_scores(rows_a)[0].native_correct == 1235
+    assert summarize_native_scores(rows_b)[0].native_correct == 1140
+
+    # Category aggregates must never produce per-instance pass^k.
+    assert aggregate_pass_hat_k(rows_a) == {}
+    assert aggregate_pass_hat_k(rows_b) == {}
+
+    # Reports must display native category counts without a misleading binary pass rate.
+    report_a = generate_evidence_report_with_runtime_panel(rows_a)
+    report_b = generate_evidence_report_with_runtime_panel(rows_b)
+    assert "1235/1240 cases (99.60%)" in report_a
+    assert "1140/1240 cases (91.94%)" in report_b
+    assert "- Pass rate:" not in report_a
+    assert "- Pass rate:" not in report_b
+    assert "- All-correct categories: 0/5 eligible" in report_a
+    assert "- All-correct categories: 4/5 eligible" in report_b
+
+    # CLI compare (auto & product) and Console compare refuse category-level aggregates.
+    exe = str(Path(sys.executable).parent / "bencheval")
+    for mode in ("auto", "product"):
+        out = tmp_path / f"cmp-{mode}.json"
+        res = subprocess.run(
+            [
+                exe,
+                "compare",
+                str(path_a),
+                str(path_b),
+                "--mode",
+                mode,
+                "--format",
+                "json",
+                "--output",
+                str(out),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 1, res.stdout
+        assert "category-level aggregate evidence" in res.stderr
+        assert not out.exists()
+
+    with pytest.raises(ComparisonError, match="category-level aggregate evidence"):
+        OperatorOperations().compare(
+            path_a,
+            path_b,
+            tmp_path / "console-cmp.json",
+            output_format="json",
+            mode="product",
+        )
+
+    # Registration for bfcl-v4/smoke-5 still accepts all 5 planned categories and
+    # rejects duplicates.
+    err_ok = qualify_passed_registration_evidence(
+        evidence_path=path_a,
+        benchmark_id="bfcl-v4",
+        slice_id="smoke-5",
+        run_id="bfcl-a",
+        model_id="gpt-5.2-2025-12-11-FC",
+        runtime_id=None,
+        repo_root=tmp_path,
+        artifacts_dir=tmp_path,
+    )
+    assert err_ok is None
+
+    dup_path = tmp_path / "bfcl-a-dup.jsonl"
+    dup_path.write_text(
+        path_a.read_text(encoding="utf-8") + rows_a[0].model_dump_json() + "\n",
+        encoding="utf-8",
+    )
+    err_dup = qualify_passed_registration_evidence(
+        evidence_path=dup_path,
+        benchmark_id="bfcl-v4",
+        slice_id="smoke-5",
+        run_id="bfcl-a",
+        model_id="gpt-5.2-2025-12-11-FC",
+        runtime_id=None,
+        repo_root=tmp_path,
+        artifacts_dir=tmp_path,
+    )
+    assert err_dup is not None
+
+    # Exact-case BFCL slice (exposure-plumbing-5) retains pass^k behavior.
+    plan_exact = plan_control_plane(
+        benchmark_id="bfcl-v4",
+        slice_id="exposure-plumbing-5",
+        runtime_id=None,
+        model_id="gpt-5.2-2025-12-11-FC",
+        provider_id="bytellm",
+    )
+    exact_rows = [
+        rows_a[0].model_copy(
+            update={
+                "task_id": inst.instance_id,
+                "instance_id": inst.instance_id,
+                "slice_id": "exposure-plumbing-5",
+                "primary_pass": True,
+                "partial_score": 1.0,
+                "adapter_metadata": {"adapter_id": "bfcl"},
+            }
+        )
+        for inst in plan_exact.instances
+    ]
+    assert aggregate_pass_hat_k(exact_rows) == {1: (1.0, 5)}

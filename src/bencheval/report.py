@@ -30,6 +30,8 @@ from bencheval.runtime_compare import (
 )
 from bencheval.score_summary import (
     is_aggregate_evidence_record,
+    is_bfcl_category_record,
+    is_non_instance_aggregate_record,
     is_prelaunch_or_unlaunched_record,
     render_native_score_summary_markdown,
     render_protocol_and_disclosure_markdown,
@@ -282,7 +284,9 @@ def generate_evidence_report(
 
     native_summaries = summarize_native_scores(records)
     all_aggregate = all(is_aggregate_evidence_record(r) for r in records)
-    any_aggregate = any(is_aggregate_evidence_record(r) for r in records)
+    all_bfcl_category = all(is_bfcl_category_record(r) for r in records)
+    all_non_instance = all(is_non_instance_aggregate_record(r) for r in records)
+    any_non_instance = any(is_non_instance_aggregate_record(r) for r in records)
     all_prelaunch_or_unscored = bool(native_summaries) and all(
         s.evidence_shape == "prelaunch_or_unscored" for s in native_summaries
     )
@@ -331,8 +335,46 @@ def generate_evidence_report(
             "- Pooled aggregate score: not pooled across whole-slice records "
             "(see Native Score Summary above)",
         ]
-    elif any_aggregate:
-        per_instance_records = [r for r in records if not is_aggregate_evidence_record(r)]
+    elif all_bfcl_category:
+        all_correct_line = (
+            f"- All-correct categories: {eligible_pass_count}/{len(eligible_records)} eligible"
+            if eligible_records
+            else (
+                f"- All-correct categories: unavailable "
+                f"(0 eligible; {excluded_count}/{len(records)} excluded)"
+            )
+        )
+        summary_lines = [
+            "# BenchEval Evidence Report",
+            "",
+            *render_native_score_summary_markdown(native_summaries),
+            "## Summary",
+            "",
+            f"- Runs: {len(run_ids)}",
+            f"- Category aggregate records: {len(records)} "
+            "(category-level rows; see Native Score Summary above)",
+            f"- Eligible category records: {len(eligible_records)} (excluded: {excluded_count})",
+            all_correct_line,
+            "- Pooled per-instance pass rate: not computed from category-level rows "
+            "(see Native Score Summary above)",
+        ]
+    elif all_non_instance:
+        summary_lines = [
+            "# BenchEval Evidence Report",
+            "",
+            *render_native_score_summary_markdown(native_summaries),
+            "## Summary",
+            "",
+            f"- Runs: {len(run_ids)}",
+            f"- Aggregate / category records: {len(records)} "
+            "(non-per-instance rows; see Native Score Summary above)",
+            f"- Eligible aggregate / category records: {len(eligible_records)} "
+            f"(excluded: {excluded_count})",
+            "- Pooled per-instance pass rate: not computed from aggregate / category rows "
+            "(see Native Score Summary above)",
+        ]
+    elif any_non_instance:
+        per_instance_records = [r for r in records if not is_non_instance_aggregate_record(r)]
         agg_count = len(records) - len(per_instance_records)
         pi_eligible = [r for r in per_instance_records if eligible_for_pass_at_k(r)]
         pi_excluded = len(per_instance_records) - len(pi_eligible)
@@ -361,7 +403,7 @@ def generate_evidence_report(
             "",
             f"- Runs: {len(run_ids)}",
             f"- Per-instance tasks (attempts): {len(per_instance_records)} "
-            f"(plus {agg_count} whole-slice aggregate record(s) excluded from pooling)",
+            f"(plus {agg_count} aggregate/category record(s) excluded from pooling)",
             f"- Eligible per-instance attempts: {len(pi_eligible)} (excluded: {pi_excluded})",
             pi_pass_line,
         ]
