@@ -715,11 +715,13 @@ class OperatorOperations:
             next_cursor = base64.urlsafe_b64encode(payload.encode()).decode()
         return CatalogPageDTO(items=page, source_revision=source, next_cursor=next_cursor)
 
-    def plan(self, request: PlanRequestDTO) -> PlanPreviewDTO:
-        clear_config_loader_caches()
-        benchmark, plan = self._resolve_plan(request)
+    def _build_plan_preview(
+        self,
+        request: PlanRequestDTO,
+        benchmark: BenchmarkEntry,
+        plan: RunPlan,
+    ) -> PlanPreviewDTO:
         fingerprint = _plan_fingerprint(plan, request)
-        executable = benchmark.executable
         return PlanPreviewDTO(
             request=request,
             fingerprint=fingerprint,
@@ -727,9 +729,7 @@ class OperatorOperations:
             adapter_id=plan.adapter_id,
             harness_kind=plan.harness_kind,
             backend=("inspect" if plan.harness_kind == "inspect-evals" else plan.harness_kind),
-            execution_profile=load_benchmark_catalog()
-            .by_id_or_alias(plan.benchmark_id)
-            .recommended_profile,
+            execution_profile=benchmark.recommended_profile,
             instance_count=len(plan.instances),
             runtime_id=plan.runtime_id,
             agent_id=plan.agent_id,
@@ -740,9 +740,14 @@ class OperatorOperations:
             max_completion_tokens=plan.max_completion_tokens,
             network_policy=plan.network_policy,
             diagnostic=plan.diagnostic,
-            executable=executable,
+            executable=benchmark.executable,
             caveats=plan.caveats,
         )
+
+    def plan(self, request: PlanRequestDTO) -> PlanPreviewDTO:
+        clear_config_loader_caches()
+        benchmark, plan = self._resolve_plan(request)
+        return self._build_plan_preview(request, benchmark, plan)
 
     def _resolve_plan(self, request: PlanRequestDTO) -> tuple[BenchmarkEntry, RunPlan]:
         """The admission/diagnostic gates and the planner, shared by plan and preflight."""
@@ -842,7 +847,9 @@ class OperatorOperations:
         expected_fingerprint: str,
         run_id: str | None = None,
     ) -> RunExecutionDTO:
-        preview = self.plan(request)
+        clear_config_loader_caches()
+        benchmark, plan = self._resolve_plan(request)
+        preview = self._build_plan_preview(request, benchmark, plan)
         if preview.fingerprint != expected_fingerprint:
             raise BenchEvalError("run plan changed; refresh and confirm the new plan")
         if not preview.executable and not request.diagnostic:
@@ -865,15 +872,6 @@ class OperatorOperations:
             symlink = _symlink_component(path)
             if symlink is not None:
                 raise BenchEvalError(f"{role} contains a symlink component: {symlink}")
-        plan = plan_control_plane(
-            benchmark_id=request.benchmark_id,
-            slice_id=request.slice_id,
-            runtime_id=request.runtime_id,
-            agent_id=request.agent_id,
-            provider_id=request.provider_id,
-            model_id=request.model_id,
-            diagnostic=request.diagnostic,
-        )
         summary = execute_control_plane_run(
             plan=plan,
             output_path=output,

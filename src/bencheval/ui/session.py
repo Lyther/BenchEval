@@ -139,6 +139,31 @@ class RunSessionController:
         """Use the process sentinel so PGID cleanup happens before waitpid reaps the leader."""
         return bool(wait_connections([process.sentinel], timeout=0))
 
+    def _drain_child_group_frames_locked(self) -> list[int]:
+        """Consume pending worker control frames so late child PGIDs are also terminated."""
+        discovered: list[int] = []
+        while self._receiver is not None and self._receiver.poll():
+            try:
+                payload = json.loads(self._receiver.recv())
+            except (EOFError, OSError, TypeError, ValueError):
+                break
+            if not isinstance(payload, dict):
+                continue
+            event = payload.get("event")
+            if event == "ready":
+                if self._process is not None:
+                    self._process_group_id = self._process.pid
+            elif event == "child_group_started":
+                pgid = payload.get("pgid")
+                if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 0:
+                    self._child_group_ids.add(pgid)
+                    discovered.append(pgid)
+            elif event == "child_group_ended":
+                pgid = payload.get("pgid")
+                if isinstance(pgid, int) and not isinstance(pgid, bool):
+                    self._child_group_ids.discard(pgid)
+        return discovered
+
     def _stop_owned_process_locked(
         self,
         process: multiprocessing.Process | None,
@@ -182,11 +207,22 @@ class RunSessionController:
                 # the final group signal.
                 wait_connections([process.sentinel], timeout=2)
             while time.monotonic() < grace_deadline:
+                for late_pgid in self._drain_child_group_frames_locked():
+                    if late_pgid not in signalled_groups and hasattr(os, "killpg"):
+                        try:
+                            os.killpg(late_pgid, signal.SIGTERM)
+                            signalled_groups.append(late_pgid)
+                        except OSError as exc:
+                            if not isinstance(exc, ProcessLookupError):
+                                cleanup_errors.append(f"SIGTERM {type(exc).__name__}: {exc}")
                 if not any(process_group_alive(gid) for gid in signalled_groups):
                     break
                 time.sleep(0.05)
         elif process is not None:
             process.join(timeout=2)
+        for late_pgid in self._drain_child_group_frames_locked():
+            if late_pgid not in signalled_groups:
+                signalled_groups.append(late_pgid)
         for gid in signalled_groups:
             try:
                 os.killpg(gid, signal.SIGKILL)
