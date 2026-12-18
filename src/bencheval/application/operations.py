@@ -84,6 +84,7 @@ from bencheval.model_compare import (
     render_model_comparison_markdown,
 )
 from bencheval.model_registry import load_model_registry
+from bencheval.path_safety import symlink_component_in_path, write_checked_text_output
 from bencheval.paths import results_root, tier2_ledgers_dir
 from bencheval.pricing import (
     PricingSheet,
@@ -320,20 +321,20 @@ def _artifact(path: Path, *, role: str, visibility: str | None = None) -> Artifa
     )
 
 
-def _write_exclusive(path: Path, text: str) -> None:
-    symlink = _symlink_component(path)
-    if symlink is not None:
-        raise BenchEvalError(f"output path contains a symlink component: {symlink}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    try:
-        descriptor = os.open(path, flags, 0o600)
-    except OSError as exc:
-        raise BenchEvalError(f"cannot create exclusive output {path}: {exc}") from exc
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
+def _write_exclusive(
+    path: Path,
+    text: str,
+    *,
+    input_paths: tuple[Path | None, ...] = (),
+    output_role: str = "output",
+) -> None:
+    write_checked_text_output(
+        path,
+        text,
+        input_paths=input_paths,
+        exclusive=True,
+        output_role=output_role,
+    )
 
 
 def _optional_str(value: object) -> str | None:
@@ -420,18 +421,7 @@ def _study_report_dto(
 
 def _symlink_component(path: Path) -> Path | None:
     """Return the first existing symlink in ``path`` without resolving through it."""
-    absolute = Path(os.path.abspath(path))
-    current = Path(absolute.anchor)
-    for part in absolute.parts[1:]:
-        current /= part
-        if current.is_symlink():
-            # macOS exposes root-owned compatibility aliases such as
-            # /var -> /private/var and /tmp -> /private/tmp. They are part of
-            # the platform namespace, not an operator-controlled redirect.
-            if current.parent == Path(absolute.anchor) and os.lstat(current).st_uid == 0:
-                continue
-            return current
-    return None
+    return symlink_component_in_path(path)
 
 
 def _configured_bfcl_registration(model_id: str) -> bool:
@@ -1068,6 +1058,8 @@ class OperatorOperations:
         _write_exclusive(
             output_path,
             generate_evidence_report_with_runtime_panel(records, pricing_sheet=pricing_sheet),
+            input_paths=(evidence_path, pricing_path),
+            output_role="report output",
         )
         return _artifact(output_path, role="report")
 
@@ -1139,7 +1131,12 @@ class OperatorOperations:
                     else render_comparison_markdown(result)
                 )
                 valid = result.comparison_valid
-        _write_exclusive(output_path, text)
+        _write_exclusive(
+            output_path,
+            text,
+            input_paths=(baseline_path, current_path, pricing_path),
+            output_role="comparison output",
+        )
         artifact = _artifact(output_path, role="comparison")
         details: tuple[str, ...] = ()
         if not valid:

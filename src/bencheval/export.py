@@ -11,6 +11,7 @@ from bencheval.evidence import (
     read_evidence_jsonl,
 )
 from bencheval.exceptions import BenchEvalError, EvidenceValidationError
+from bencheval.path_safety import symlink_component_in_path
 from bencheval.stats import attempt_launch_key, deduplicate_attempt_records
 
 
@@ -232,6 +233,14 @@ def export_evidence(
     fmt: str,
     output_dir: Path,
 ) -> Path:
+    if symlink_component_in_path(output_dir) is not None:
+        raise BenchEvalError(f"export output directory contains a symlink component: {output_dir}")
+    if output_dir.resolve() == evidence_path.resolve():
+        raise BenchEvalError(
+            f"export output directory must not alias input evidence {evidence_path}",
+        )
+    if output_dir.exists() and not output_dir.is_dir():
+        raise BenchEvalError(f"export output path exists and is not a directory: {output_dir}")
     raw_records = read_evidence_jsonl(evidence_path)
     records, conflicts = deduplicate_attempt_records(raw_records, scope_by_config=True)
     if conflicts:

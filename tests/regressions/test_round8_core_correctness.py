@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,7 @@ from pydantic import ValidationError
 
 from bencheval.agent_registry import load_agent_catalog
 from bencheval.benchmark_registry import load_benchmark_catalog
+from bencheval.evidence import EvidenceRecord
 from bencheval.exceptions import BenchEvalError
 from bencheval.model_registry import (
     ModelRegistry,
@@ -130,3 +133,129 @@ def test_r8_11_sibling_catalogs_enforce_unique_ids(tmp_path: Path) -> None:
     shutil.copyfile(src_ag, ag_dir / "b.yaml")
     with pytest.raises(BenchEvalError, match="duplicate agent id"):
         load_agent_catalog(ag_dir)
+
+
+# --- R8-02: CLI report/compare must never overwrite input evidence ----------
+
+
+def _runtime_row(runtime_name: str) -> EvidenceRecord:
+    return EvidenceRecord(
+        run_id=f"run-{runtime_name}",
+        task_id="fix-git",
+        instance_id="fix-git",
+        model_id="runtime-default",
+        execution_profile="E1",
+        backend="harbor",
+        benchmark_id="terminal-bench",
+        benchmark_version="terminal-bench@2.1",
+        slice_id="smoke-5",
+        adapter_id="terminal-bench-harbor",
+        harness_kind="harbor",
+        harness_version="harbor@1",
+        runtime_id=runtime_name,
+        runtime_version=f"{runtime_name}@1",
+        runtime_kind="cli_agent",
+        runtime_config_hash=f"sha256:{runtime_name}",
+        provider_id="bytellm",
+        provider_config_hash="sha256:bytellm-test",
+        interpretation_label="runtime_comparison",
+        primary_pass=True,
+        partial_score=1.0,
+        failure_labels=[],
+        cost_usd=0.1,
+        latency_sec=10.0,
+        created_at=datetime(2026, 12, 18, tzinfo=UTC),
+        artifact_paths=[],
+        verifier_log_path=None,
+    )
+
+
+def test_r8_02_cli_report_and_compare_reject_input_aliasing_and_allow_refresh(
+    tmp_path: Path,
+) -> None:
+    exe = str(Path(sys.executable).parent / "bencheval")
+    left = tmp_path / "left.jsonl"
+    right = tmp_path / "right.jsonl"
+    left.write_text(_runtime_row("claude-code").model_dump_json() + "\n", encoding="utf-8")
+    right.write_text(_runtime_row("codex-cli").model_dump_json() + "\n", encoding="utf-8")
+    left_bytes = left.read_bytes()
+    right_bytes = right.read_bytes()
+
+    hardlink_left = tmp_path / "hardlink-left.jsonl"
+    os.link(left, hardlink_left)
+    symlink_left = tmp_path / "symlink-left.jsonl"
+    symlink_left.symlink_to(left)
+
+    # Distinct new path succeeds and refreshing an existing unrelated output succeeds.
+    report_out = tmp_path / "report.md"
+    for _ in range(2):
+        ok = subprocess.run(
+            [exe, "report", str(left), "--output", str(report_out)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert ok.returncode == 0, ok.stderr
+        assert report_out.read_text(encoding="utf-8").startswith("# BenchEval Evidence Report")
+
+    compare_out = tmp_path / "compare.md"
+    for mode in ("auto", "product"):
+        for _ in range(2):
+            ok = subprocess.run(
+                [
+                    exe,
+                    "compare",
+                    str(left),
+                    str(right),
+                    "--mode",
+                    mode,
+                    "--output",
+                    str(compare_out),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert ok.returncode == 0, ok.stderr
+            assert compare_out.is_file()
+
+    # Overwriting input directly, via hardlink, or via symlink is refused without modifying input.
+    for bad_target in (left, hardlink_left, symlink_left):
+        res_rep = subprocess.run(
+            [exe, "report", str(left), "--output", str(bad_target)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_rep.returncode == 1, res_rep.stdout
+        assert left.read_bytes() == left_bytes
+
+        for mode in ("auto", "product"):
+            res_cmp = subprocess.run(
+                [
+                    exe,
+                    "compare",
+                    str(left),
+                    str(right),
+                    "--mode",
+                    mode,
+                    "--output",
+                    str(bad_target),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res_cmp.returncode == 1, res_cmp.stdout
+            assert left.read_bytes() == left_bytes
+            assert right.read_bytes() == right_bytes
+
+    # Compare also rejects aliasing current input.
+    res_cur = subprocess.run(
+        [exe, "compare", str(left), str(right), "--output", str(right)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_cur.returncode == 1, res_cur.stdout
+    assert right.read_bytes() == right_bytes

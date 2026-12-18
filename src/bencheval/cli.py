@@ -45,6 +45,10 @@ from bencheval.live_run_manifest import (
     read_live_run_projections,
 )
 from bencheval.model_registry import load_model_registry
+from bencheval.path_safety import (
+    ensure_output_does_not_alias_inputs,
+    write_checked_text_output,
+)
 from bencheval.provider_registry import DEFAULT_PROVIDER_ID, load_provider_catalog
 from bencheval.report import generate_evidence_report_with_runtime_panel
 from bencheval.runtime_registry import load_runtime_catalog
@@ -508,18 +512,25 @@ def _compare_run(args: argparse.Namespace) -> int:
     try:
         from bencheval.score_summary import require_per_instance_comparison_unit
 
-        baseline = read_evidence_jsonl(Path(args.baseline))
-        current = read_evidence_jsonl(Path(args.current))
+        baseline_path = Path(args.baseline)
+        current_path = Path(args.current)
+        output_path = Path(args.output)
+        pricing_arg = getattr(args, "pricing", None)
+        input_paths = (baseline_path, current_path, pricing_arg)
+        ensure_output_does_not_alias_inputs(
+            output_path,
+            input_paths,
+            output_role="comparison output",
+        )
+        baseline = read_evidence_jsonl(baseline_path)
+        current = read_evidence_jsonl(current_path)
         require_per_instance_comparison_unit(
             baseline,
             current,
             baseline_label=str(args.baseline),
             current_label=str(args.current),
         )
-        output_path = Path(args.output)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
         mode = getattr(args, "mode", "auto")
-        pricing_arg = getattr(args, "pricing", None)
         fmt = "json" if args.format == "json" else "markdown"
 
         if mode == "product":
@@ -529,20 +540,22 @@ def _compare_run(args: argparse.Namespace) -> int:
                 current,
                 pricing_sheet=pricing_sheet,
             )
-            if fmt == "json":
-                output_path.write_text(
-                    render_product_comparison_json(product_report),
-                    encoding="utf-8",
-                )
-            else:
-                output_path.write_text(
-                    render_product_comparison_markdown(product_report),
-                    encoding="utf-8",
-                )
+            rendered = (
+                render_product_comparison_json(product_report)
+                if fmt == "json"
+                else render_product_comparison_markdown(product_report)
+            )
+            write_checked_text_output(
+                output_path,
+                rendered,
+                input_paths=input_paths,
+                exclusive=False,
+                output_role="comparison output",
+            )
             payload = {
                 "mode": "product",
-                "baseline": str(Path(args.baseline).resolve()),
-                "current": str(Path(args.current).resolve()),
+                "baseline": str(baseline_path.resolve()),
+                "current": str(current_path.resolve()),
                 "format": fmt,
                 "output": str(output_path.resolve()),
                 "interpretation_label": product_report.interpretation_label,
@@ -563,20 +576,22 @@ def _compare_run(args: argparse.Namespace) -> int:
             use_model = not use_runtime and is_model_comparison_evidence(baseline, current)
             if use_model:
                 model_report = compare_model_evidence(baseline, current)
-                if fmt == "json":
-                    output_path.write_text(
-                        render_model_comparison_json(model_report),
-                        encoding="utf-8",
-                    )
-                else:
-                    output_path.write_text(
-                        render_model_comparison_markdown(model_report),
-                        encoding="utf-8",
-                    )
+                rendered = (
+                    render_model_comparison_json(model_report)
+                    if fmt == "json"
+                    else render_model_comparison_markdown(model_report)
+                )
+                write_checked_text_output(
+                    output_path,
+                    rendered,
+                    input_paths=input_paths,
+                    exclusive=False,
+                    output_role="comparison output",
+                )
                 payload = {
                     "mode": "model",
-                    "baseline": str(Path(args.baseline).resolve()),
-                    "current": str(Path(args.current).resolve()),
+                    "baseline": str(baseline_path.resolve()),
+                    "current": str(current_path.resolve()),
                     "format": fmt,
                     "output": str(output_path.resolve()),
                     "interpretation_label": model_report.interpretation_label,
@@ -586,20 +601,22 @@ def _compare_run(args: argparse.Namespace) -> int:
                 comparison_valid = model_report.validity.valid
             elif use_runtime:
                 runtime_report = compare_runtime_evidence(baseline, current)
-                if fmt == "json":
-                    output_path.write_text(
-                        render_runtime_comparison_json(runtime_report),
-                        encoding="utf-8",
-                    )
-                else:
-                    output_path.write_text(
-                        render_runtime_comparison_markdown(runtime_report),
-                        encoding="utf-8",
-                    )
+                rendered = (
+                    render_runtime_comparison_json(runtime_report)
+                    if fmt == "json"
+                    else render_runtime_comparison_markdown(runtime_report)
+                )
+                write_checked_text_output(
+                    output_path,
+                    rendered,
+                    input_paths=input_paths,
+                    exclusive=False,
+                    output_role="comparison output",
+                )
                 payload = {
                     "mode": "runtime",
-                    "baseline": str(Path(args.baseline).resolve()),
-                    "current": str(Path(args.current).resolve()),
+                    "baseline": str(baseline_path.resolve()),
+                    "current": str(current_path.resolve()),
                     "format": fmt,
                     "output": str(output_path.resolve()),
                     "interpretation_label": runtime_report.interpretation_label,
@@ -609,14 +626,22 @@ def _compare_run(args: argparse.Namespace) -> int:
                 comparison_valid = runtime_report.validity.valid
             else:
                 report = compare_evidence_runs(baseline, current)
-                if fmt == "json":
-                    output_path.write_text(render_comparison_json(report), encoding="utf-8")
-                else:
-                    output_path.write_text(render_comparison_markdown(report), encoding="utf-8")
+                rendered = (
+                    render_comparison_json(report)
+                    if fmt == "json"
+                    else render_comparison_markdown(report)
+                )
+                write_checked_text_output(
+                    output_path,
+                    rendered,
+                    input_paths=input_paths,
+                    exclusive=False,
+                    output_role="comparison output",
+                )
                 payload = {
                     "mode": "legacy",
-                    "baseline": str(Path(args.baseline).resolve()),
-                    "current": str(Path(args.current).resolve()),
+                    "baseline": str(baseline_path.resolve()),
+                    "current": str(current_path.resolve()),
                     "format": fmt,
                     "output": str(output_path.resolve()),
                     "pass_rate_delta": report.pass_rate_delta,
@@ -642,20 +667,30 @@ def _report_generate(args: argparse.Namespace) -> int:
 
     evidence_path = Path(args.evidence)
     output_path = Path(args.output)
+    pricing_arg = getattr(args, "pricing", None)
+    input_paths = (evidence_path, pricing_arg)
     try:
-        pricing_arg = getattr(args, "pricing", None)
+        ensure_output_does_not_alias_inputs(
+            output_path,
+            input_paths,
+            output_role="report output",
+        )
         pricing_sheet = load_pricing(pricing_arg) if pricing_arg is not None else None
         records = read_evidence_jsonl(evidence_path)
         report_md = generate_evidence_report_with_runtime_panel(
             records,
             pricing_sheet=pricing_sheet,
         )
+        write_checked_text_output(
+            output_path,
+            report_md,
+            input_paths=input_paths,
+            exclusive=False,
+            output_role="report output",
+        )
     except BenchEvalError as e:
         sys.stderr.write(f"error: {e}\n")
         return 1
-    try:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(report_md, encoding="utf-8")
     except OSError as e:
         sys.stderr.write(f"error: cannot write report output {output_path}: {e}\n")
         return 1
