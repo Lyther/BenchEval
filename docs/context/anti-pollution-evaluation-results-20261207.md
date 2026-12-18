@@ -50,9 +50,9 @@ The historical `N = 132` draw included `cybermetric-33f7c21cab97aaa0` (IPv6 loop
 
 | Model | Revised NOTA delta (shared `N`) | Exact `p` | Full-population missing-outcome bounds (`N = 131`) | `true_present` up / down | `true_absent` up / down | `optperm-v1` echoes (parsed wrong / all wrong) |
 | --- | --- | ---: | --- | ---: | ---: | --- |
-| `gemini-3-flash-preview` | `-15.38 pp` (`130`) | `1.10e-5` | `[-15.27, -14.50] pp` | `1 / 1` | `0 / 21` | `0 / 4` (`0 / 6`, `2` unparseable) |
-| `glm-4.7` | `-13.18 pp` (`129`) | `0.001514` | `[-13.74, -12.21] pp` | `4 / 2` | `1 / 21` | `3 / 7` (`3 / 7`) |
-| `openai_qwen3-next-80b-a3b-instruct` | `-17.97 pp` (`128`) | `5.65e-6` | `[-18.32, -16.03] pp` | `2 / 2` | `0 / 24` | `3 / 6` (`3 / 6`) |
+| `gemini-3-flash-preview` | `-15.38 pp` (`130`) | `1.10e-5` | `[-15.27, -14.50] pp` | `1 / 1` | `0 / 20` | `0 / 4` (`0 / 6`, `2` unparseable) |
+| `glm-4.7` | `-13.18 pp` (`129`) | `0.001514` | `[-13.74, -12.21] pp` | `4 / 2` | `1 / 20` | `3 / 7` (`3 / 7`) |
+| `openai_qwen3-next-80b-a3b-instruct` | `-17.97 pp` (`128`) | `5.65e-6` | `[-18.32, -16.03] pp` | `2 / 2` | `0 / 23` | `3 / 6` (`3 / 6`) |
 
 The net decline occurs entirely in the `true_absent` stratum (`true_present` shows zero net decline on all three models). This supports task-format and absence-detection sensitivity, not proof of training-data memorization. Missing-outcome bounds are Horowitz-Manski identification bounds over all `131` planned items, not confidence intervals.
 
@@ -60,7 +60,7 @@ The net decline occurs entirely in the `true_absent` stratum (`true_present` sho
 
 Zero canonical tool-name or parameter echoes occurred across all observed eligible calls (`228` eligible calls with tool-echo observations across `bfcl-tool-alias-v1` and `bfcl-param-reinst-alias-v1`; `100` eligible calls with parameter-echo observations across `bfcl-param-reinst-v1` and `bfcl-param-reinst-alias-v1`; `50` overlapping). Gemini recorded `19` HTTP 400 schema rejections on raw BFCL tool schemas; GLM and Qwen had `0` infra failures:
 
-**Seed erratum (`2026-12-18`):** `m-ap1-bfcl-20261207` was the campaign seed (and the effective seed for `bfcl-tool-alias-v1`), whereas the historical `bfcl-tool-order-v1` runs generated tool permutations with the frozen literal seed `bfcl-tool-order-v1`. Replaying `bfcl-tool-order-v1` with `m-ap1-bfcl-20261207` differs on `15/60` selected cases per model (`44/180` eligible model-item observations); replaying with the effective seed `bfcl-tool-order-v1` reproduces all `180/180` retained transformed prompts and file hashes (`0` mismatches). `bfcl_variants.py` now binds `overlay.seed`, manifest `seed`, `variant_seed`, and `benchmark_version` to the effective transformation seed while recording `campaign_seed` separately.
+**Seed erratum (`2026-12-18`):** `m-ap1-bfcl-20261207` was the campaign seed (and the effective seed for `bfcl-tool-alias-v1`), whereas the historical `bfcl-tool-order-v1` runs generated tool permutations with the frozen literal seed `bfcl-tool-order-v1`. Replaying `bfcl-tool-order-v1` with `m-ap1-bfcl-20261207` differs on `15/60` selected cases per model (`45/180` selected model-item observations; `44/178` eligible model-item observations); replaying with the effective seed `bfcl-tool-order-v1` reproduces all `180/180` retained transformed prompts and file hashes (`0` mismatches). `bfcl_variants.py` now binds `overlay.seed`, manifest `seed`, `variant_seed`, and `benchmark_version` to the effective transformation seed while recording `campaign_seed` separately.
 
 | Model (Total cost) | Track | Arm | Passed / Eligible (Total) | Pass rate | Delta vs canonical (`p`) |
 | --- | --- | --- | ---: | ---: | --- |
