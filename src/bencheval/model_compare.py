@@ -248,18 +248,18 @@ def assess_model_comparison_validity(
             or any(not is_captured_axis(v) for v in runtime_hashes)
         ):
             reasons.append("runtime_config_hash must be present and identical across all rows")
-        if has_agent:
-            actor_bindings = {
-                r.adapter_metadata.get("actor_binding_sha256") for r in baseline + current
-            }
-            if actor_bindings != {None} and (
-                None in actor_bindings
-                or len(actor_bindings) != 1
-                or any(not is_captured_axis(v) for v in actor_bindings)
-            ):
-                reasons.append(
-                    "actor_binding_sha256 must be present and identical across all agent rows",
-                )
+        actor_bindings = {
+            r.adapter_metadata.get("actor_binding_sha256") for r in baseline + current
+        }
+        if actor_bindings != {None} and (
+            None in actor_bindings
+            or len(actor_bindings) != 1
+            or any(not is_captured_axis(v) for v in actor_bindings)
+        ):
+            actor_noun = "agent" if has_agent else "runtime"
+            reasons.append(
+                f"actor_binding_sha256 must be present and identical across all {actor_noun} rows",
+            )
 
     if any(r.interpretation_label != "model_comparison" for r in baseline + current):
         reasons.append(

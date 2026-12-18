@@ -162,7 +162,7 @@ class OperationalSummaryDTO(ViewDTO):
     pass_unit_label: Literal["items", "all_correct_categories", "whole_slices"] = "items"
     attempt_conflict_tasks: tuple[str, ...] = ()
     dual_outcome_conflict_count: int
-    total_latency_sec: float
+    total_latency_sec: float | None = None
     phase_timings_sec: dict[str, float] = Field(default_factory=dict)
     pass_hat_k: dict[int, float] = Field(default_factory=dict)
     total_tokens: int = 0

@@ -188,13 +188,15 @@ def _build_operational_summary(
         allow_conflicts=True,
     )
     if pop.conflicts:
-        raw_rows = list(pop.raw_records)
+        distinct_rows: list[EvidenceRecord] = []
+        for row in pop.raw_records:
+            if not any(row == seen for seen in distinct_rows):
+                distinct_rows.append(row)
         conflict_count = sum(
             1
-            for row in raw_rows
+            for row in distinct_rows
             if extract_record_diagnostics(row).dual_outcome_conflict is not None
         )
-        est = estimate_records_cost(raw_rows, pricing_sheet)
         return OperationalSummaryDTO(
             pass_count=None,
             eligible_count=None,
@@ -202,14 +204,14 @@ def _build_operational_summary(
             pass_unit_label="items",
             attempt_conflict_tasks=pop.conflicts,
             dual_outcome_conflict_count=conflict_count,
-            total_latency_sec=round(sum(row.latency_sec for row in raw_rows), 3),
-            phase_timings_sec=aggregate_phase_timings(raw_rows),
+            total_latency_sec=None,
+            phase_timings_sec={},
             pass_hat_k={},
-            total_tokens=est.total_tokens,
-            unattributed_tokens=est.unattributed_tokens,
-            estimated_cost_usd=est.estimated_usd,
-            estimated_cost_basis=est.basis,
-            pricing_version=est.pricing_version,
+            total_tokens=0,
+            unattributed_tokens=0,
+            estimated_cost_usd=None,
+            estimated_cost_basis="conflict_suppressed",
+            pricing_version=None,
         )
     deduped = list(pop.records)
     eligible = list(pop.eligible_records)
