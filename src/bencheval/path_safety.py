@@ -122,8 +122,13 @@ def write_checked_text_output(
         try:
             descriptor = os.open(output_path, flags, 0o600)
         except OSError as exc:
+            label = (
+                f"exclusive output ({output_role})"
+                if output_role != "output"
+                else "exclusive output"
+            )
             raise BenchEvalError(
-                f"cannot create exclusive {output_role} {output_path}: {exc}",
+                f"cannot create {label} {output_path}: {exc}",
             ) from exc
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(text)
