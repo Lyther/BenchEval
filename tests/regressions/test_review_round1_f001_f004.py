@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import threading
 from datetime import UTC, datetime
@@ -316,22 +317,46 @@ def test_cli_register_allows_missing_with_dev_flag(tmp_path: Path) -> None:
     assert code == 0
 
 
-def test_preflight_only_mode_exits_zero_without_incrementing_failed() -> None:
+def test_preflight_only_mode_exits_zero_without_incrementing_failed(tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[2]
-    script = repo_root / "scripts" / "run-live-pilot-matrix.sh"
+    for rel in ("scripts/run-live-pilot-matrix.sh", "config/models.yaml"):
+        dest = tmp_path / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(repo_root / rel, dest)
+
+    shim_dir = tmp_path / "bin"
+    shim_dir.mkdir()
+    audit_log = tmp_path / "uv_calls.log"
+    uv_shim = shim_dir / "uv"
+    uv_shim.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        'case "$*" in\n'
+        '  "run --no-sync bencheval doctor "*) echo doctor >> "$AUDIT_LOG"; exit 1 ;;\n'
+        '  *write_preflight.py*) echo preflight >> "$AUDIT_LOG"; exit 0 ;;\n'
+        '  "run --no-sync bencheval run "*) echo "launch $*" >> "$AUDIT_LOG"; exit 77 ;;\n'
+        '  *) echo "unexpected $*" >> "$AUDIT_LOG"; exit 77 ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    uv_shim.chmod(0o700)
+
     proc = subprocess.run(
-        ["bash", str(script)],
-        cwd=repo_root,
+        ["bash", str(tmp_path / "scripts" / "run-live-pilot-matrix.sh")],
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         check=False,
-        timeout=600,
+        timeout=60,
         env={
-            **os.environ,
+            "PATH": f"{shim_dir}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "AUDIT_LOG": str(audit_log),
             "BENCHEVAL_ALLOW_PREFLIGHT_ONLY": "1",
             "BENCHEVAL_PILOT_MODEL": "kimi-k2.7-code",
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         },
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "preflight-only" in (proc.stdout + proc.stderr).lower()
+    recorded = audit_log.read_text(encoding="utf-8").splitlines()
+    assert recorded == ["doctor", "preflight", "doctor", "preflight"]
