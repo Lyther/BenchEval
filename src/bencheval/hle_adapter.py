@@ -710,6 +710,14 @@ def _model_basename(model_id: str) -> str:
     return _safe_token(Path(model_id).name.replace(os.sep, "_"))
 
 
+def _cais_model_basename(model_id: str) -> str:
+    """Match upstream CAIS ``os.path.basename(args.model)`` within one filename."""
+    name = os.path.basename(model_id.strip())
+    if not name or name in {".", ".."} or "/" in name or "\\" in name or "\x00" in name:
+        return _model_basename(model_id)
+    return name
+
+
 def hle_work_dir(artifacts_dir: Path) -> Path:
     return artifacts_dir.resolve() / "hle-work"
 
@@ -725,17 +733,19 @@ def hle_run_paths(
     run_id: str,
     provider_id: str,
     model_id: str,
+    api_model: str | None = None,
 ) -> HleRunPaths:
     work_dir = hle_work_dir(artifacts_dir)
     stem = hle_output_stem(run_id=run_id, provider_id=provider_id, model_id=model_id)
     predictions = work_dir / f"hle_{stem}.json"
+    effective_api = api_model if api_model is not None else model_id
     return HleRunPaths(
         work_dir=work_dir,
         predictions_path=predictions,
         # CAIS uses f"judged_{basename(predictions)}.json". The predictions
         # basename already ends in .json, yielding the official .json.json name.
         judged_path=work_dir / f"judged_{predictions.name}.json",
-        default_predictions_path=work_dir / f"hle_{_model_basename(model_id)}.json",
+        default_predictions_path=work_dir / f"hle_{_cais_model_basename(effective_api)}.json",
     )
 
 
@@ -821,11 +831,13 @@ def build_hle_run_commands(
             f"(symlinked or out-of-checkout scripts are refused); "
             f"clone https://github.com/centerforaisafety/hle and set {_HLE_HOME_ENV}",
         )
+    candidate_api, _ = hle_effective_model_ids(plan)
     paths = hle_run_paths(
         artifacts_dir=artifacts_dir,
         run_id=run_id,
         provider_id=plan.provider_id,
         model_id=plan.model_id,
+        api_model=candidate_api,
     )
     from bencheval.identity_strings import catalog_benchmark_identity
 
@@ -1203,6 +1215,7 @@ def parse_hle_official_score(
     if judged_path is not None:
         candidates.append(judged_path)
     elif eval_dir.is_dir():
+        candidates.append(eval_dir / f"judged_hle_{_cais_model_basename(model_id)}.json.json")
         candidates.append(eval_dir / f"judged_hle_{_model_basename(model_id)}.json.json")
 
     seen: set[Path] = set()
@@ -1387,11 +1400,13 @@ def run_hle_slice(
     datasets_cache_fd: int | None = None
     datasets_cache_manifest: tuple[tuple[str, str], ...] | None = None
     try:
+        candidate_api, _ = hle_effective_model_ids(plan)
         paths = hle_run_paths(
             artifacts_dir=artifacts_dir,
             run_id=run_id,
             provider_id=plan.provider_id,
             model_id=plan.model_id,
+            api_model=candidate_api,
         )
         prepare_hle_work_dir(paths)
         work_fd = open_owned_dir_fd(paths.work_dir, role="hle work directory")

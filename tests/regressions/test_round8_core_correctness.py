@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -17,8 +19,10 @@ from bencheval.agent_registry import load_agent_catalog
 from bencheval.application.operations import OperatorOperations
 from bencheval.benchmark_plan import plan_control_plane
 from bencheval.benchmark_registry import load_benchmark_catalog
-from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink
-from bencheval.exceptions import BenchEvalError, ComparisonError
+from bencheval.control_plane_executor import execute_control_plane_run
+from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink, read_evidence_jsonl
+from bencheval.exceptions import AdapterFailureError, BenchEvalError, ComparisonError
+from bencheval.hle_adapter import HleCliResult, run_hle_slice
 from bencheval.live_proof import qualify_passed_registration_evidence
 from bencheval.model_registry import (
     ModelRegistry,
@@ -451,3 +455,141 @@ def test_r8_01_bfcl_category_aggregates_rejected_in_compare_pass_hat_k_and_gener
         for inst in plan_exact.instances
     ]
     assert aggregate_pass_hat_k(exact_rows) == {1: (1.0, 5)}
+
+
+# --- R8-07: HLE prediction filename uses effective API model ----------------
+
+
+@pytest.mark.parametrize(
+    ("model_id", "expected_api_basename"),
+    [
+        ("gemini-3-flash-preview-fc", "gemini-3-flash-preview"),
+        ("ollama-qwen3.5-397b-fc", "qwen3.5:397b"),
+    ],
+)
+def test_r8_07_hle_resolves_default_predictions_from_effective_api_model(
+    tmp_path: Path,
+    model_id: str,
+    expected_api_basename: str,
+) -> None:
+    hle_home = tmp_path / "hle-home" / "hle_eval"
+    hle_home.mkdir(parents=True)
+    for name in ("run_model_predictions.py", "run_judge_results.py"):
+        (hle_home / name).write_text("# offline hle alias stub\n", encoding="utf-8")
+
+    plan = plan_control_plane(
+        benchmark_id="hle",
+        slice_id="smoke",
+        runtime_id=None,
+        model_id=model_id,
+    )
+    phases: list[str] = []
+
+    def runner(command, *, cwd, timeout_sec, env):
+        del timeout_sec, env
+        assert cwd is not None
+        if "run_model_predictions.py" in command[1]:
+            phases.append("predict")
+            api_model = command[command.index("--model") + 1]
+            assert os.path.basename(api_model) == expected_api_basename
+            (cwd / f"hle_{os.path.basename(api_model)}.json").write_text("{}", encoding="utf-8")
+        else:
+            phases.append("judge")
+            pred = Path(command[command.index("--predictions") + 1])
+            assert pred.is_file()
+            (cwd / f"judged_{pred.name}.json").write_text(
+                json.dumps(
+                    {
+                        "q1": {"judge_response": {"correct": "yes"}},
+                        "q2": {"judge_response": {"correct": "yes"}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+        return HleCliResult(0, "", "", 0.01, tuple(command))
+
+    with patch.dict(os.environ, {"BENCHEVAL_HLE_HOME": str(hle_home.parent)}):
+        outcomes = run_hle_slice(
+            plan=plan,
+            artifacts_dir=tmp_path / f"art-{model_id}",
+            repo_root=tmp_path,
+            process_runner=runner,
+            run_id=f"run-{model_id}",
+        )
+    assert phases == ["predict", "judge"]
+    assert len(outcomes) == 1
+    assert outcomes[0].primary_pass is True
+
+
+# --- R8-08: Whole-slice failures write per-slot failure logs ----------------
+
+
+@pytest.mark.parametrize(
+    ("benchmark_id", "slice_id", "runner_kwarg"),
+    [
+        ("gpqa-diamond", "smoke", "gpqa_process_runner"),
+        ("hle", "smoke", "hle_process_runner"),
+    ],
+)
+def test_r8_08_whole_slice_failure_records_per_slot_failure_artifact(
+    tmp_path: Path,
+    benchmark_id: str,
+    slice_id: str,
+    runner_kwarg: str,
+) -> None:
+    plan = plan_control_plane(
+        benchmark_id=benchmark_id,
+        slice_id=slice_id,
+        runtime_id=None,
+        model_id="kimi-k2.7-code",
+    )
+
+    def fail(*args, **kwargs):
+        del args, kwargs
+        raise AdapterFailureError(
+            "forced slice failure",
+            failure_label="harness_failure",
+            latency_sec=0.25,
+            cost_usd=0.05,
+        )
+
+    out_path = tmp_path / f"{benchmark_id}.jsonl"
+    kwargs: dict[str, object] = {runner_kwarg: fail}
+    if benchmark_id == "hle":
+        hle_home = tmp_path / "hle-home" / "hle_eval"
+        hle_home.mkdir(parents=True, exist_ok=True)
+        for name in ("run_model_predictions.py", "run_judge_results.py"):
+            (hle_home / name).write_text("# stub\n", encoding="utf-8")
+        with patch.dict(os.environ, {"BENCHEVAL_HLE_HOME": str(hle_home.parent)}):
+            execute_control_plane_run(
+                plan=plan,
+                output_path=out_path,
+                artifacts_dir=tmp_path / f"art-{benchmark_id}",
+                run_id=f"fail-{benchmark_id}",
+                **kwargs,  # type: ignore[arg-type]
+            )
+    else:
+        execute_control_plane_run(
+            plan=plan,
+            output_path=out_path,
+            artifacts_dir=tmp_path / f"art-{benchmark_id}",
+            run_id=f"fail-{benchmark_id}",
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    rows = read_evidence_jsonl(out_path)
+    assert len(rows) == len(plan.instances) >= 2
+    seen_paths: set[str] = set()
+    for idx, row in enumerate(rows):
+        assert row.verifier_log_path is not None
+        seen_paths.add(row.verifier_log_path)
+        payload = json.loads(Path(row.verifier_log_path).read_text(encoding="utf-8"))
+        assert payload["instance_id"] == row.instance_id
+        if idx == 0:
+            assert row.latency_sec == pytest.approx(0.25)
+            if benchmark_id == "gpqa-diamond":
+                assert row.cost_usd == pytest.approx(0.05)
+        else:
+            assert row.latency_sec == 0.0
+            assert row.cost_usd == 0.0
+    assert len(seen_paths) == len(rows)

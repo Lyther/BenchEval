@@ -1519,7 +1519,7 @@ def _execute_gpqa(
                     instance_id=inst.instance_id,
                     execution_profile=execution_profile,
                     error=_slice_slot_failure_error(e, slot_index=idx, total_slots=total_slots),
-                    artifacts_dir=run_artifacts,
+                    artifacts_dir=run_artifacts / inst.instance_id,
                     cleanup_result=cleanup_result,
                 )
                 sink.append_jsonl(output_path, record)
@@ -1608,7 +1608,7 @@ def _execute_hle(
                     instance_id=inst.instance_id,
                     execution_profile=execution_profile,
                     error=_slice_slot_failure_error(e, slot_index=idx, total_slots=total_slots),
-                    artifacts_dir=run_artifacts,
+                    artifacts_dir=run_artifacts / inst.instance_id,
                     cleanup_result=cleanup_result,
                 )
                 sink.append_jsonl(output_path, record)
@@ -1709,7 +1709,7 @@ def _execute_cybermetric(
                     instance_id=inst.instance_id,
                     execution_profile=execution_profile,
                     error=_slice_slot_failure_error(e, slot_index=idx, total_slots=total_slots),
-                    artifacts_dir=run_artifacts,
+                    artifacts_dir=run_artifacts / inst.instance_id,
                     cleanup_result=cleanup_result,
                 )
                 sink.append_jsonl(output_path, record)
