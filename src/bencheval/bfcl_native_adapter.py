@@ -167,7 +167,7 @@ class BfclProcessRunner(Protocol):
         command: Sequence[str],
         *,
         cwd: Path | None,
-        timeout_sec: int,
+        timeout_sec: int | float,
         env: Mapping[str, str],
     ) -> BfclCliResult: ...
 
@@ -293,7 +293,7 @@ def _default_process_runner(
     command: Sequence[str],
     *,
     cwd: Path | None,
-    timeout_sec: int,
+    timeout_sec: int | float,
     env: Mapping[str, str],
 ) -> BfclCliResult:
     start = time.monotonic()
@@ -1590,7 +1590,7 @@ def run_bfcl_instance(
     artifacts_dir: Path,
     repo_root: Path,
     process_runner: BfclProcessRunner | None = None,
-    timeout_sec: int | None = None,
+    timeout_sec: int | float | None = None,
     harness_version: str | None = None,
     benchmark_identity: str | None = None,
     derived_source: DerivedSource | None = None,
@@ -1847,8 +1847,8 @@ def run_bfcl_instance(
                     f"bfcl category result for {test_category!r} is corrupt or empty",
                     failure_label="evidence_corrupt",
                 )
-        remaining = remaining_timeout_sec(deadline)
-        if remaining <= 0:
+        left_sec = deadline - time.monotonic()
+        if left_sec <= 0:
             generation_latency_included = True
             raise AdapterFailureError(
                 f"bfcl harness timed out after {wall}s",
@@ -1856,6 +1856,9 @@ def run_bfcl_instance(
                 latency_sec=generate_cli.latency_sec,
                 adapter_metadata=_bfcl_command_metadata(generate_command),
             )
+        remaining: int | float = (
+            remaining_timeout_sec(deadline) if left_sec >= 1.0 else max(0.001, left_sec)
+        )
         # The evaluate phase consumes mutable possible_answer bytes from the
         # installed package; re-verify the pin on both sides of the subprocess.
         _reverify_bfcl_package_data(plan=plan, process_runner=process_runner)

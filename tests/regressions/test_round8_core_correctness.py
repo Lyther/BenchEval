@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -20,8 +21,10 @@ from bencheval.application.operations import OperatorOperations
 from bencheval.benchmark_plan import plan_control_plane
 from bencheval.benchmark_registry import load_benchmark_catalog
 from bencheval.control_plane_executor import execute_control_plane_run
+from bencheval.domain import RunPlan
 from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink, read_evidence_jsonl
 from bencheval.exceptions import AdapterFailureError, BenchEvalError, ComparisonError
+from bencheval.external_agent_adapter import _default_process_runner as external_default_runner
 from bencheval.hle_adapter import HleCliResult, run_hle_slice
 from bencheval.live_proof import qualify_passed_registration_evidence
 from bencheval.model_registry import (
@@ -31,9 +34,16 @@ from bencheval.model_registry import (
 )
 from bencheval.provider_registry import load_provider_catalog
 from bencheval.report import generate_evidence_report_with_runtime_panel
+from bencheval.run_bundle import export_run_bundle
 from bencheval.runtime_registry import load_runtime_catalog
 from bencheval.score_summary import summarize_native_scores
 from bencheval.stats import aggregate_pass_hat_k
+from bencheval.terminal_bench_harbor import (
+    HarborCliResult,
+)
+from bencheval.terminal_bench_harbor import (
+    _default_process_runner as harbor_default_runner,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -593,3 +603,173 @@ def test_r8_08_whole_slice_failure_records_per_slot_failure_artifact(
             assert row.latency_sec == 0.0
             assert row.cost_usd == 0.0
     assert len(seen_paths) == len(rows)
+
+
+# --- R8-09: private legacy export-run fails closed on unreadable references -
+
+
+def test_r8_09_private_export_rejects_unreadable_referenced_artifact_and_allows_unreferenced(
+    tmp_path: Path,
+) -> None:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("chmod(0) remains readable under root")
+
+    raw = tmp_path / "raw"
+    referenced = raw / "task" / "result.json"
+    referenced.parent.mkdir(parents=True)
+    referenced.write_text('{"resolved": true}\n', encoding="utf-8")
+    unreferenced = raw / "task" / "extra.tmp"
+    unreferenced.write_text("optional\n", encoding="utf-8")
+
+    evidence = tmp_path / "evidence.jsonl"
+    row = EvidenceRecord(
+        run_id="r8-09-probe",
+        task_id="task",
+        model_id="offline-model",
+        execution_profile="E0",
+        primary_pass=True,
+        partial_score=1.0,
+        cost_usd=0.0,
+        latency_sec=1.0,
+        artifact_paths=["task/result.json"],
+        verifier_log_path="task/result.json",
+        created_at=datetime(2026, 12, 18, tzinfo=UTC),
+    )
+    evidence.write_text(row.model_dump_json() + "\n", encoding="utf-8")
+
+    # Unreadable referenced artifact must fail closed with no archive published.
+    bundle_bad = tmp_path / "bundle-bad"
+    referenced.chmod(0)
+    try:
+        with pytest.raises(BenchEvalError, match=r"read|copy|artifact|referenced"):
+            export_run_bundle(
+                evidence_path=evidence,
+                output_dir=bundle_bad,
+                raw_dir=raw,
+                redaction="private",
+            )
+        assert not (tmp_path / "bundle-bad.tar.gz").exists()
+        assert not bundle_bad.exists() or not any(bundle_bad.iterdir())
+    finally:
+        referenced.chmod(0o600)
+
+    # Unreadable unreferenced file stays skipped in raw_skipped.txt while export succeeds.
+    bundle_ok = tmp_path / "bundle-ok"
+    unreferenced.chmod(0)
+    try:
+        archive = export_run_bundle(
+            evidence_path=evidence,
+            output_dir=bundle_ok,
+            raw_dir=raw,
+            redaction="private",
+        )
+        assert archive.is_file()
+        assert (bundle_ok / "raw" / "task" / "result.json").is_file()
+        assert "task/extra.tmp" in (bundle_ok / "raw_skipped.txt").read_text(encoding="utf-8")
+    finally:
+        unreferenced.chmod(0o600)
+
+
+# --- R8-10A: bounded process-group timeout terminates descendants -----------
+
+
+@pytest.mark.parametrize(
+    ("runner", "ignore_sigterm"),
+    [
+        (harbor_default_runner, False),
+        (external_default_runner, False),
+        (harbor_default_runner, True),
+    ],
+)
+def test_r8_10a_process_group_timeout_terminates_descendants(
+    tmp_path: Path,
+    runner,
+    ignore_sigterm: bool,
+) -> None:
+    marker = tmp_path / "after-timeout"
+    pidfile = tmp_path / "child.pid"
+    sig_setup = (
+        "import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); " if ignore_sigterm else ""
+    )
+    child = (
+        f"{sig_setup}import time; from pathlib import Path; "
+        f"time.sleep(2.8); Path({str(marker)!r}).write_text('escaped')"
+    )
+    parent = (
+        "import subprocess, sys, time; from pathlib import Path; "
+        f"p = subprocess.Popen([sys.executable, '-B', '-c', {child!r}], "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        f"Path({str(pidfile)!r}).write_text(str(p.pid)); "
+        "time.sleep(30)"
+    )
+    with pytest.raises(AdapterFailureError) as exc_info:
+        runner([sys.executable, "-B", "-c", parent], cwd=tmp_path, timeout_sec=0.5)
+    assert exc_info.value.failure_label == "runtime_budget_exceeded"
+    child_pid = int(pidfile.read_text(encoding="utf-8"))
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)
+    time.sleep(0.3)
+    assert not marker.exists()
+
+
+# --- R8-10B: tighter total wall budget clamps per-instance timeout ----------
+
+
+def test_r8_10b_total_wall_clock_deadline_clamps_subsequent_instance_timeout(
+    tmp_path: Path,
+) -> None:
+    base = plan_control_plane(
+        benchmark_id="terminal-bench",
+        slice_id="smoke-5",
+        runtime_id="claude-code",
+        model_id="kimi-k2.7-code",
+    )
+    payload = base.model_dump(mode="json")
+    payload.update(
+        instances=payload["instances"][:2],
+        max_wall_clock_sec=2,
+        max_wall_clock_sec_per_instance=2,
+    )
+    plan = RunPlan.model_validate(payload)
+    seen: list[int | float] = []
+
+    def harness(command, *, cwd, timeout_sec):
+        del cwd
+        seen.append(timeout_sec)
+        if len(seen) == 1:
+            time.sleep(1.2)
+            jobs = Path(command[command.index("--jobs-dir") + 1])
+            jobs.mkdir(parents=True)
+            actor = plan.actor_binding_snapshot
+            assert actor is not None
+            (jobs / "result.json").write_text(
+                json.dumps(
+                    {
+                        "resolved": True,
+                        "agent_info": {
+                            "name": actor.harbor_agent,
+                            "version": actor.agent_version_pin,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return HarborCliResult(0, "", "", 1.2, tuple(command))
+        raise AdapterFailureError(
+            f"timed out after {timeout_sec}s",
+            failure_label="runtime_budget_exceeded",
+            latency_sec=float(timeout_sec),
+        )
+
+    summary = execute_control_plane_run(
+        plan=plan,
+        output_path=tmp_path / "evidence.jsonl",
+        artifacts_dir=tmp_path / "artifacts",
+        harbor_process_runner=harness,
+        run_id="r8-10b-budget",
+    )
+    assert len(seen) == 2
+    assert seen[0] == 2
+    assert 0 < seen[1] <= 0.85
+    assert summary.passed_count == 1
+    assert summary.failed_count == 1

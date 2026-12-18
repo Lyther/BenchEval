@@ -27,7 +27,7 @@ from bencheval.domain import CleanupResult, ExecutionProfile, FailureLabel, RunP
 from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
 from bencheval.ids import new_run_id
-from bencheval.lifecycle import cleanup_transient_artifacts
+from bencheval.lifecycle import cleanup_transient_artifacts, run_bounded_subprocess_group
 from bencheval.path_safety import ensure_resolved_under_root, validate_control_plane_instance_id
 from bencheval.paths import repo_root as _repo_root
 from bencheval.paths import results_root as _results_root
@@ -125,19 +125,15 @@ def _default_process_runner(
     command: Sequence[str],
     *,
     cwd: Path | None,
-    timeout_sec: int,
+    timeout_sec: int | float,
 ) -> ExternalAgentCliResult:
     start = time.monotonic()
     try:
-        proc = subprocess.run(
-            list(command),
-            cwd=str(cwd) if cwd is not None else None,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=timeout_sec,
+        proc = run_bounded_subprocess_group(
+            command,
+            cwd=cwd,
+            timeout_sec=timeout_sec,
+            subprocess_module=subprocess,
         )
     except subprocess.TimeoutExpired as e:
         elapsed = time.monotonic() - start
@@ -256,7 +252,7 @@ def run_external_agent_instance(
     artifacts_dir: Path,
     repo_root: Path,
     process_runner: ExternalAgentProcessRunner | None = None,
-    timeout_sec: int | None = None,
+    timeout_sec: int | float | None = None,
     capture_root: Path | None = None,
 ) -> ExternalAgentInstanceOutcome:
     """Run one agent attempt and capture its logs under BenchEval ownership.
@@ -465,10 +461,16 @@ def execute_external_agent_run(
         passed = 0
         spent_cost_usd = 0.0
         spent_wall_sec = 0.0
-        for inst in plan.instances:
+        run_started = time.monotonic()
+        for idx, inst in enumerate(plan.instances):
             instance_id = inst.instance_id
+            effective_spent_wall_sec = (
+                0.0 if idx == 0 else max(spent_wall_sec, time.monotonic() - run_started)
+            )
             cost_hit = plan.max_cost_usd > 0 and spent_cost_usd >= plan.max_cost_usd
-            wall_hit = plan.max_wall_clock_sec > 0 and spent_wall_sec >= plan.max_wall_clock_sec
+            wall_hit = (
+                plan.max_wall_clock_sec > 0 and effective_spent_wall_sec >= plan.max_wall_clock_sec
+            )
             if cost_hit or wall_hit:
                 record = _agent_budget_skip_record(
                     plan=plan,
@@ -478,15 +480,22 @@ def execute_external_agent_run(
                     adapter_id=adapter_id,
                     provider_config_hash=provider_config_hash,
                     spent_cost_usd=spent_cost_usd,
-                    spent_wall_sec=spent_wall_sec,
+                    spent_wall_sec=effective_spent_wall_sec,
                 )
                 sink.append_jsonl(output_path, record)
                 continue
             try:
                 # Both wall budgets bind every attempt: the run's remaining total
                 # and the per-instance ceiling (docs/architecture.md §9).
-                remaining = max(1, int(plan.max_wall_clock_sec - spent_wall_sec))
-                per_instance = min(remaining, plan.max_wall_clock_sec_per_instance)
+                per_inst_cap = max(1, plan.max_wall_clock_sec_per_instance)
+                per_instance: int | float
+                if plan.max_wall_clock_sec > 0:
+                    left_sec = plan.max_wall_clock_sec - effective_spent_wall_sec
+                    per_instance = (
+                        per_inst_cap if left_sec >= per_inst_cap else max(0.001, left_sec)
+                    )
+                else:
+                    per_instance = per_inst_cap
                 outcome = run_external_agent_instance(
                     plan=plan,
                     instance_id=instance_id,

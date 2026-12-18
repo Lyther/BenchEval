@@ -32,6 +32,7 @@ from bencheval.evidence import (
     finite_nonneg_float,
 )
 from bencheval.exceptions import AdapterFailureError, BenchEvalError
+from bencheval.lifecycle import run_bounded_subprocess_group
 from bencheval.model_binding import ModelBinding, require_snapshot_endpoint
 from bencheval.path_safety import validate_control_plane_instance_id
 from bencheval.redaction import env_secret_values, redact_string
@@ -145,7 +146,7 @@ class HarborProcessRunner(Protocol):
         command: Sequence[str],
         *,
         cwd: Path | None,
-        timeout_sec: int,
+        timeout_sec: int | float,
     ) -> HarborCliResult: ...
 
 
@@ -585,19 +586,15 @@ def _default_process_runner(
     command: Sequence[str],
     *,
     cwd: Path | None,
-    timeout_sec: int,
+    timeout_sec: int | float,
 ) -> HarborCliResult:
     start = time.monotonic()
     try:
-        proc = subprocess.run(
-            list(command),
-            cwd=str(cwd) if cwd is not None else None,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=timeout_sec,
+        proc = run_bounded_subprocess_group(
+            command,
+            cwd=cwd,
+            timeout_sec=timeout_sec,
+            subprocess_module=subprocess,
         )
     except subprocess.TimeoutExpired as e:
         elapsed = time.monotonic() - start
@@ -1385,7 +1382,7 @@ def run_harbor_dataset_instance(
     dataset: str,
     expected_adapter_id: str,
     process_runner: HarborProcessRunner | None = None,
-    timeout_sec: int | None = None,
+    timeout_sec: int | float | None = None,
     runtime_catalog: RuntimeCatalog | None = None,
     installed_agents: Sequence[str] | None = None,
 ) -> TerminalBenchInstanceOutcome:
@@ -1604,7 +1601,7 @@ def run_terminal_bench_instance(
     artifacts_dir: Path,
     repo_root: Path,
     process_runner: HarborProcessRunner | None = None,
-    timeout_sec: int | None = None,
+    timeout_sec: int | float | None = None,
     runtime_catalog: RuntimeCatalog | None = None,
     installed_agents: Sequence[str] | None = None,
 ) -> TerminalBenchInstanceOutcome:
