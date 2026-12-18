@@ -349,6 +349,39 @@ def _write_overlay_file(target: Path, content: str) -> str:
     return "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
+_NO_ANSWER_BFCL_CATEGORIES: frozenset[str] = frozenset(
+    {"irrelevance", "live_irrelevance", "live_relevance"},
+)
+
+
+def _require_bfcl_categories_in_identity(
+    categories: Sequence[str],
+    *,
+    variant_kind: BfclVariantKind,
+    source: BfclPackageSource,
+) -> None:
+    """Reject categories or data files outside the selected BFCL dataset identity."""
+    allowed_family = frozenset(LIVE_CATEGORIES if variant_kind == "live" else NON_LIVE_CATEGORIES)
+    pinned_files = source.identity.files
+    for cat in sorted(set(categories)):
+        if cat not in allowed_family:
+            raise BenchEvalError(
+                f"BFCL variant {variant_kind!r} does not admit off-family category {cat!r}",
+            )
+        q_rel = f"data/BFCL_v4_{cat}.json"
+        if q_rel not in pinned_files:
+            raise BenchEvalError(
+                f"BFCL category {cat!r} question file {q_rel!r} is outside pinned identity",
+            )
+        a_rel = f"data/possible_answer/BFCL_v4_{cat}.json"
+        if (
+            cat not in _NO_ANSWER_BFCL_CATEGORIES or (source.package_root / a_rel).exists()
+        ) and a_rel not in pinned_files:
+            raise BenchEvalError(
+                f"BFCL category {cat!r} answer file {a_rel!r} is outside pinned identity",
+            )
+
+
 def materialize_bfcl_variant_overlay(
     *,
     source: BfclPackageSource,
@@ -361,6 +394,7 @@ def materialize_bfcl_variant_overlay(
 ) -> BfclVariantOverlay:
     """Create an exclusive run-owned ``bfcl_eval`` copy for the selected variant."""
     verify_bfcl_package_data(package_root=source.package_root, files=source.identity.files)
+    _require_bfcl_categories_in_identity(categories, variant_kind=variant_kind, source=source)
     if output_root.is_symlink() or (output_root.exists() and any(output_root.iterdir())):
         raise BenchEvalError(f"overlay root is not an exclusive empty directory: {output_root}")
 
@@ -870,6 +904,7 @@ def run_bfcl_variant_eval(
         cat = _category_for_id(iid)
         ids_by_cat.setdefault(cat, []).append(iid)
     categories = tuple(sorted(ids_by_cat))
+    _require_bfcl_categories_in_identity(categories, variant_kind=variant_kind, source=source)
 
     artifacts_dir = Path(artifacts_dir)
     if artifacts_dir.exists() and any(artifacts_dir.iterdir()):
@@ -1160,6 +1195,12 @@ def _bfcl_binding_signature(
     arm_name: str,
 ) -> dict[str, str | None]:
     axes: dict[str, set[str | None]] = {
+        "run_id": set(),
+        "benchmark_id": set(),
+        "benchmark_version": set(),
+        "variant_seed": set(),
+        "effective_transformation_seed": set(),
+        "effective_seed": set(),
         "model_id": set(),
         "adapter_id": set(),
         "harness_kind": set(),
@@ -1171,6 +1212,14 @@ def _bfcl_binding_signature(
     }
     for row in rows:
         meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+        axes["run_id"].add(row.run_id)
+        axes["benchmark_id"].add(row.benchmark_id)
+        axes["benchmark_version"].add(row.benchmark_version)
+        axes["variant_seed"].add(meta.get("variant_seed"))
+        axes["effective_transformation_seed"].add(meta.get("effective_transformation_seed"))
+        axes["effective_seed"].add(
+            meta.get("effective_transformation_seed") or meta.get("variant_seed"),
+        )
         axes["model_id"].add(row.model_id)
         axes["adapter_id"].add(row.adapter_id)
         axes["harness_kind"].add(row.harness_kind)

@@ -699,8 +699,11 @@ def _cybermetric_binding_signature(
     arm_name: str,
 ) -> dict[str, str | None]:
     axes: dict[str, set[str | None]] = {
+        "run_id": set(),
         "model_id": set(),
         "benchmark_id": set(),
+        "benchmark_version": set(),
+        "variant_seed": set(),
         "adapter_id": set(),
         "harness_kind": set(),
         "harness_version": set(),
@@ -713,8 +716,11 @@ def _cybermetric_binding_signature(
     }
     for row in rows:
         meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+        axes["run_id"].add(row.run_id)
         axes["model_id"].add(row.model_id)
         axes["benchmark_id"].add(row.benchmark_id)
+        axes["benchmark_version"].add(row.benchmark_version)
+        axes["variant_seed"].add(meta.get("variant_seed"))
         axes["adapter_id"].add(row.adapter_id)
         axes["harness_kind"].add(row.harness_kind)
         axes["harness_version"].add(row.harness_version)
@@ -816,6 +822,12 @@ def _prepare_cybermetric_arm(
         raise EvidenceValidationError(
             f"ambiguous repeated item observations in {arm_name}: "
             f"{', '.join(sorted(duplicate_items))}; supply one run per arm",
+        )
+    all_run_ids = {r.run_id for r in deduped}
+    if len(all_run_ids) > 1:
+        raise EvidenceValidationError(
+            f"multiple run_id values mixed in {arm_name}: {sorted(all_run_ids)}; "
+            "supply one run per arm",
         )
     signature = _cybermetric_binding_signature(kept, arm_name=arm_name)
     eligible_map = {(r.instance_id or r.task_id): r for r in kept if eligible_for_pass_at_k(r)}
