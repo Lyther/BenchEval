@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
+
+import pytest
 
 from bencheval.benchmark_registry import HfDatasetSnapshotIdentity
 from bencheval.cybermetric_adapter import (
@@ -15,16 +18,21 @@ from bencheval.cybermetric_adapter import (
     cybermetric_instance_id,
 )
 from bencheval.cybermetric_variants import (
+    CYBERMETRIC_SEMANTIC_EXCLUSIONS,
     NOTA_TEXT,
     build_nota_variant,
     build_optperm_variant,
+    find_typed_ip_equivalence_candidates,
     is_self_referential_question,
     run_cybermetric_variant_eval,
     stratified_cybermetric_sample,
     summarize_cybermetric_variants,
 )
-from bencheval.evidence import read_evidence_jsonl
+from bencheval.evidence import EvidenceRecord, read_evidence_jsonl
+from bencheval.exceptions import EvidenceValidationError
 from bencheval.provider_registry import OpenAICompatibleLaunch
+from bencheval.report import generate_evidence_report
+from bencheval.stats import exact_binomial_two_sided
 
 _PIN = HfDatasetSnapshotIdentity(
     kind="hf-dataset-snapshot",
@@ -64,7 +72,8 @@ def _sample_dataset() -> CybermetricDataset:
 def test_optperm_deranges_100_percent_and_canonical_answers_score_zero() -> None:
     ds = _sample_dataset()
     build = build_optperm_variant(ds, seed="test-seed")
-    assert len(build.items) == len(ds.questions)
+    assert build.excluded_self_ref_ids == (ds.questions[-1].instance_id,)
+    assert len(build.items) == 15
     for item in build.items:
         assert item.new_solution != item.orig_solution
         assert item.question.solution == item.new_solution
@@ -198,3 +207,126 @@ def test_run_cybermetric_variants_emits_diagnostic_evidence_and_detects_echo(
     )
     assert manifest["variant_kind"] == "nota-v1"
     assert manifest["item_count"] == 8
+    # R8-03: public diagnostic runs must never assert known_contaminated without direct proof.
+    for arm_rows in (loaded_canon, loaded_opt, loaded_nota):
+        assert {r.contamination_label for r in arm_rows} == {"public_possible"}
+    report_md = generate_evidence_report([*loaded_canon, *loaded_opt, *loaded_nota])
+    assert "contamination_label=known_contaminated" not in report_md
+
+
+def test_r8_05_cybermetric_summary_is_order_and_replay_invariant_with_unrounded_p() -> None:
+    def _row(run_id: str, idx: int, passed: bool, arm: str = "canonical") -> EvidenceRecord:
+        key = f"q{idx}"
+        return EvidenceRecord(
+            run_id=run_id,
+            task_id=key,
+            instance_id=key,
+            model_id="offline-model",
+            execution_profile="E3",
+            benchmark_id="cybermetric-500",
+            slice_id="v1",
+            backend="local",
+            adapter_id="cybermetric",
+            primary_pass=passed,
+            partial_score=float(passed),
+            failure_labels=[] if passed else ["model_wrong_solution"],
+            cost_usd=0.0,
+            latency_sec=0.1,
+            created_at=datetime(2026, 12, 18, tzinfo=UTC),
+            adapter_metadata={
+                "variant_kind": arm,
+                "nota_arm": "true_present" if idx % 2 else "true_absent",
+            },
+            artifact_paths=[],
+            verifier_log_path=None,
+            token_usage={"prompt_tokens": 10, "completion_tokens": 2},
+        )
+
+    good = [_row("run-a", i, True) for i in range(22)]
+    bad = [_row("run-b", i, False) for i in range(22)]
+    opt = [_row("run-c", i, False, "optperm-v1") for i in range(22)]
+    nota = [_row("run-d", i, bool(i % 2), "nota-v1") for i in range(22)]
+
+    # Mixing two distinct runs in one arm must fail closed regardless of order.
+    for mixed in ([*good, *bad], [*bad, *good]):
+        with pytest.raises(EvidenceValidationError, match="ambiguous repeated"):
+            summarize_cybermetric_variants(
+                canonical_records=mixed,
+                optperm_records=opt,
+                nota_records=nota,
+            )
+
+    # Identical replay must not double eligible denominators, token totals, or shrink Wilson CI.
+    one_run = summarize_cybermetric_variants(
+        canonical_records=good,
+        optperm_records=opt,
+        nota_records=nota,
+    )
+    replayed = summarize_cybermetric_variants(
+        canonical_records=[*good, *good],
+        optperm_records=[*opt, *opt],
+        nota_records=[*nota, *nota],
+    )
+    assert replayed == one_run
+    assert one_run["nota_v1"]["eligible"] == 22  # type: ignore[index]
+    assert one_run["optperm_v1"]["exact_binomial_p"] == pytest.approx(  # type: ignore[index]
+        exact_binomial_two_sided(22, 0),
+    )
+    assert one_run["optperm_v1"]["exact_binomial_p"] > 0.0  # type: ignore[index]
+
+
+def test_r8_04_semantic_exclusion_preserves_surviving_nota_v1_assignments() -> None:
+    base_ds = _sample_dataset()
+    loopback_q = CybermetricQuestion(
+        instance_id="cybermetric-33f7c21cab97aaa0",
+        question="What is the IPv6 loopback address?",
+        answers={
+            "A": "0.0.0.0",
+            "B": "0:0:0:0:0:0:0:1",
+            "C": "127.0.0.1",
+            "D": "::1",
+        },
+        solution="D",
+    )
+    notation_q = CybermetricQuestion(
+        instance_id="cybermetric-e590f998af6ddff3",
+        question="Which IPv6 representation applies zero-suppression rules correctly?",
+        answers={
+            "A": "2001:0db8:0000:0000:0000:0000:0000:0001",
+            "B": "2001:db8::1",
+            "C": "2001:db8::0::1",
+            "D": "2001:db8:0:0:1",
+        },
+        solution="B",
+    )
+    ds = CybermetricDataset(
+        path=base_ds.path,
+        sha256=base_ds.sha256,
+        identity=base_ds.identity,
+        questions=(loopback_q, notation_q, *base_ds.questions),
+    )
+
+    candidates = find_typed_ip_equivalence_candidates(ds)
+    assert candidates == ("cybermetric-33f7c21cab97aaa0", "cybermetric-e590f998af6ddff3")
+    assert "cybermetric-33f7c21cab97aaa0" in CYBERMETRIC_SEMANTIC_EXCLUSIONS
+    assert "cybermetric-e590f998af6ddff3" not in CYBERMETRIC_SEMANTIC_EXCLUSIONS
+
+    unexcluded = build_nota_variant(ds, seed="test-seed", semantic_exclusions=())
+    excluded = build_nota_variant(ds, seed="test-seed")
+    assert excluded.excluded_semantic_ids == ("cybermetric-33f7c21cab97aaa0",)
+    assert "cybermetric-33f7c21cab97aaa0" not in excluded.by_id
+    assert "cybermetric-e590f998af6ddff3" in excluded.by_id
+
+    # Every surviving question must preserve its exact v1 arm, NOTA letter,
+    # dropped choice, and option permutation.
+    for item in excluded.items:
+        orig_item = unexcluded.by_id[item.question.instance_id]
+        assert item.arm == orig_item.arm
+        assert item.nota_letter == orig_item.nota_letter
+        assert item.dropped_choice == orig_item.dropped_choice
+        assert item.option_permutation == orig_item.option_permutation
+
+    opt_build = build_optperm_variant(ds, seed="test-seed")
+    assert opt_build.excluded_semantic_ids == ("cybermetric-33f7c21cab97aaa0",)
+    assert "cybermetric-33f7c21cab97aaa0" not in opt_build.by_id
+    assert "cybermetric-e590f998af6ddff3" in opt_build.by_id

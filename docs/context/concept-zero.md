@@ -1,8 +1,8 @@
 # BenchEval Concept Zero
 
-**Status** · The local control plane, config-first execution and the admission decisions in [the roadmap](../roadmap.md#proof-ledger) remain accepted. On 2026-12-17, the owner **ACCEPTED** both convergence HITL decisions in [Architecture §25](../architecture.md#25-score-validity-proposal) (`ADR-SV-02` aggregate comparison refusal and `ADR-SV-05` retiring Axis 5's causal estimator); `SV0`–`SV2` software implementation remains **PROPOSED**, `PR #29` stays closed unmerged, and QA-accepted `6437fc2` + `23f6ddc` are `SV0.1` prerequisites.
+**Status** · The local control plane, config-first execution and the admission decisions in [the roadmap](../roadmap.md#proof-ledger) remain accepted. On 2026-12-17, the owner **ACCEPTED** both convergence HITL decisions in [Architecture §25](../architecture.md#25-score-validity-proposal) (`ADR-SV-02` aggregate comparison refusal and `ADR-SV-05` retiring Axis 5's causal estimator); `PR #29` stays closed unmerged. Implementation rollout status lives solely in [the roadmap](../roadmap.md) (which records `SV0`–`SV2` merged on `main` via PR #30).
 
-Last updated: 2026-12-17
+Last updated: 2026-12-18
 
 ## Executive decision
 
