@@ -129,6 +129,8 @@ class CybermetricVariantBuild:
     items: tuple[CybermetricVariantItem, ...]
     excluded_self_ref_ids: tuple[str, ...] = ()
     excluded_semantic_ids: tuple[str, ...] = ()
+    requested_count: int = 0
+    realized_count: int = 0
 
     @property
     def by_id(self) -> dict[str, CybermetricVariantItem]:
@@ -248,6 +250,8 @@ def build_optperm_variant(
         items=tuple(items),
         excluded_self_ref_ids=tuple(excluded_self_ref),
         excluded_semantic_ids=tuple(excluded_semantic),
+        requested_count=len(selected),
+        realized_count=len(items),
     )
 
 
@@ -351,6 +355,8 @@ def build_nota_variant(
         items=tuple(items),
         excluded_self_ref_ids=tuple(excluded),
         excluded_semantic_ids=tuple(excluded_semantic),
+        requested_count=len(selected_map),
+        realized_count=len(items),
     )
 
 
@@ -395,6 +401,8 @@ def build_cybermetric_variant(
             seed=seed,
             items=tuple(canon_items),
             excluded_semantic_ids=tuple(excluded_semantic),
+            requested_count=len(selected),
+            realized_count=len(canon_items),
         )
     if variant_kind == "optperm-v1":
         return build_optperm_variant(
@@ -429,14 +437,26 @@ def stratified_cybermetric_sample(
     count: int,
     seed: str = DEFAULT_VARIANT_SEED,
     exclude_self_referential: bool = True,
+    exclude_semantic: bool = True,
+    semantic_exclusions: Collection[str] | None = None,
 ) -> tuple[str, ...]:
     """Deterministically select ``count`` items balanced across canonical answer keys."""
     if count < 1:
         raise BenchEvalError(f"sample count must be positive, got {count}")
+    effective_semantic = (
+        frozenset()
+        if not exclude_semantic
+        else (
+            frozenset(CYBERMETRIC_SEMANTIC_EXCLUSIONS)
+            if semantic_exclusions is None
+            else frozenset(semantic_exclusions)
+        )
+    )
     pool = [
         q
         for q in dataset.questions
-        if not exclude_self_referential or not is_self_referential_question(q)
+        if (not exclude_self_referential or not is_self_referential_question(q))
+        and q.instance_id not in effective_semantic
     ]
     if count > len(pool):
         raise BenchEvalError(f"requested {count} items but eligible pool has {len(pool)}")
@@ -470,11 +490,6 @@ def _variant_metadata(
     binding: ModelBinding,
     timeout_sec: float,
 ) -> dict[str, str]:
-    echoed_canonical = (
-        outcome.final_answer is not None
-        and not outcome.primary_pass
-        and outcome.final_answer == item.orig_solution
-    )
     meta = dict(outcome.adapter_metadata)
     meta.update(
         {
@@ -489,15 +504,18 @@ def _variant_metadata(
             "orig_solution": item.orig_solution,
             "new_solution": item.new_solution,
             "option_permutation": item.option_permutation,
-            "echoed_canonical_letter": "true" if echoed_canonical else "false",
         }
     )
+    if outcome.final_answer is not None:
+        echoed_canonical = not outcome.primary_pass and outcome.final_answer == item.orig_solution
+        meta["echoed_canonical_letter"] = "true" if echoed_canonical else "false"
     if item.arm is not None:
         meta["nota_arm"] = item.arm
     if item.nota_letter is not None:
         meta["nota_letter"] = item.nota_letter
-        picked_nota = outcome.final_answer == item.nota_letter
-        meta["picked_nota"] = "true" if picked_nota else "false"
+        if outcome.final_answer is not None:
+            picked_nota = outcome.final_answer == item.nota_letter
+            meta["picked_nota"] = "true" if picked_nota else "false"
     return meta
 
 
@@ -554,6 +572,8 @@ def run_cybermetric_variant_eval(
             "dataset_sha256": dataset.sha256,
             "excluded_self_ref_ids": list(build.excluded_self_ref_ids),
             "excluded_semantic_ids": list(build.excluded_semantic_ids),
+            "requested_count": build.requested_count,
+            "realized_count": build.realized_count,
             "item_count": len(build.items),
             "items": [
                 {
@@ -673,13 +693,89 @@ def _rel_to(path: Path, repo_root: Path) -> str:
         return str(path.resolve())
 
 
+def _cybermetric_binding_signature(
+    rows: Sequence[EvidenceRecord],
+    *,
+    arm_name: str,
+) -> dict[str, str | None]:
+    axes: dict[str, set[str | None]] = {
+        "model_id": set(),
+        "benchmark_id": set(),
+        "adapter_id": set(),
+        "harness_kind": set(),
+        "harness_version": set(),
+        "provider_id": set(),
+        "provider_config_hash": set(),
+        "api_model": set(),
+        "model_binding_sha256": set(),
+        "provider_base_url": set(),
+        "dataset_sha256": set(),
+    }
+    for row in rows:
+        meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+        axes["model_id"].add(row.model_id)
+        axes["benchmark_id"].add(row.benchmark_id)
+        axes["adapter_id"].add(row.adapter_id)
+        axes["harness_kind"].add(row.harness_kind)
+        axes["harness_version"].add(row.harness_version)
+        axes["provider_id"].add(row.provider_id)
+        axes["provider_config_hash"].add(row.provider_config_hash)
+        axes["api_model"].add(meta.get("api_model"))
+        axes["model_binding_sha256"].add(meta.get("model_binding_sha256"))
+        axes["provider_base_url"].add(meta.get("provider_base_url"))
+        axes["dataset_sha256"].add(meta.get("dataset_sha256"))
+    resolved: dict[str, str | None] = {}
+    for axis, values in axes.items():
+        if len(values) > 1:
+            raise EvidenceValidationError(
+                f"multiple {axis} values mixed in {arm_name}: {sorted(values, key=str)}",
+            )
+        resolved[axis] = next(iter(values)) if values else None
+    return resolved
+
+
+def _require_compatible_cybermetric_arms(
+    canon_sig: Mapping[str, str | None],
+    treat_sig: Mapping[str, str | None],
+    *,
+    treat_name: str,
+) -> None:
+    for axis in (
+        "model_id",
+        "benchmark_id",
+        "adapter_id",
+        "harness_kind",
+        "harness_version",
+        "provider_id",
+        "api_model",
+        "model_binding_sha256",
+        "provider_base_url",
+        "dataset_sha256",
+    ):
+        if canon_sig[axis] != treat_sig[axis]:
+            raise EvidenceValidationError(
+                f"{axis} mismatch across canonical and {treat_name} arms: "
+                f"{canon_sig[axis]!r} vs {treat_sig[axis]!r}",
+            )
+    if (
+        canon_sig["provider_config_hash"] is not None
+        and treat_sig["provider_config_hash"] is not None
+        and canon_sig["provider_config_hash"] != treat_sig["provider_config_hash"]
+    ):
+        raise EvidenceValidationError(
+            f"provider_config_hash mismatch across canonical and {treat_name} arms: "
+            f"{canon_sig['provider_config_hash']!r} vs {treat_sig['provider_config_hash']!r}",
+        )
+
+
 def _prepare_cybermetric_arm(
     records: Sequence[EvidenceRecord],
     *,
     arm_name: str,
+    expected_arm: CybermetricVariantKind,
     excluded_ids: frozenset[str],
-) -> tuple[list[EvidenceRecord], dict[str, EvidenceRecord], list[str]]:
-    """Deduplicate exact replays, reject ambiguous multi-run repeats, and apply exclusions."""
+) -> tuple[list[EvidenceRecord], dict[str, EvidenceRecord], list[str], dict[str, str | None]]:
+    """Deduplicate exact replays, validate arm identity and bindings, and apply exclusions."""
     deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
     if conflicts:
         raise EvidenceValidationError(
@@ -689,16 +785,29 @@ def _prepare_cybermetric_arm(
     kept: list[EvidenceRecord] = []
     seen_items: set[str] = set()
     duplicate_items: set[str] = set()
-    models: set[str] = set()
-    benchmarks: set[str] = set()
     for row in deduped:
         item_id = row.instance_id or row.task_id
         if item_id in excluded_ids:
             excluded_observed.append(item_id)
             continue
-        models.add(row.model_id)
-        if row.benchmark_id:
-            benchmarks.add(row.benchmark_id)
+        meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+        vk = meta.get("variant_kind")
+        if expected_arm == "canonical":
+            if vk not in (None, "canonical"):
+                raise EvidenceValidationError(
+                    f"canonical arm received non-canonical variant_kind={vk!r} for {item_id}",
+                )
+        elif vk != expected_arm:
+            raise EvidenceValidationError(
+                f"{arm_name} arm requires variant_kind={expected_arm!r}, got {vk!r} for {item_id}",
+            )
+        if expected_arm == "nota-v1":
+            nota_arm = meta.get("nota_arm")
+            if nota_arm not in ("true_present", "true_absent"):
+                raise EvidenceValidationError(
+                    f"nota-v1 arm requires nota_arm in ('true_present', 'true_absent'), "
+                    f"got {nota_arm!r} for {item_id}",
+                )
         if item_id in seen_items:
             duplicate_items.add(item_id)
         seen_items.add(item_id)
@@ -708,16 +817,9 @@ def _prepare_cybermetric_arm(
             f"ambiguous repeated item observations in {arm_name}: "
             f"{', '.join(sorted(duplicate_items))}; supply one run per arm",
         )
-    if len(models) > 1:
-        raise EvidenceValidationError(
-            f"multiple models mixed in {arm_name}: {sorted(models)}",
-        )
-    if len(benchmarks) > 1:
-        raise EvidenceValidationError(
-            f"multiple benchmarks mixed in {arm_name}: {sorted(benchmarks)}",
-        )
+    signature = _cybermetric_binding_signature(kept, arm_name=arm_name)
     eligible_map = {(r.instance_id or r.task_id): r for r in kept if eligible_for_pass_at_k(r)}
-    return kept, eligible_map, sorted(set(excluded_observed))
+    return kept, eligible_map, sorted(set(excluded_observed)), signature
 
 
 def summarize_cybermetric_variants(
@@ -733,13 +835,13 @@ def summarize_cybermetric_variants(
         if semantic_exclusions is None
         else frozenset(semantic_exclusions)
     )
-    canon_rows, canon_elig, canon_excl = _prepare_cybermetric_arm(
+    canon_rows, canon_elig, canon_excl, canon_sig = _prepare_cybermetric_arm(
         canonical_records,
         arm_name="canonical",
+        expected_arm="canonical",
         excluded_ids=excluded_set,
     )
     all_excluded: set[str] = set(canon_excl)
-    canon_models = {r.model_id for r in canon_rows}
 
     c_pass = sum(1 for r in canon_elig.values() if r.primary_pass)
     c_n = len(canon_elig)
@@ -759,18 +861,15 @@ def summarize_cybermetric_variants(
     }
 
     if optperm_records is not None:
-        opt_rows, opt_elig, opt_excl = _prepare_cybermetric_arm(
+        opt_rows, opt_elig, opt_excl, opt_sig = _prepare_cybermetric_arm(
             optperm_records,
             arm_name="optperm-v1",
+            expected_arm="optperm-v1",
             excluded_ids=excluded_set,
         )
         all_excluded.update(opt_excl)
-        opt_models = {r.model_id for r in opt_rows}
-        if canon_models and opt_models and canon_models != opt_models:
-            raise EvidenceValidationError(
-                f"model mismatch across canonical and optperm-v1 arms: "
-                f"{sorted(canon_models)} vs {sorted(opt_models)}",
-            )
+        if canon_rows and opt_rows:
+            _require_compatible_cybermetric_arms(canon_sig, opt_sig, treat_name="optperm-v1")
         shared_ids = sorted(set(canon_elig) & set(opt_elig))
         o_pass = sum(1 for r in opt_elig.values() if r.primary_pass)
         o_n = len(opt_elig)
@@ -796,8 +895,20 @@ def summarize_cybermetric_variants(
             else (0.0, 0.0)
         )
         wrong_rows = [r for r in opt_elig.values() if not r.primary_pass]
+        parsed_wrong_rows = [
+            r
+            for r in wrong_rows
+            if r.failure_class != "model_output_invalid"
+            and "model_output_invalid" not in r.failure_labels
+            and (
+                (isinstance(r.native_score, Mapping) and r.native_score.get("answer") in CHOICES)
+                or r.adapter_metadata.get("echoed_canonical_letter") in ("true", "false")
+            )
+        ]
         echoed_wrong = sum(
-            1 for r in wrong_rows if r.adapter_metadata.get("echoed_canonical_letter") == "true"
+            1
+            for r in parsed_wrong_rows
+            if r.adapter_metadata.get("echoed_canonical_letter") == "true"
         )
         exact_p = exact_binomial_two_sided(canon_only, opt_only)
         summary["optperm_v1"] = {
@@ -814,8 +925,12 @@ def summarize_cybermetric_variants(
             "exact_binomial_p": exact_p,
             "exact_binomial_p_unrounded": exact_p,
             "wrong_count": len(wrong_rows),
+            "parsed_wrong_count": len(parsed_wrong_rows),
+            "unparsed_wrong_count": len(wrong_rows) - len(parsed_wrong_rows),
             "echoed_canonical_letter_on_wrong": echoed_wrong,
-            "echo_rate_on_wrong": round(echoed_wrong / len(wrong_rows), 6) if wrong_rows else None,
+            "echo_rate_on_wrong": (
+                round(echoed_wrong / len(parsed_wrong_rows), 6) if parsed_wrong_rows else None
+            ),
             "prompt_tokens": sum((r.token_usage or {}).get("prompt_tokens", 0) for r in opt_rows),
             "completion_tokens": sum(
                 (r.token_usage or {}).get("completion_tokens", 0) for r in opt_rows
@@ -823,18 +938,15 @@ def summarize_cybermetric_variants(
         }
 
     if nota_records is not None:
-        nota_rows, nota_elig_map, nota_excl = _prepare_cybermetric_arm(
+        nota_rows, nota_elig_map, nota_excl, nota_sig = _prepare_cybermetric_arm(
             nota_records,
             arm_name="nota-v1",
+            expected_arm="nota-v1",
             excluded_ids=excluded_set,
         )
         all_excluded.update(nota_excl)
-        nota_models = {r.model_id for r in nota_rows}
-        if canon_models and nota_models and canon_models != nota_models:
-            raise EvidenceValidationError(
-                f"model mismatch across canonical and nota-v1 arms: "
-                f"{sorted(canon_models)} vs {sorted(nota_models)}",
-            )
+        if canon_rows and nota_rows:
+            _require_compatible_cybermetric_arms(canon_sig, nota_sig, treat_name="nota-v1")
         nota_elig = list(nota_elig_map.values())
         present = [r for r in nota_elig if r.adapter_metadata.get("nota_arm") == "true_present"]
         absent = [r for r in nota_elig if r.adapter_metadata.get("nota_arm") == "true_absent"]

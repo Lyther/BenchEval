@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Protocol
@@ -39,7 +39,9 @@ from bencheval.bfcl_native_adapter import (
     BFCL_COMMAND,
     INFERENCE_FAILURE_CLASS,
     POST_SCORE_SUMMARY_FAILURE,
-    bfcl_pinned_harness_version,
+    _load_supported_models_manifest,
+    _require_pinned_harness_version,
+    bfcl_harness_version,
     bfcl_registry_pin,
     generation_inference_error,
     generation_usage,
@@ -51,11 +53,18 @@ from bencheval.bfcl_package import (
     STAGED_PACKAGE_PARENT,
     BfclPackageSource,
     StagedPackage,
+    read_pinned_registry,
     registration_spec_for,
     stage_bfcl_package,
     verify_staged_package,
+    verify_upstream_binding,
 )
-from bencheval.bfcl_study import OVERLAY_DIR, derive_tool_order_text, tree_digests
+from bencheval.bfcl_study import (
+    OVERLAY_DIR,
+    TOOL_ORDER_CATEGORIES,
+    derive_tool_order_text,
+    tree_digests,
+)
 from bencheval.domain import ExecutionProfile, FailureLabel
 from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink, eligible_for_pass_at_k
 from bencheval.exceptions import AdapterFailureError, BenchEvalError, EvidenceValidationError
@@ -84,6 +93,15 @@ BfclVariantKind = Literal[
 ]
 
 DEFAULT_BFCL_VARIANT_SEED = "m-ap1-bfcl-20261207"
+FROZEN_BFCL_TOOL_ORDER_V1_SEED = "bfcl-tool-order-v1"
+_BFCL_TREATMENT_KINDS: frozenset[str] = frozenset(
+    {
+        "bfcl-tool-order-v1",
+        "bfcl-tool-alias-v1",
+        "bfcl-param-reinst-v1",
+        "bfcl-param-reinst-alias-v1",
+    }
+)
 REINST_RECIPES_FILE = "bfcl-param-reinst-17-v1.json"
 BFCL_VARIANT_MANIFEST_NAME = "bfcl-variant-manifest.json"
 NON_LIVE_CATEGORIES: tuple[str, ...] = (
@@ -142,6 +160,9 @@ class BfclVariantOverlay:
     alias_by_id: dict[str, dict[str, str]]
     prompt_mentions_by_id: dict[str, bool]
     reinst_values_by_id: dict[str, tuple[float | int, float | int]]
+    effective_seed: str | None = None
+    campaign_seed: str = ""
+    tool_order_offsets_by_id: dict[str, int] = field(default_factory=dict)
 
 
 def default_bfcl_package_root() -> Path:
@@ -343,6 +364,19 @@ def materialize_bfcl_variant_overlay(
     if output_root.is_symlink() or (output_root.exists() and any(output_root.iterdir())):
         raise BenchEvalError(f"overlay root is not an exclusive empty directory: {output_root}")
 
+    needs_reinst = variant_kind in ("bfcl-param-reinst-v1", "bfcl-param-reinst-alias-v1")
+    needs_alias = variant_kind in ("bfcl-tool-alias-v1", "bfcl-param-reinst-alias-v1")
+    needs_order = variant_kind == "bfcl-tool-order-v1"
+    if needs_order:
+        unsupported_cats = [
+            cat for cat in sorted(set(categories)) if cat not in TOOL_ORDER_CATEGORIES
+        ]
+        if unsupported_cats:
+            raise BenchEvalError(
+                f"bfcl-tool-order-v1 only supports categories {sorted(TOOL_ORDER_CATEGORIES)}, "
+                f"got {unsupported_cats}",
+            )
+
     bfcl_cfg = binding.bfcl
     staged: StagedPackage | None = None
     if bfcl_cfg is not None and bfcl_cfg.mode == "configured":
@@ -355,6 +389,7 @@ def materialize_bfcl_variant_overlay(
         pkg_dir = staged.package_dir
         base_digests = dict(staged.code_digests)
     else:
+        verify_upstream_binding(binding, read_pinned_registry(source))
         source_digests = tree_digests(source.package_root)
         parent = output_root / STAGED_PACKAGE_PARENT
         pkg_dir = parent / STAGED_PACKAGE_NAME
@@ -370,23 +405,27 @@ def materialize_bfcl_variant_overlay(
     alias_by_id: dict[str, dict[str, str]] = {}
     prompt_mentions_by_id: dict[str, bool] = {}
     reinst_values_by_id: dict[str, tuple[float | int, float | int]] = {}
+    tool_order_offsets_by_id: dict[str, int] = {}
     changed_files: dict[str, str] = {}
 
-    needs_reinst = variant_kind in ("bfcl-param-reinst-v1", "bfcl-param-reinst-alias-v1")
-    needs_alias = variant_kind in ("bfcl-tool-alias-v1", "bfcl-param-reinst-alias-v1")
-    needs_order = variant_kind == "bfcl-tool-order-v1"
     recipes = load_param_reinst_recipes(recipes_path) if needs_reinst else ()
-
+    effective_seed: str | None
+    overlay_seed: str
     if needs_order:
-        for cat in ("multiple", "parallel_multiple"):
+        effective_seed = FROZEN_BFCL_TOOL_ORDER_V1_SEED
+        overlay_seed = effective_seed
+        for cat in TOOL_ORDER_CATEGORIES:
             if cat in categories:
                 q_rel = f"data/BFCL_v4_{cat}.json"
                 q_path = pkg_dir / q_rel
-                derived_text, _offsets = derive_tool_order_text(
-                    q_path.read_text(encoding="utf-8"), seed="bfcl-tool-order-v1", category=cat
+                derived_text, cat_offsets = derive_tool_order_text(
+                    q_path.read_text(encoding="utf-8"), seed=effective_seed, category=cat
                 )
+                tool_order_offsets_by_id.update(cat_offsets)
                 changed_files[q_rel] = _write_overlay_file(q_path, derived_text)
     elif needs_reinst or needs_alias:
+        effective_seed = seed if needs_alias else None
+        overlay_seed = seed
         for cat in sorted(set(categories)):
             q_rel = f"data/BFCL_v4_{cat}.json"
             a_rel = f"data/possible_answer/BFCL_v4_{cat}.json"
@@ -412,25 +451,29 @@ def materialize_bfcl_variant_overlay(
             changed_files[q_rel] = _write_overlay_file(q_path, q_text)
             if a_text is not None:
                 changed_files[a_rel] = _write_overlay_file(a_path, a_text)
+    else:
+        effective_seed = None
+        overlay_seed = seed
 
     _require_single_links(pkg_dir)
     current = tree_digests(pkg_dir)
+    exclude_registration = staged is not None
     code_digests = {
         rel: d
         for rel, d in current.items()
-        if rel not in changed_files and rel != REGISTRATION_FILE
+        if rel not in changed_files and (not exclude_registration or rel != REGISTRATION_FILE)
     }
     expected_code = {
         rel: d
         for rel, d in base_digests.items()
-        if rel not in changed_files and rel != REGISTRATION_FILE
+        if rel not in changed_files and (not exclude_registration or rel != REGISTRATION_FILE)
     }
     if code_digests != expected_code:
         raise BenchEvalError("overlay copy code/scorer files do not match installed package")
 
     return BfclVariantOverlay(
         variant_kind=variant_kind,
-        seed=seed,
+        seed=overlay_seed,
         root=output_root,
         package_dir=pkg_dir,
         pythonpath=parent,
@@ -440,6 +483,9 @@ def materialize_bfcl_variant_overlay(
         alias_by_id=alias_by_id,
         prompt_mentions_by_id=prompt_mentions_by_id,
         reinst_values_by_id=reinst_values_by_id,
+        effective_seed=effective_seed,
+        campaign_seed=seed,
+        tool_order_offsets_by_id=tool_order_offsets_by_id,
     )
 
 
@@ -452,6 +498,7 @@ def verify_bfcl_variant_overlay(
         verify_staged_package(overlay.staged, source=source, declared_changes=overlay.changed_files)
         return
     verify_bfcl_package_data(package_root=source.package_root, files=source.identity.files)
+    read_pinned_registry(source)
     installed = tree_digests(source.package_root)
     _require_single_links(overlay.package_dir)
     current = tree_digests(overlay.package_dir)
@@ -465,6 +512,72 @@ def verify_bfcl_variant_overlay(
             raise BenchEvalError(f"overlay file drifted from materialized bytes: {rel}")
         if rel not in overlay.changed_files and installed.get(rel) != current[rel]:
             raise BenchEvalError(f"overlay file drifted from installed package: {rel}")
+
+
+def _verify_bfcl_treatment_preconditions(
+    overlay: BfclVariantOverlay,
+    *,
+    source: BfclPackageSource,
+    ids_by_cat: Mapping[str, Sequence[str]],
+) -> None:
+    """Confirm every requested item exists and received its declared treatment."""
+    needs_order = overlay.variant_kind == "bfcl-tool-order-v1"
+    needs_reinst = overlay.variant_kind in ("bfcl-param-reinst-v1", "bfcl-param-reinst-alias-v1")
+    needs_alias = overlay.variant_kind in ("bfcl-tool-alias-v1", "bfcl-param-reinst-alias-v1")
+
+    for cat, cat_ids in ids_by_cat.items():
+        q_rel = f"data/BFCL_v4_{cat}.json"
+        canon_path = source.package_root / q_rel
+        over_path = overlay.package_dir / q_rel
+        if not canon_path.is_file() or not over_path.is_file():
+            raise BenchEvalError(f"BFCL question file missing for category {cat!r}: {q_rel}")
+        canon_rows = {
+            row["id"]: row
+            for row in (
+                json.loads(line)
+                for line in canon_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            )
+        }
+        over_rows = {
+            row["id"]: row
+            for row in (
+                json.loads(line)
+                for line in over_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            )
+        }
+        for iid in cat_ids:
+            if iid not in canon_rows or iid not in over_rows:
+                raise BenchEvalError(f"BFCL instance id {iid!r} not found in {q_rel}")
+            if needs_order:
+                if iid not in overlay.tool_order_offsets_by_id:
+                    raise BenchEvalError(
+                        f"BFCL instance {iid!r} has no bfcl-tool-order-v1 permutation",
+                    )
+                if over_rows[iid] == canon_rows[iid]:
+                    raise BenchEvalError(
+                        f"BFCL instance {iid!r} is unchanged under bfcl-tool-order-v1",
+                    )
+            if needs_reinst:
+                if iid not in overlay.reinst_values_by_id:
+                    raise BenchEvalError(
+                        f"BFCL instance {iid!r} has no reviewed param-reinst recipe",
+                    )
+                if over_rows[iid] == canon_rows[iid]:
+                    raise BenchEvalError(
+                        f"BFCL instance {iid!r} is unchanged under {overlay.variant_kind}",
+                    )
+            if needs_alias:
+                if not overlay.alias_by_id.get(iid):
+                    raise BenchEvalError(
+                        f"BFCL instance {iid!r} received no tool alias "
+                        f"under {overlay.variant_kind}",
+                    )
+                if over_rows[iid] == canon_rows[iid]:
+                    raise BenchEvalError(
+                        f"BFCL instance {iid!r} is unchanged under {overlay.variant_kind}",
+                    )
 
 
 def _extract_called_tool_names(raw_result: object) -> list[str]:
@@ -703,6 +816,7 @@ def run_bfcl_variant_eval(
     recipes_path: Path | None = None,
     package_root: Path | None = None,
     batch_runner: BfclBatchRunner | None = None,
+    harness_version: str | None = None,
 ) -> tuple[EvidenceRecord, ...]:
     """Run official ``bfcl generate`` + ``bfcl evaluate`` on a staged variant overlay."""
     if not instance_ids:
@@ -717,6 +831,27 @@ def run_bfcl_variant_eval(
         binding.provider_id, require_api_key=batch_runner is None
     )
     require_snapshot_endpoint(binding, base_url=launch.base_url)
+
+    supported_models, pinned_version = _load_supported_models_manifest()
+    registry_id = binding.bfcl.registry_id if binding.bfcl is not None else model_id
+    configured = binding.bfcl is not None and binding.bfcl.mode == "configured"
+    if not configured and registry_id not in supported_models:
+        raise BenchEvalError(
+            f"bfcl model {model_id!r} (registry key {registry_id!r}) is not in the pinned "
+            f"upstream BFCL supported-models manifest",
+        )
+    if batch_runner is None:
+        captured_hv: str | None = None
+    elif harness_version is not None:
+        captured_hv = harness_version
+    elif package_root is not None:
+        captured_hv = bfcl_harness_version() or f"bfcl-eval@{pinned_version}"
+    else:
+        captured_hv = None
+    base_hv = _require_pinned_harness_version(
+        pinned_version=pinned_version,
+        captured_version=captured_hv,
+    )
 
     catalog = load_benchmark_catalog()
     bench_key = "bfcl-v4-live" if variant_kind == "live" else "bfcl-v4"
@@ -752,6 +887,7 @@ def run_bfcl_variant_eval(
         seed=seed,
         recipes_path=recipes_path,
     )
+    _verify_bfcl_treatment_preconditions(overlay, source=source, ids_by_cat=ids_by_cat)
 
     result_root = artifacts_dir / "results"
     score_root = artifacts_dir / "scores"
@@ -775,10 +911,13 @@ def run_bfcl_variant_eval(
         manifest_payload = {
             "schema_version": "bfcl-variant-study-v1",
             "variant_kind": variant_kind,
-            "seed": seed,
+            "seed": overlay.seed,
+            "effective_transformation_seed": overlay.effective_seed,
+            "campaign_seed": seed,
             "model_id": model_id,
             "api_model": binding.api_model,
-            "registry_id": (binding.bfcl.registry_id if binding.bfcl is not None else model_id),
+            "model_binding_sha256": binding.sha256,
+            "registry_id": registry_id,
             "changed_files": overlay.changed_files,
             "derived_data_sha256": (
                 f"sha256:{combined_data_sha256(overlay.changed_files)}"
@@ -802,7 +941,6 @@ def run_bfcl_variant_eval(
     env["PYTHONPATH"] = str(overlay.pythonpath)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
-    registry_id = binding.bfcl.registry_id if binding.bfcl is not None else model_id
     cats_arg = ",".join(categories)
     gen_cmd = [
         BFCL_COMMAND,
@@ -875,7 +1013,6 @@ def run_bfcl_variant_eval(
             latency_sec=g_lat + e_lat,
         )
 
-    base_hv = bfcl_pinned_harness_version()
     eff_hv = (
         f"{base_hv}+registration-{overlay.staged.registration_sha256.removeprefix('sha256:')}"
         if overlay.staged is not None
@@ -931,11 +1068,15 @@ def run_bfcl_variant_eval(
                 "harness_kind": "bfcl-native",
                 "harness_version": eff_hv,
                 "api_model": binding.api_model,
+                "model_binding_sha256": binding.sha256,
                 "bfcl_registry_id": registry_id,
                 "variant_kind": variant_kind,
-                "variant_seed": seed,
+                "variant_seed": overlay.seed,
+                "campaign_seed": seed,
                 "bfcl_category": cat,
             }
+            if overlay.effective_seed is not None:
+                meta["effective_transformation_seed"] = overlay.effective_seed
             if is_stdev_crash:
                 meta["bfcl_post_score_summary_failure"] = POST_SCORE_SUMMARY_FAILURE
             # ADR-SV-04: record echo observations only on eligible attempts with
@@ -983,7 +1124,7 @@ def run_bfcl_variant_eval(
                 adapter_metadata=meta,
                 created_at=datetime.now(tz=UTC),
                 benchmark_id="bfcl-v4-live" if variant_kind == "live" else "bfcl-v4",
-                benchmark_version=f"bfcl-v4@{variant_kind}-{seed}",
+                benchmark_version=f"bfcl-v4@{variant_kind}-{overlay.seed}",
                 slice_id=f"bfcl-{variant_kind}",
                 adapter_id=BFCL_ADAPTER_ID,
                 harness_kind="bfcl-native",
@@ -1013,11 +1154,47 @@ def run_bfcl_variant_eval(
     return tuple(records)
 
 
+def _bfcl_binding_signature(
+    rows: Sequence[EvidenceRecord],
+    *,
+    arm_name: str,
+) -> dict[str, str | None]:
+    axes: dict[str, set[str | None]] = {
+        "model_id": set(),
+        "adapter_id": set(),
+        "harness_kind": set(),
+        "harness_version": set(),
+        "provider_id": set(),
+        "api_model": set(),
+        "bfcl_registry_id": set(),
+        "model_binding_sha256": set(),
+    }
+    for row in rows:
+        meta = row.adapter_metadata if isinstance(row.adapter_metadata, Mapping) else {}
+        axes["model_id"].add(row.model_id)
+        axes["adapter_id"].add(row.adapter_id)
+        axes["harness_kind"].add(row.harness_kind)
+        axes["harness_version"].add(row.harness_version)
+        axes["provider_id"].add(row.provider_id)
+        axes["api_model"].add(meta.get("api_model"))
+        axes["bfcl_registry_id"].add(meta.get("bfcl_registry_id"))
+        axes["model_binding_sha256"].add(meta.get("model_binding_sha256"))
+    resolved: dict[str, str | None] = {}
+    for axis, values in axes.items():
+        if len(values) > 1:
+            raise EvidenceValidationError(
+                f"multiple {axis} values mixed in {arm_name}: {sorted(values, key=str)}",
+            )
+        resolved[axis] = next(iter(values)) if values else None
+    return resolved
+
+
 def _prepare_bfcl_arm(
     records: Sequence[EvidenceRecord],
     *,
     arm_name: str,
-) -> tuple[list[EvidenceRecord], dict[str, EvidenceRecord]]:
+    expected_role: Literal["canonical", "variant"],
+) -> tuple[list[EvidenceRecord], dict[str, EvidenceRecord], dict[str, str | None]]:
     deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
     if conflicts:
         raise EvidenceValidationError(
@@ -1025,10 +1202,26 @@ def _prepare_bfcl_arm(
         )
     seen_items: set[str] = set()
     duplicate_items: set[str] = set()
-    models: set[str] = set()
+    variant_kinds: set[str | None] = set()
     for row in deduped:
         item_id = row.instance_id or row.task_id
-        models.add(row.model_id)
+        vk = (
+            row.adapter_metadata.get("variant_kind")
+            if isinstance(row.adapter_metadata, Mapping)
+            else None
+        )
+        if expected_role == "canonical":
+            if vk not in (None, "canonical"):
+                raise EvidenceValidationError(
+                    f"canonical arm received non-canonical variant_kind={vk!r} for {item_id}",
+                )
+        else:
+            if vk not in _BFCL_TREATMENT_KINDS:
+                raise EvidenceValidationError(
+                    f"variant arm requires a recognized BFCL treatment variant_kind "
+                    f"{sorted(_BFCL_TREATMENT_KINDS)}, got {vk!r} for {item_id}",
+                )
+        variant_kinds.add(vk)
         if item_id in seen_items:
             duplicate_items.add(item_id)
         seen_items.add(item_id)
@@ -1037,10 +1230,14 @@ def _prepare_bfcl_arm(
             f"ambiguous repeated item observations in {arm_name}: "
             f"{', '.join(sorted(duplicate_items))}; supply one run per arm",
         )
-    if len(models) > 1:
-        raise EvidenceValidationError(f"multiple models mixed in {arm_name}: {sorted(models)}")
+    if expected_role == "variant" and len(variant_kinds) > 1:
+        raise EvidenceValidationError(
+            f"multiple variant_kind treatments mixed in {arm_name}: "
+            f"{sorted(variant_kinds, key=str)}",
+        )
+    signature = _bfcl_binding_signature(deduped, arm_name=arm_name)
     eligible_map = {(r.instance_id or r.task_id): r for r in deduped if eligible_for_pass_at_k(r)}
-    return deduped, eligible_map
+    return deduped, eligible_map, signature
 
 
 def summarize_bfcl_variants(
@@ -1049,15 +1246,32 @@ def summarize_bfcl_variants(
     variant_records: Sequence[EvidenceRecord],
 ) -> dict[str, object]:
     """Compare a canonical BFCL slice against a variant slice over deduplicated eligible ids."""
-    c_rows, c_elig = _prepare_bfcl_arm(canonical_records, arm_name="canonical")
-    v_rows, v_elig = _prepare_bfcl_arm(variant_records, arm_name="variant")
-    c_models = {r.model_id for r in c_rows}
-    v_models = {r.model_id for r in v_rows}
-    if c_models and v_models and c_models != v_models:
-        raise EvidenceValidationError(
-            f"model mismatch across canonical and variant arms: "
-            f"{sorted(c_models)} vs {sorted(v_models)}",
-        )
+    c_rows, c_elig, c_sig = _prepare_bfcl_arm(
+        canonical_records,
+        arm_name="canonical",
+        expected_role="canonical",
+    )
+    v_rows, v_elig, v_sig = _prepare_bfcl_arm(
+        variant_records,
+        arm_name="variant",
+        expected_role="variant",
+    )
+    if c_rows and v_rows:
+        for axis in (
+            "model_id",
+            "adapter_id",
+            "harness_kind",
+            "harness_version",
+            "provider_id",
+            "api_model",
+            "bfcl_registry_id",
+            "model_binding_sha256",
+        ):
+            if c_sig[axis] != v_sig[axis]:
+                raise EvidenceValidationError(
+                    f"{axis} mismatch across canonical and variant arms: "
+                    f"{c_sig[axis]!r} vs {v_sig[axis]!r}",
+                )
     shared = sorted(set(c_elig) & set(v_elig))
     c_pass = sum(1 for tid in shared if c_elig[tid].primary_pass)
     v_pass = sum(1 for tid in shared if v_elig[tid].primary_pass)
@@ -1124,6 +1338,7 @@ def summarize_bfcl_variants(
 __all__ = [
     "BFCL_VARIANT_MANIFEST_NAME",
     "DEFAULT_BFCL_VARIANT_SEED",
+    "FROZEN_BFCL_TOOL_ORDER_V1_SEED",
     "LIVE_CATEGORIES",
     "NON_LIVE_CATEGORIES",
     "REINST_RECIPES_FILE",

@@ -424,7 +424,15 @@ def test_sv23_bfcl_echo_denominators_count_only_eligible_observed_fields() -> No
     for _ in range(358):
         tid = f"t-{idx}"
         canonical.append(_mk(tid))
-        variant.append(_mk(tid, meta={"echoed_canonical_tool": "false"}))
+        variant.append(
+            _mk(
+                tid,
+                meta={
+                    "variant_kind": "bfcl-param-reinst-alias-v1",
+                    "echoed_canonical_tool": "false",
+                },
+            )
+        )
         idx += 1
     for _ in range(101):
         tid = f"t-{idx}"
@@ -432,19 +440,31 @@ def test_sv23_bfcl_echo_denominators_count_only_eligible_observed_fields() -> No
         variant.append(
             _mk(
                 tid,
-                meta={"echoed_canonical_tool": "false", "echoed_orig_param": "false"},
+                meta={
+                    "variant_kind": "bfcl-param-reinst-alias-v1",
+                    "echoed_canonical_tool": "false",
+                    "echoed_orig_param": "false",
+                },
             )
         )
         idx += 1
     for _ in range(101):
         tid = f"t-{idx}"
         canonical.append(_mk(tid))
-        variant.append(_mk(tid, meta={"echoed_orig_param": "false"}))
+        variant.append(
+            _mk(
+                tid,
+                meta={
+                    "variant_kind": "bfcl-param-reinst-alias-v1",
+                    "echoed_orig_param": "false",
+                },
+            )
+        )
         idx += 1
     for _ in range(358):
         tid = f"t-{idx}"
         canonical.append(_mk(tid))
-        variant.append(_mk(tid, meta={}))
+        variant.append(_mk(tid, meta={"variant_kind": "bfcl-param-reinst-alias-v1"}))
         idx += 1
     for _ in range(5):
         tid = f"t-inelig-{idx}"
@@ -453,7 +473,11 @@ def test_sv23_bfcl_echo_denominators_count_only_eligible_observed_fields() -> No
             _mk(
                 tid,
                 eligible=False,
-                meta={"echoed_canonical_tool": "true", "echoed_orig_param": "true"},
+                meta={
+                    "variant_kind": "bfcl-param-reinst-alias-v1",
+                    "echoed_canonical_tool": "true",
+                    "echoed_orig_param": "true",
+                },
             )
         )
         idx += 1

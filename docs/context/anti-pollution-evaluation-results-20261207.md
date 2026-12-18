@@ -4,7 +4,7 @@ Empirical pilot and mechanical verification run on `dev-box-cpu` (`10.37.89.91`)
 
 ## Summary of findings
 
-1. **Mechanical proofs (`Proof A`–`D`, zero spend):** Modified variants stayed 100% solvable by oracle/ground-truth answers while driving canonical memorized answers to `0%`.
+1. **Mechanical proofs (`Proof A`–`D`, zero spend):** Mechanical checks established that transformed reference solutions passed and tested unchanged canonical solutions failed (`0%`) under the evaluated transformations. These checks establish transformation discrimination on the tested cases; they do not establish model memorization, semantic equivalence across every item, or the absence of other shortcuts.
 2. **CyberMetric-500 (`N = 132`, 3 models):** Option permutation (`optperm-v1`) produced no clear directional drop (`-0.77 pp` to `+1.53 pp`, `p >= 0.625`), whereas None-of-the-Above (`nota-v1`) dropped accuracy by `-13.85 pp` to `-18.60 pp` (`p <= 0.000912`) solely on `true_absent` items (`60.00%–64.62%` vs `93.94%–96.92%` on `true_present`, `0` false NOTAs). Later review (`E-SV08`, `E-SV11`) established that NOTA changes the task structure itself (and exposed one IPv6 loopback collision, `cybermetric-33f7c21cab97aaa0`, now excluded in `cybermetric_variants.py`), so this drop measures task-perturbation sensitivity rather than a direct memorization estimate.
 3. **BFCL v4 (`873` calls, 3 models):** Syntactic aliasing and numeric parameter re-instantiation triggered `0` canonical tool/parameter echoes across all eligible calls, while held-out `live_60` dropped pass rates by `10.00 pp` to `16.67 pp` and exposed `19` Vertex/Gemini HTTP 400 schema rejections on raw BFCL tool schemas.
 4. **Terminal-Bench (`fix-git`, 6 paired trials):** All three models solved the unseen mutated task inside the allowlisted sandbox (`reward = 1.0`, `no_retrieval_observed`). On canonical `fix-git`, `glm-4.7` passed (`1.0`), `gemini-3-flash-preview` got stuck in `less` (`0.0`), and `qwen3-next-80b` solved the git task cleanly but scored `0.0` because upstream `tests/test.sh` hit an `HTTP 504` fetching `uv` from `astral.sh`. Because the mutated arm changed both task content and egress setup, the paired trials cannot isolate one cause.
@@ -44,9 +44,23 @@ Empirical pilot and mechanical verification run on `dev-box-cpu` (`10.37.89.91`)
 | | `optperm-v1` | `126 / 132` | `95.45%` `[90.44, 97.90]` | `-0.77 pp` `[-6.31, +4.67]`, `p = 1.0` | `3/6` echoes | |
 | | `nota-v1` | `102 / 131` | `77.86%` `[70.02, 84.12]` | `-18.60 pp` `[-26.85, -10.60]`, `p = 3.03e-6` | present `63/66` (`95.45%`), absent `39/65` (`60.00%`) | |
 
-### 3.2 BFCL v4 (`seed = m-ap1-bfcl-20261207`, `873` calls, `$0.604826`)
+#### Post-exclusion sensitivity and stratum reanalysis (`2026-12-18`, `$0` offline replay)
 
-Zero canonical tool-name or parameter echoes occurred on any eligible arm. Gemini recorded `19` HTTP 400 schema rejections on raw BFCL tool schemas; GLM and Qwen had `0` infra failures:
+The historical `N = 132` draw included `cybermetric-33f7c21cab97aaa0` (IPv6 loopback `::1` vs `0:0:0:0:0:0:0:1`, position `48`), which all three models answered correctly on `canonical` and `optperm-v1` and failed on `nota-v1` (`true_absent`). Removing that invalid key-removal item from all arms (`N = 131` planned items) preserves the directional NOTA drop:
+
+| Model | Revised NOTA delta (shared `N`) | Exact `p` | Full-population missing-outcome bounds (`N = 131`) | `true_present` up / down | `true_absent` up / down | `optperm-v1` echoes (parsed wrong / all wrong) |
+| --- | --- | ---: | --- | ---: | ---: | --- |
+| `gemini-3-flash-preview` | `-15.38 pp` (`130`) | `1.10e-5` | `[-15.27, -14.50] pp` | `1 / 1` | `0 / 21` | `0 / 4` (`0 / 6`, `2` unparseable) |
+| `glm-4.7` | `-13.18 pp` (`129`) | `0.001514` | `[-13.74, -12.21] pp` | `4 / 2` | `1 / 21` | `3 / 7` (`3 / 7`) |
+| `openai_qwen3-next-80b-a3b-instruct` | `-17.97 pp` (`128`) | `5.65e-6` | `[-18.32, -16.03] pp` | `2 / 2` | `0 / 24` | `3 / 6` (`3 / 6`) |
+
+The net decline occurs entirely in the `true_absent` stratum (`true_present` shows zero net decline on all three models). This supports task-format and absence-detection sensitivity, not proof of training-data memorization. Missing-outcome bounds are Horowitz-Manski identification bounds over all `131` planned items, not confidence intervals.
+
+### 3.2 BFCL v4 (`campaign_seed = m-ap1-bfcl-20261207`, `873` calls, `$0.604826`)
+
+Zero canonical tool-name or parameter echoes occurred across all observed eligible calls (`228` eligible calls with tool-echo observations across `bfcl-tool-alias-v1` and `bfcl-param-reinst-alias-v1`; `100` eligible calls with parameter-echo observations across `bfcl-param-reinst-v1` and `bfcl-param-reinst-alias-v1`; `50` overlapping). Gemini recorded `19` HTTP 400 schema rejections on raw BFCL tool schemas; GLM and Qwen had `0` infra failures:
+
+**Seed erratum (`2026-12-18`):** `m-ap1-bfcl-20261207` was the campaign seed (and the effective seed for `bfcl-tool-alias-v1`), whereas the historical `bfcl-tool-order-v1` runs generated tool permutations with the frozen literal seed `bfcl-tool-order-v1`. Replaying `bfcl-tool-order-v1` with `m-ap1-bfcl-20261207` differs on `15/60` selected cases per model (`44/180` eligible model-item observations); replaying with the effective seed `bfcl-tool-order-v1` reproduces all `180/180` retained transformed prompts and file hashes (`0` mismatches). `bfcl_variants.py` now binds `overlay.seed`, manifest `seed`, `variant_seed`, and `benchmark_version` to the effective transformation seed while recording `campaign_seed` separately.
 
 | Model (Total cost) | Track | Arm | Passed / Eligible (Total) | Pass rate | Delta vs canonical (`p`) |
 | --- | --- | --- | ---: | ---: | --- |
