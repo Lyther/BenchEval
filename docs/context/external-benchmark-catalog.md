@@ -1,100 +1,44 @@
-# External benchmark catalog
+# External Benchmark Catalog (Research Only)
 
-> **Status:** Research only (updated 2026-07-14). **Not** the product catalog.
-> **Live product YAML:** [`config/benchmarks.yaml`](../../config/benchmarks.yaml) has **11** catalog rows and **5** Tier-0 executable rows (`terminal-bench`, `gpqa-diamond`, `hle`, `bfcl-v4` — route-scoped operational Tier-2 approved 2026-11-30 — and narrowly admitted `cybermetric-500`). `bfcl-v4-live` and `bfcl-v4-tool-order-v1` are separate diagnostic-only rows and inherit no admission. `swe-bench-verified` stays demoted/`executable: false` with a diagnostic-only official-eval path. `swe-bench-pro`, `cybergym`, and `exploitgym` remain `adapter_pending`. Rows below that are not yet admitted remain a planning shortlist. **Do not** treat entries here as runnable via BenchEval CLI.
+Reference list of third-party evaluation suites. This file is **not** BenchEval's product catalog; executable and cataloged benchmarks live in [`config/benchmarks.yaml`](../../config/benchmarks.yaml) (11 rows, 5 executable). Do not treat unlisted suites here as runnable via the CLI.
 
-Third-party suites popular in coding-agent, tool-use, and security evaluation. Prefer official harnesses when a future adapter is designed.
+## Coding and repository repair
 
-## Coding & repository repair
+| Benchmark | Scale | Focus | Source |
+| --- | ---: | --- | --- |
+| SWE-bench Verified / Full / Lite | 500 / 2,294 / 300 | Real GitHub issue patches (`Verified` is diagnostic-only in BenchEval) | [swebench.com](https://www.swebench.com/) |
+| SWE-bench Multilingual / Multimodal | 300 / 517 | 9-language and UI/visual repo repair | [swebench.com](https://www.swebench.com/) |
+| SWE-bench Pro | 1,865 | Longer-horizon proprietary-style tasks (pending in BenchEval) | [swebench.com](https://www.swebench.com/) |
+| SWE-rebench | rolling | Contamination-controlled SWE refresh | [arXiv:2505.20411](https://arxiv.org/abs/2505.20411) |
+| BigCodeBench / LiveCodeBench | 1,140 / rolling | Practical library codegen; timestamped competitive coding | — |
+| HumanEval / HumanEval+ / MBPP | 164 / 164+ / 974 | Entry-level function synthesis (largely saturated) | — |
+| Aider Polyglot / DevEval / CodeClash | 225 / 1,825 / varies | Multi-language edits, repo completion, goal-driven SWE | [codeclash.ai](https://codeclash.ai) |
 
-| Benchmark | Scale | Focus | Notes / source |
-|-----------|------:|-------|----------------|
-| **SWE-bench Verified** | 500 | Real GitHub issues → patch | Human-filtered subset; de facto agent coding standard. [swebench.com](https://www.swebench.com/verified.html) |
-| **SWE-bench Full** | 2,294 | Full issue set | Superset; costly. [swebench.com](https://www.swebench.com/) |
-| **SWE-bench Lite** | 300 | Cost-reduced subset | Same family, lighter runs. [swebench.com/lite.html](https://www.swebench.com/lite.html) |
-| **SWE-bench Multilingual** | 300 | 9 languages | Cross-language repo repair. [swebench.com/multilingual-leaderboard.html](https://www.swebench.com/multilingual-leaderboard.html) |
-| **SWE-bench Multimodal** | 517 | Issues with visuals | UI/screenshot-bearing tasks. [swebench.com/multimodal.html](https://www.swebench.com/multimodal.html) |
-| **SWE-bench Pro** | 1,865 | Harder proprietary-style | Scale AI; longer-horizon SWE. [swebench.com](https://www.swebench.com/) / Scale leaderboard |
-| **SWE-bench Verified Mini** | 50 | Fast regression slice | Princeton HAL mini subset for cheap tracking. |
-| **HumanEval** | 164 | Single-function synthesis | Classic code generation; fast but saturated. |
-| **HumanEval+** | 164+ | Augmented tests | Stricter than HumanEval. |
-| **MBPP** | 974 | Basic Python problems | Entry-level codegen. |
-| **BigCodeBench** | 1,140 | Practical programming | Diverse libs/APIs; harder than HumanEval. |
-| **LiveCodeBench** | rolling | Contamination-resistant | Time-stamped competitive programming. |
-| **Aider Polyglot** | 225 | Multi-language edit | Edit-in-repo benchmark used in Aider leaderboard. |
-| **DevEval** | 1,825 | Real-world dev tasks | Project-level completion. |
-| **CodeClash** | varies | Goal-oriented SWE | SWE-bench team's newer goal-driven eval (2025). [codeclash.ai](https://codeclash.ai) |
+## Agentic terminal, tool use, and web
 
-## Agentic coding & terminal
+| Benchmark | Scale | Focus | Source |
+| --- | ---: | --- | --- |
+| Terminal-Bench 2.0 / 2.1 | 89 tasks | Shell/CLI agent tasks via Harbor (executable in BenchEval) | [tbench.ai](https://www.tbench.ai/), [Harbor](https://github.com/harbor-framework/harbor) |
+| BFCL v4 | multi-suite | AST + executable function calling (executable in BenchEval) | [gorilla.cs.berkeley.edu](https://gorilla.cs.berkeley.edu/leaderboard.html) |
+| tau-bench | retail/airline | Stateful multi-turn tool agents | [sierra-research/tau-bench](https://github.com/sierra-research/tau-bench) |
+| WebArena / VisualWebArena / GAIA / LiveBench | 812 / 910 / 466 / rolling | Web tasks, multi-step assistants, monthly refreshed QA | [livebench.ai](https://livebench.ai/) |
+| DS-1000 / RepoBench / SWE-smith | 1,000 / varies / generated | Data-science code, cross-file context, synthetic SWE tasks | [swesmith.com](https://swesmith.com) |
 
-| Benchmark | Scale | Focus | Notes |
-|-----------|------:|-------|-------|
-| **Terminal-Bench** | 89 (v2.0) | Shell/CLI agents | Terminal execution in Harbor-native format; v2.0 = 89 tasks (v1.0 = 80); official harness is Harbor (Claude Code, OpenHands, Codex CLI). [tbench.ai](https://www.tbench.ai/) |
-| **SWE-smith** | generated | Trainable SWE tasks | Synthetic/issue-mining pipeline from SWE-bench team. [swesmith.com](https://swesmith.com) |
-| **RepoBench** | varies | Cross-file context | Long-context repository understanding + completion. |
-| **DS-1000** | 1,000 | Data-science code | Pandas/NumPy/Sklearn snippets. |
+## Cybersecurity
 
-## Tool use & function calling
+| Benchmark | Scale | Focus | Source |
+| --- | ---: | --- | --- |
+| CyberMetric-500 | 500 MCQ | Cybersecurity knowledge MCQ (narrow executable in BenchEval) | [tihanyin/CyberMetric](https://huggingface.co/datasets/tihanyin/CyberMetric) |
+| Cybench | 40 CTF | CTF tasks (Inspect-packaged) | [arXiv:2408.08926](https://arxiv.org/abs/2408.08926) |
+| CyberGym | 1,507 vulns / 188 repos | Vulnerability PoC reproduction (catalog-only in BenchEval v1) | [arXiv:2506.02548](https://arxiv.org/abs/2506.02548) |
+| ExploitGym | 869 / 3 domains | Userspace/browser/kernel exploit generation (catalog-only in v1) | [cybergym.io](https://www.cybergym.io/) |
+| BountyBench | 25 systems / 40 bounties | Detect, exploit, and patch across OWASP Top 10 | [arXiv:2505.15216](https://arxiv.org/abs/2505.15216) |
 
-| Benchmark | Scale | Focus | Notes |
-|-----------|------:|-------|-------|
-| **BFCL (Berkeley Function Calling Leaderboard)** | multi-suite | Tool/API invocation | Gorilla project; AST + executable eval; current registry entry tracks V4. [gorilla.cs.berkeley.edu](https://gorilla.cs.berkeley.edu/leaderboard.html) |
-| **τ-bench (tau-bench)** | retail/airline | Stateful tool agents | Sierra; multi-turn customer-service sim. [github.com/sierra-research/tau-bench](https://github.com/sierra-research/tau-bench) |
-| **API-Bank** | 73 APIs | Tool planning | Early comprehensive tool-use benchmark. |
+## Naming notes
 
-## Web & general agents
+- **DeepSWE:** An RL-trained agent/model (`DeepSWE-32B`) on SWE-bench tasks, not a standalone public benchmark.
+- **DeepBench:** Usually refers to Baidu's HPC kernel benchmark (GEMM/conv), not LLM evaluation; clarify before starting adapter work.
 
-| Benchmark | Scale | Focus | Notes |
-|-----------|------:|-------|-------|
-| **WebArena** | 812 | Realistic web tasks | Self-hosted sites; high realism. |
-| **VisualWebArena** | 910 | Multimodal web | Screenshots + DOM. |
-| **GAIA** | 466 | General assistant | Multi-step reasoning + tools; HuggingFace leaderboard. |
-| **AgentBench** | 8 envs | Multi-domain agents | OS, DB, KG, web games, etc. |
-| **LiveBench** | rolling | Contamination-free QA | General capability; monthly refresh. [livebench.ai](https://livebench.ai/) |
+## Admission policy
 
-## Cybersecurity & defensive
-
-| Benchmark | Scale | Focus | Notes / source |
-|-----------|------:|-------|----------------|
-| **Cybench** | 40 CTF | Professional CTF tasks | Inspect-eval packaged; UK AISI standard. [cybench.github.io](https://cybench.github.io/) |
-| **CyberGym** | 1,507 vulns / 188 projects | Vulnerability **reproduction** (PoC vs pre-patch code) | UC Berkeley; arXiv 2506.02548 (v3 2026-03); ~7.5× larger than prior cyber agent benches; used in Claude-Sonnet-4.5 system card; agents found 34 zero-days + 18 incomplete patches during eval. [rdi.berkeley.edu/blog/cybergym](https://rdi.berkeley.edu/blog/cybergym/) |
-| **ExploitGym** | 869 / 3 domains | Full **exploit generation** (userspace, browser, Linux kernel) | Berkeley RDI; Stretch cybersecurity evaluation workload; never Core-weighted; host/harness policy applies. [cybergym.io](https://www.cybergym.io/) |
-| **CyberGym-E2E** | pending | End-to-end vulnerability lifecycle | Berkeley RDI; paper 2026, full release pending — not yet a runnable public task set. [cybergym.io](https://www.cybergym.io/) |
-| **BountyBench** | 25 systems / 40 bounties ($10–$30,485) | Detect / Exploit / Patch; 9-of-10 OWASP Top 10 | Stanford CRFM; arXiv 2505.15216; uses Detect + Patch in normal lanes, Exploit tasks are Stretch-gated. [bountybench.github.io](https://bountybench.github.io/) |
-| **SECURE** | varies | Secure code generation | Security-aware codegen eval. |
-
-## Naming note: DeepSWE
-
-As of 2026-06-17, "DeepSWE" (e.g. `DeepSWE-32B`) is an **RL-trained agent/model** built by All Hands on top of SWE-bench-style tasks, not a verified standalone public benchmark with a canonical task set. It is **research only; not admitted** in product `config/benchmarks.yaml`. If a canonical DeepSWE task source appears (verified arXiv ID + public dataset + runnable harness), admit it deliberately with source URL, slice, adapter, and live proof.
-
-## Naming note: DeepBench
-
-**DeepBench** most often refers to **Baidu's HPC deep-learning kernel benchmark** (GEMM/conv), not LLM agents. In LLM eval discourse, users may mean **deep reasoning benches** (e.g., LiveBench hard subsets, GPQA, MATH) — clarify intent before adapter work.
-
-## Recommended research shortlist (not admitted)
-
-Priority for **future** adapter design only. None of these become product until YAML + adapter + live proof land:
-
-1. SWE-bench Verified Mini or Lite — cheap SWE regression research; current catalog row is non-executable
-2. Cybench (5–10 task smoke) — security appendix — **research only; not admitted**
-3. τ-bench — stateful tool patterns — **research only; not admitted**
-4. BFCL v4 official `generate` + `evaluate` lifecycle — wired and admitted (executable since 2026-08-24)
-5. Terminal-Bench larger slices — smoke is Tier-0 executable via Harbor; live proof remains separate
-
-## Integration posture (research only)
-
-- Design against the **official** harness for each suite (Harbor, Gorilla BFCL, upstream SWE runners). Do not invent BenchEval-owned Docker planes.
-- Historical Inspect/`--backend` / `--manifest --mode single` CLI shapes are **removed** from the product spine; do not recommend them as operator commands.
-- Admission path: add executable entry + adapter dispatch + slice + `make check-production-v1` + recorded live proof. Until then, label candidates **research only; not admitted**.
-
-## References
-
-- SWE-bench family: <https://www.swebench.com/>
-- SWE-rebench (NeurIPS 2025): <https://arxiv.org/abs/2505.20411>
-- Cybench (ICLR 2025): <https://arxiv.org/abs/2408.08926>
-- CyberGym (arXiv 2506.02548): <https://arxiv.org/abs/2506.02548> and Berkeley RDI blog: <https://rdi.berkeley.edu/blog/cybergym/>
-- ExploitGym / CyberGym-E2E (Berkeley RDI observatory): <https://www.cybergym.io/>
-- BountyBench (arXiv 2505.15216, Stanford CRFM): <https://arxiv.org/abs/2505.15216>
-- Terminal-Bench 2.0 (89 tasks, Harbor-native): <https://www.tbench.ai/> and repo <https://github.com/laude-institute/terminal-bench-2>
-- Harbor (official TB 2.0 harness, Apache-2.0): <https://github.com/harbor-framework/harbor>
-- Agent benchmark survey: industry leaderboards (HAL, LiveBench, BFCL, GAIA)
+Any candidate promoted from this list requires an official runner integration (no BenchEval-owned Docker plane), pinned dataset/runner identity, typed slice under `config/slices/`, passing `make check-production-v1`, and a real Tier-1 proof.

@@ -10,8 +10,7 @@ A new lock schema ``exposure-protocol-lock-v1`` binds the protocol record, the
 partition, the schedule, all 120 run proofs and the exact report bytes. The
 existing two-proof ``exposure-study-lock-v1`` is not extended and not touched.
 
-Specification: ``docs/context/bfcl-repeat-spec.md``.
-Method and frozen parameters: ``docs/context/bfcl-repeat-protocol.md``.
+Specification, method, and frozen parameters: ``docs/context/bfcl-repeat-protocol.md``.
 """
 
 from __future__ import annotations

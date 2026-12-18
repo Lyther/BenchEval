@@ -9,7 +9,7 @@ Two things this module is not free to choose:
 * the interval consumes the **observable** slot differences returned to the
   assigned frame, never a latent per-block quantity the analyst cannot see.
 
-Specification: ``docs/context/bfcl-repeat-spec.md``.
+Specification: ``docs/context/bfcl-repeat-protocol.md``.
 """
 
 from __future__ import annotations

@@ -1,79 +1,53 @@
-# Runtime invocation contracts (operational)
+# Runtime Invocation Contracts
 
-**Status:** production v1 pins executable paths only. CyBench has no native four-axis adapter (`metadata_only`), and the generic **external-command** adapter lane has been removed from the product surface; BenchEval does not ship solver-specific CyBench profiles or duplicate the official benchmark scorer/assets.
-**Scope:** per-runtime fields BenchEval adapters must honor—see also `config/runtimes/*.yaml`.
+Per-runner launch, isolation, and parsing contracts honored by BenchEval adapters. See `config/runtimes/*.yaml`, `config/agents/*.yaml`, and [docs/ops/benchmarks/README.md](../ops/benchmarks/README.md) for host commands.
 
-## Harbor + Terminal-Bench (`terminal-bench-harbor` adapter)
-
-| Field | Contract |
-|-------|----------|
-| Binary | `harbor` on PATH |
-| Version | `harbor --version` |
-| Command shape | `harbor run` with dataset/slice, `--agent` from the profile's `launch.harbor` binding (recipe import path or upstream agent name), `--model <model-id>`; a `kind: harbor` agent profile launches `--agent <harbor_agent> --model <litellm namespace>/<api_model> --agent-kwarg api_base=<confirmed endpoint>` (exact flags in adapter) |
-| Docker | **Required** (official TB 2.0 harness) |
-| Network | `benchmark_required` (Harbor rejects `network_policy=deny`; proxy forwarding is opt-in) |
-| Env (names only) | Provider keys per agent (e.g. `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`)—never commit values |
-| Outputs | Verifier logs under `--artifacts-dir`; Harbor stdout/stderr captured by adapter |
-| Timeout | `config/runtimes/*.yaml` `timeout_sec_default`; slice may tighten |
-| Parser | Harbor exit code + structured agent output → `EvidenceRecord` |
-| Failure | `failure_class` from harness/verifier; invalid attempts excluded from Pass@k when capped |
-
-Runtimes using Harbor agents: `claude-code`, `codex-cli` (`config/runtimes/claude-code.yaml`, `codex-cli.yaml`), each through its closed `launch.harbor` binding. Native agent profiles (`config/agents/*.yaml`, `kind: harbor`) are dispatched by the same adapter with null `runtime_id`; a draft profile runs only with `--diagnostic`.
-
-## Diagnostic only: Inspect Evals + official SWE-bench
-
-`swe-bench-verified` is cataloged but non-executable. The table documents retained
-adapter research; it is not a pilot prerequisite or a supported `run` path.
+## Harbor + Terminal-Bench (`terminal-bench-harbor`)
 
 | Field | Contract |
-|-------|----------|
-| Binary | `inspect` plus exact `swebench==5.0.1` from the isolated `swe` dependency group |
-| Version | locked Inspect Evals / Inspect SWE pins; official `swebench==5.0.1` |
-| Command shape | Codex-only `inspect eval inspect_evals/swe_bench` (`codex-cli`); then `swebench eval <run-owned eval-input> -p <preds> -i <id> -j 1 --run-id <id> --report-dir <dir>`. `claude-code` is rejected before launch. |
-| Container | Docker per the official SWE-bench evaluator |
-| Env (names only) | Model provider env vars; no secrets in evidence export (`public` redaction) |
-| Outputs | Prediction JSONL, official/Inspect rows, transformation manifest, Inspect `.eval` log, schema-v2 aggregate, and per-instance `report.json` when the instance was executed |
-| Timeout | Generation and evaluation share one cumulative per-instance wall envelope; phase two receives only the remaining time |
-| Parser | Only boolean `report.json[instance_id]["resolved"]` is authoritative; local `verifier.json`/`result.json`, stdout, and exit code cannot grant a pass |
+| --- | --- |
+| Binary & version | `harbor` on `PATH` (`harbor==0.17.1`); Docker daemon required |
+| Command shape | `harbor run` with dataset `terminal-bench/terminal-bench-2-1`, `--agent` from runtime `launch.harbor` binding (`claude-code` 2.1.235, `codex-cli` 0.148.0) or `kind: harbor` agent profile (`terminus-2` 2.0.0, `draft` / `--diagnostic` only), `--agent-kwarg version=<pin>` |
+| Network & secrets | `benchmark_required` (Harbor rejects `deny`). Optional proxy forwarding (`BENCHEVAL_HARBOR_FORWARD_PROXY=1`) and provider keys travel via mode-0600 `--env-file` unlinked after launch, never `--agent-env` argv |
+| Timeout & cleanup | Process-group termination (`run_bounded_subprocess_group`) under monotonic per-instance and run-total deadlines; removes transient `harbor-package` after copying official result |
+| Scoring authority | Official `verifier_result.rewards["reward"] == 1.0`. Missing or mismatched `agent_info.version` fails closed as `runtime_config_drift`. Post-trial `retrieval_audit` stamps `observation_status` and `verdict="not_run"` when no usable trajectory exists |
 
-v1 SWE diagnostic is Codex-only (`config/runtimes/codex-cli.yaml`). Harbor still admits both `claude-code` and `codex-cli`. mini-SWE-agent remains a separately named future agent scaffold, not this diagnostic path.
-
-## BFCL v4 (executable)
-
-`bfcl-v4` is executable (admitted 2026-08-24 on the diagnostic-labeled dev-box lifecycle demonstration `run-20260824-040631-228703-4756f857` plus the registered `passed` run `run-20260824-045622-854659-a46ae44d`). The module implements the bounded generate → evaluate lifecycle as the only route; the CLI refuses `--diagnostic` for this catalog-executable row on upstream-allowlisted bindings, while C-10 / §23 configured-registration bindings (`backend_bindings.bfcl.mode: configured`) require explicit diagnostic opt-in (`--diagnostic`) and emit `diagnostic`-labeled evidence that never registers `passed`.
+## Inspect Evals + GPQA Diamond (`gpqa`)
 
 | Field | Contract |
-|-------|----------|
-| Package | **`bfcl-eval`**; it installs the `bfcl` console script |
-| Version | `bfcl version` or package metadata |
-| Command shape | `bfcl generate --test-category <category> --result-dir <results> --model <model>`, then `bfcl evaluate --test-category <category> --result-dir <results> --score-dir <scores> --model <model>` within one wall-clock envelope. |
-| Docker | Usually not required for smoke-5; full suite per Gorilla docs |
-| Env (names only) | Provider credential env for generation (via model `provider_route`) |
-| Outputs | Generation files plus the official `BFCL_v4_<category>_score.json` JSONL; registered Tier-1 evidence is documented in `docs/ops/benchmarks/bfcl-v4.md` |
-| Parser | Strict official score parser: coherent summary counts plus failure-only rows, paired with generation-record inference-error exclusion so provider failures cannot earn irrelevance passes; generation-side verdict files have no authority |
+| --- | --- |
+| Package | `inspect-ai==0.3.287`, `inspect-evals>=0.8,<0.9`, `openai>=3.4.0` (`uv sync --extra eval`); model-only (no Docker, refuses `--runtime`/`--agent`) |
+| Command shape | `inspect eval inspect_evals/gpqa_diamond --limit N --log-dir <owned>` using protocol-derived Inspect model identity |
+| Scoring authority | Successful Inspect eval log copied into run-owned `gpqa-official-log.json` with `score_artifact_sha256`; emits one `aggregate_slice` row preserving `unique_samples x epochs` |
 
-BFCL is model-only (omit `--runtime` / `--agent`). Deleted profiles such as `native-api` remain unadmitted.
+## CAIS HLE (`hle`)
 
-## Monitor semantics (target product)
+| Field | Contract |
+| --- | --- |
+| Package & source | Pinned `centerforaisafety/hle` checkout (`BENCHEVAL_HLE_HOME`, commit `73ae974`) and pinned gated `cais/hle` snapshot materialized into a fresh run-owned `HF_DATASETS_CACHE`; model-only |
+| Command shape | Byte-verified copies of `run_model_predictions.py` (with explicit `--max_completion_tokens` from slice budget) then `run_judge_results.py` (with slice-pinned judge binding) under one run-total deadline |
+| Scoring authority | Dirfd-pinned `judged_<predictions>.json` matched by colon-preserving effective `api_model` basename; small-slice calibration `IndexError` accepted only with captured harness, exact traceback markers, and complete judged rows |
 
-Do **not** fail on log silence alone. Distinguish: clean exit, alive-but-quiet, wall-clock exceeded, output cap, operator interrupt.
+## BFCL v4 (`bfcl`)
 
-## Attempt validity (evidence v0.3 additive fields)
+| Field | Contract |
+| --- | --- |
+| Package | Repo group `bfcl` (`bfcl-eval==2026.3.23`, `soundfile`, audited lock overrides); model-only |
+| Command shape | `bfcl generate` then `bfcl evaluate` within one wall envelope (`BENCHEVAL_BFCL_NUM_THREADS`, default `16`, `1..48`). Upstream-allowlisted models run normally; `backend_bindings.bfcl.mode: configured` stages a run-owned package copy with one appended `ModelConfig` entry and requires `--diagnostic` |
+| Scoring authority | Official `BFCL_v4_<category>_score.json` JSONL reconciled against generation records so inference errors become ineligible `remote_infra_failure` instead of `irrelevance` passes. Single-sample `StatisticsError` in leaderboard summary accepted only on exact-id runs with a coherent score file |
 
-| Field | Meaning |
-|-------|---------|
-| `attempt_validity` | `valid` \| `invalid` |
-| `invalid_reason` | e.g. `output_cap_reached`, `operator_interrupted` |
-| `counts_toward_pass_at_k` | whether the row consumes Pass@k budget |
-| `physical_launch_id` / `logical_attempt_number` | separate physical launches from logical attempts |
-| `runtime_output_cap` | cap env/config in effect |
+## CyberMetric-500 (`cybermetric`)
 
-## Execution support vs catalog
+| Field | Contract |
+| --- | --- |
+| Transport | Direct stdlib `http.client` POST to `<confirmed base_url>/chat/completions` (no proxy, no redirects, no hidden transport retry); model-only, core `uv sync` only |
+| Protocol & deadlines | Pinned `cybermetric-evaluator-v1` prompt and `ANSWER:?\s*([A-D])` regex, up to 5 attempts stopping on first parseable letter, parameterless body. Socket watchdog enforces both per-question and run-total deadlines |
+| Scoring authority | Local reimplementation (`verifier_integrity_label: "bencheval"`, never `"native"`). Five unparseable replies score eligible `model_output_invalid`; HTTP/network errors are ineligible `remote_infra_failure` |
 
-| Label | Meaning |
-|-------|---------|
-| `executable_adapter` | TB / GPQA / HLE / BFCL control-plane adapters (`swe-bench-verified` stays demoted; diagnostic official-eval only) |
-| `manifest_only` | Slice/manifest without full lifecycle adapter |
-| `metadata_only` | Catalog entry only (e.g. CyBench until adapter ships) |
+## Diagnostic only: SWE-bench Verified (`swebench`)
 
-Dry-run JSON includes `slice_resolution.execution_support`. Non-dry-run `run` refuses anything except `executable_adapter`.
+`swe-bench-verified` stays `executable: false`; launch requires `--diagnostic` and `codex-cli` (`claude-code` rejected before launch). Phase 1 runs locked Inspect Evals + Inspect SWE (`swebench==4.1.0` in isolated env) with run-owned `setup` preparation (`swe-diagnostic-prepare/1`) and positive `.eval` `ModelEvent` attribution; phase 2 runs isolated `uv run --isolated --locked --only-group swe -- swebench eval <run-owned eval-input>` (`swebench==5.0.1`) within the remaining cumulative deadline. Only official `report.json[instance_id]["resolved"]` + coherent schema-v2 summary (`empty_patch_ids` as valid failure) holds scoring authority.
+
+## Attempt validity and monitor rules
+
+Adapters never fail solely on log silence; monitor states distinguish clean exit, active quiet execution, wall timeout, output cap, and operator interrupt. Evidence records carry `attempt_validity` (`valid` | `invalid`), `invalid_reason`, `counts_toward_pass_at_k`, `physical_launch_id`, `logical_attempt_number`, and `runtime_output_cap`.

@@ -24,7 +24,7 @@ validator that rejects everything, or one that only notices an empty reference
 list, cannot pass. Refusal tests mutate a copy; the verified population is never
 edited in place.
 
-Specification: ``docs/context/bfcl-repeat-spec.md``.
+Specification: ``docs/context/bfcl-repeat-protocol.md``.
 """
 
 from __future__ import annotations
