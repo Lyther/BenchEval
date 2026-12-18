@@ -1,7 +1,9 @@
-"""C1 contract tests: PreparedEvidencePopulation and single-parse registration."""
+"""C1/C2 contract tests: prepared population, single-parse registration, CLI/Console parity."""
 
 from __future__ import annotations
 
+import json
+import re
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -10,10 +12,13 @@ from typing import Any
 
 import pytest
 
-from bencheval.application.operations import OperatorOperations
+from bencheval.application.operations import (
+    DualAxisComparisonDriftError,
+    OperatorOperations,
+)
 from bencheval.cli import main as cli_main
 from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink, read_evidence_jsonl
-from bencheval.exceptions import EvidenceValidationError
+from bencheval.exceptions import BenchEvalError, ComparisonError, EvidenceValidationError
 from bencheval.live_proof import qualify_passed_registration_evidence
 from bencheval.product_compare import compare_product_evidence
 from bencheval.report import generate_evidence_report_with_runtime_panel
@@ -338,3 +343,238 @@ def test_c1_prepare_evidence_population_policy_and_unit_classifier(tmp_path: Pat
     cmp = compare_product_evidence([row_a, row_b], [current_row])
     assert cmp.validity.valid is False
     assert any("conflicting duplicate" in reason for reason in cmp.validity.reasons)
+
+
+def _write_rows(path: Path, rows: list[EvidenceRecord]) -> Path:
+    sink = JsonlEvidenceSink()
+    for row in rows:
+        sink.append_jsonl(path, row)
+    return path
+
+
+def test_c2_cli_and_console_report_equivalence_and_overwrite_policy(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    evidence_path = _write_rows(
+        tmp_path / "tb.jsonl",
+        [
+            _tb_instance_row(run_id="tb-c2", task_id="fix-git", primary_pass=True),
+            _tb_instance_row(run_id="tb-c2", task_id="build-cython-ext", primary_pass=False),
+        ],
+    )
+    cli_out = tmp_path / "cli-report.md"
+    console_out = tmp_path / "console-report.md"
+    ops = OperatorOperations()
+
+    rc = cli_main(["report", str(evidence_path), "--output", str(cli_out)])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["record_count"] == 2
+
+    artifact = ops.report(evidence_path, console_out)
+    assert artifact.role == "report"
+    assert cli_out.read_bytes() == console_out.read_bytes()
+
+    # CLI preserves non-aliasing overwrite compatibility; Console stays exclusive=True.
+    rc_refresh = cli_main(["report", str(evidence_path), "--output", str(cli_out)])
+    assert rc_refresh == 0
+    capsys.readouterr()
+
+    with pytest.raises(BenchEvalError, match="exclusive output"):
+        ops.report(evidence_path, console_out)
+
+
+@pytest.mark.parametrize(
+    ("case_name", "cli_mode", "expected_resolved_mode", "base_kw", "cur_kw"),
+    [
+        (
+            "legacy",
+            "auto",
+            "legacy",
+            {"model_id": "gpt-5.2", "runtime_id": "codex-cli"},
+            {"model_id": "gpt-5.2", "runtime_id": "codex-cli"},
+        ),
+        (
+            "runtime",
+            "auto",
+            "runtime",
+            {"model_id": "gpt-5.2", "runtime_id": "codex-cli"},
+            {"model_id": "gpt-5.2", "runtime_id": "claude-code"},
+        ),
+        (
+            "model",
+            "auto",
+            "model",
+            {"model_id": "gpt-5.2", "runtime_id": "codex-cli"},
+            {"model_id": "gpt-5.4", "runtime_id": "codex-cli"},
+        ),
+        (
+            "product",
+            "product",
+            "product",
+            {"model_id": "gpt-5.2", "runtime_id": "codex-cli"},
+            {"model_id": "gpt-5.4", "runtime_id": "claude-code"},
+        ),
+    ],
+)
+def test_c2_cli_and_console_compare_equivalence_across_modes(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case_name: str,
+    cli_mode: str,
+    expected_resolved_mode: str,
+    base_kw: dict[str, str],
+    cur_kw: dict[str, str],
+) -> None:
+    base_path = _write_rows(
+        tmp_path / f"{case_name}-base.jsonl",
+        [
+            _tb_instance_row(
+                run_id=f"{case_name}-b", task_id="fix-git", primary_pass=False, **base_kw
+            ),
+            _tb_instance_row(
+                run_id=f"{case_name}-b", task_id="build-cython-ext", primary_pass=True, **base_kw
+            ),
+        ],
+    )
+    cur_path = _write_rows(
+        tmp_path / f"{case_name}-cur.jsonl",
+        [
+            _tb_instance_row(
+                run_id=f"{case_name}-c", task_id="fix-git", primary_pass=True, **cur_kw
+            ),
+            _tb_instance_row(
+                run_id=f"{case_name}-c", task_id="build-cython-ext", primary_pass=True, **cur_kw
+            ),
+        ],
+    )
+    ops = OperatorOperations()
+    for fmt in ("json", "markdown"):
+        cli_out = tmp_path / f"{case_name}-cli.{fmt}"
+        console_out = tmp_path / f"{case_name}-console.{fmt}"
+        rc = cli_main(
+            [
+                "compare",
+                str(base_path),
+                str(cur_path),
+                "--mode",
+                cli_mode,
+                "--format",
+                fmt,
+                "--output",
+                str(cli_out),
+            ]
+        )
+        stdout = capsys.readouterr().out
+        payload = json.loads(stdout)
+        assert payload["mode"] == expected_resolved_mode
+
+        artifact = ops.compare(
+            base_path,
+            cur_path,
+            console_out,
+            output_format=fmt,  # type: ignore[arg-type]
+            mode=cli_mode,  # type: ignore[arg-type]
+        )
+        assert (rc == 0) == bool(artifact.valid)
+        assert payload["comparison_valid"] == artifact.valid
+        if fmt == "json":
+            cli_doc = json.loads(cli_out.read_text(encoding="utf-8"))
+            console_doc = json.loads(console_out.read_text(encoding="utf-8"))
+            cli_doc.pop("generated_at", None)
+            console_doc.pop("generated_at", None)
+            assert cli_doc == console_doc
+        else:
+            cli_md = re.sub(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^\s`|]*",
+                "<TS>",
+                cli_out.read_text(encoding="utf-8"),
+            )
+            console_md = re.sub(
+                r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[^\s`|]*",
+                "<TS>",
+                console_out.read_text(encoding="utf-8"),
+            )
+            assert cli_md == console_md
+
+
+def test_c2_cli_and_console_compare_dual_axis_and_category_refusal(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Dual-axis drift: CLI returns exit code 2; Console raises DualAxisComparisonDriftError.
+    base_path = _write_rows(
+        tmp_path / "drift-base.jsonl",
+        [_tb_instance_row(run_id="d-b", task_id="fix-git", model_id="m-a", runtime_id="codex-cli")],
+    )
+    cur_path = _write_rows(
+        tmp_path / "drift-cur.jsonl",
+        [
+            _tb_instance_row(
+                run_id="d-c", task_id="fix-git", model_id="m-b", runtime_id="claude-code"
+            )
+        ],
+    )
+    cli_drift_out = tmp_path / "drift-cli.json"
+    rc_drift = cli_main(
+        [
+            "compare",
+            str(base_path),
+            str(cur_path),
+            "--mode",
+            "auto",
+            "--format",
+            "json",
+            "--output",
+            str(cli_drift_out),
+        ]
+    )
+    err_drift = capsys.readouterr().err
+    assert rc_drift == 2
+    assert "dual-axis drift" in err_drift
+    assert not cli_drift_out.exists()
+
+    console_drift_out = tmp_path / "drift-console.json"
+    with pytest.raises(DualAxisComparisonDriftError, match="dual-axis drift"):
+        OperatorOperations().compare(
+            base_path,
+            cur_path,
+            console_drift_out,
+            output_format="json",
+            mode="auto",
+        )
+    assert not console_drift_out.exists()
+
+    # BFCL category aggregate refusal: CLI exits 1; Console raises ComparisonError.
+    _, bfcl_a = _bfcl_smoke5_rows(tmp_path, run_id="bfcl-c2-a")
+    _, bfcl_b = _bfcl_smoke5_rows(tmp_path, run_id="bfcl-c2-b")
+    cli_bfcl_out = tmp_path / "bfcl-cli.json"
+    rc_bfcl = cli_main(
+        [
+            "compare",
+            str(bfcl_a),
+            str(bfcl_b),
+            "--mode",
+            "auto",
+            "--format",
+            "json",
+            "--output",
+            str(cli_bfcl_out),
+        ]
+    )
+    err_bfcl = capsys.readouterr().err
+    assert rc_bfcl == 1
+    assert "category-level aggregate evidence" in err_bfcl
+    assert not cli_bfcl_out.exists()
+
+    console_bfcl_out = tmp_path / "bfcl-console.json"
+    with pytest.raises(ComparisonError, match="category-level aggregate evidence"):
+        OperatorOperations().compare(
+            bfcl_a,
+            bfcl_b,
+            console_bfcl_out,
+            output_format="json",
+            mode="auto",
+        )
+    assert not console_bfcl_out.exists()

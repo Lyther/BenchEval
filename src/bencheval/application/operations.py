@@ -8,6 +8,7 @@ import json
 import os
 import socket
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -62,7 +63,7 @@ from bencheval.evidence_compare import (
     render_comparison_json,
     render_comparison_markdown,
 )
-from bencheval.exceptions import BenchEvalError, LiveRunManifestError
+from bencheval.exceptions import BenchEvalError, ComparisonError, LiveRunManifestError
 from bencheval.export import export_evidence
 from bencheval.ids import new_run_id
 from bencheval.live_proof import (
@@ -330,19 +331,144 @@ def _artifact(path: Path, *, role: str, visibility: str | None = None) -> Artifa
     )
 
 
-def _write_exclusive(
-    path: Path,
-    text: str,
+class DualAxisComparisonDriftError(ComparisonError):
+    """Raised when auto-mode comparison varies both model and runtime axes."""
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutedComparison:
+    """Transport-neutral outcome of one executed evidence comparison."""
+
+    resolved_mode: Literal["product", "model", "runtime", "legacy"]
+    rendered_text: str
+    comparison_valid: bool
+    interpretation_label: str
+    pass_rate_delta: float
+    validity_reasons: tuple[str, ...]
+    varied_axes: tuple[str, ...] = ()
+
+
+def execute_evidence_report(
+    records: list[EvidenceRecord],
+    output_path: Path,
     *,
+    pricing_sheet: PricingSheet | None = None,
     input_paths: tuple[Path | None, ...] = (),
-    output_role: str = "output",
-) -> None:
+    exclusive: bool,
+) -> str:
+    """Generate an evidence report and write it under checked output rules."""
+    rendered = generate_evidence_report_with_runtime_panel(
+        records,
+        pricing_sheet=pricing_sheet,
+    )
     write_checked_text_output(
-        path,
-        text,
+        output_path,
+        rendered,
         input_paths=input_paths,
-        exclusive=True,
-        output_role=output_role,
+        exclusive=exclusive,
+        output_role="report output",
+    )
+    return rendered
+
+
+def execute_evidence_comparison(
+    baseline: list[EvidenceRecord],
+    current: list[EvidenceRecord],
+    output_path: Path,
+    *,
+    output_format: CompareFormat,
+    mode: CompareMode = "auto",
+    pricing_sheet: PricingSheet | None = None,
+    input_paths: tuple[Path | None, ...] = (),
+    exclusive: bool,
+    baseline_label: str = "baseline",
+    current_label: str = "current",
+) -> ExecutedComparison:
+    """Dispatch, render, and write a comparison artifact under shared domain rules."""
+    require_per_instance_comparison_unit(
+        baseline,
+        current,
+        baseline_label=baseline_label,
+        current_label=current_label,
+    )
+    resolved_mode: Literal["product", "model", "runtime", "legacy"]
+    varied_axes: tuple[str, ...] = ()
+    if mode == "product":
+        product_report = compare_product_evidence(
+            baseline,
+            current,
+            pricing_sheet=pricing_sheet,
+        )
+        rendered = (
+            render_product_comparison_json(product_report)
+            if output_format == "json"
+            else render_product_comparison_markdown(product_report)
+        )
+        resolved_mode = "product"
+        comparison_valid = product_report.validity.valid
+        interpretation_label = product_report.interpretation_label
+        pass_rate_delta = product_report.pass_rate_delta
+        validity_reasons = tuple(product_report.validity.reasons)
+        varied_axes = tuple(product_report.varied_axes)
+    else:
+        if is_dual_axis_comparison_drift(baseline, current):
+            raise DualAxisComparisonDriftError(
+                "dual-axis drift: hold either model_id or runtime_id constant for comparison",
+            )
+        use_runtime = is_runtime_comparison_evidence(baseline, current)
+        use_model = not use_runtime and is_model_comparison_evidence(baseline, current)
+        if use_model:
+            model_report = compare_model_evidence(baseline, current)
+            rendered = (
+                render_model_comparison_json(model_report)
+                if output_format == "json"
+                else render_model_comparison_markdown(model_report)
+            )
+            resolved_mode = "model"
+            comparison_valid = model_report.validity.valid
+            interpretation_label = model_report.interpretation_label
+            pass_rate_delta = model_report.pass_rate_delta
+            validity_reasons = tuple(model_report.validity.reasons)
+        elif use_runtime:
+            runtime_report = compare_runtime_evidence(baseline, current)
+            rendered = (
+                render_runtime_comparison_json(runtime_report)
+                if output_format == "json"
+                else render_runtime_comparison_markdown(runtime_report)
+            )
+            resolved_mode = "runtime"
+            comparison_valid = runtime_report.validity.valid
+            interpretation_label = runtime_report.interpretation_label
+            pass_rate_delta = runtime_report.pass_rate_delta
+            validity_reasons = tuple(runtime_report.validity.reasons)
+        else:
+            legacy_report = compare_evidence_runs(baseline, current)
+            rendered = (
+                render_comparison_json(legacy_report)
+                if output_format == "json"
+                else render_comparison_markdown(legacy_report)
+            )
+            resolved_mode = "legacy"
+            comparison_valid = legacy_report.comparison_valid
+            interpretation_label = legacy_report.interpretation_label
+            pass_rate_delta = legacy_report.pass_rate_delta
+            validity_reasons = tuple(legacy_report.validity_reasons)
+
+    write_checked_text_output(
+        output_path,
+        rendered,
+        input_paths=input_paths,
+        exclusive=exclusive,
+        output_role="comparison output",
+    )
+    return ExecutedComparison(
+        resolved_mode=resolved_mode,
+        rendered_text=rendered,
+        comparison_valid=comparison_valid,
+        interpretation_label=interpretation_label,
+        pass_rate_delta=pass_rate_delta,
+        validity_reasons=validity_reasons,
+        varied_axes=varied_axes,
     )
 
 
@@ -1084,11 +1210,12 @@ class OperatorOperations:
             )
             pricing_sheet = _parse_pricing_text(pricing_text, source=str(pricing_path))
         records = _read_console_evidence(evidence_path, role="evidence")
-        _write_exclusive(
+        execute_evidence_report(
+            records,
             output_path,
-            generate_evidence_report_with_runtime_panel(records, pricing_sheet=pricing_sheet),
+            pricing_sheet=pricing_sheet,
             input_paths=(evidence_path, pricing_path),
-            output_role="report output",
+            exclusive=True,
         )
         return _artifact(output_path, role="report")
 
@@ -1115,68 +1242,25 @@ class OperatorOperations:
             pricing_sheet = _parse_pricing_text(pricing_text, source=str(pricing_path))
         baseline = _read_console_evidence(baseline_path, role="baseline evidence")
         current = _read_console_evidence(current_path, role="current evidence")
-        require_per_instance_comparison_unit(
+        executed = execute_evidence_comparison(
             baseline,
             current,
-        )
-        if mode == "product":
-            result = compare_product_evidence(
-                baseline,
-                current,
-                pricing_sheet=pricing_sheet,
-            )
-            text = (
-                render_product_comparison_json(result)
-                if output_format == "json"
-                else render_product_comparison_markdown(result)
-            )
-            valid = result.validity.valid
-        else:
-            if is_dual_axis_comparison_drift(baseline, current):
-                raise BenchEvalError("dual-axis drift: hold model or runtime constant")
-            use_runtime = is_runtime_comparison_evidence(baseline, current)
-            use_model = not use_runtime and is_model_comparison_evidence(baseline, current)
-            if use_model:
-                result = compare_model_evidence(baseline, current)
-                text = (
-                    render_model_comparison_json(result)
-                    if output_format == "json"
-                    else render_model_comparison_markdown(result)
-                )
-                valid = result.validity.valid
-            elif use_runtime:
-                result = compare_runtime_evidence(baseline, current)
-                text = (
-                    render_runtime_comparison_json(result)
-                    if output_format == "json"
-                    else render_runtime_comparison_markdown(result)
-                )
-                valid = result.validity.valid
-            else:
-                result = compare_evidence_runs(baseline, current)
-                text = (
-                    render_comparison_json(result)
-                    if output_format == "json"
-                    else render_comparison_markdown(result)
-                )
-                valid = result.comparison_valid
-        _write_exclusive(
             output_path,
-            text,
+            output_format=output_format,
+            mode=mode,
+            pricing_sheet=pricing_sheet,
             input_paths=(baseline_path, current_path, pricing_path),
-            output_role="comparison output",
+            exclusive=True,
         )
         artifact = _artifact(output_path, role="comparison")
-        details: tuple[str, ...] = ()
-        if not valid:
-            if hasattr(result, "validity_reasons"):
-                details = tuple(result.validity_reasons)
-            elif hasattr(result, "validity"):
-                details = tuple(result.validity.reasons)
+        details: tuple[str, ...] = (
+            executed.validity_reasons if not executed.comparison_valid else ()
+        )
         return artifact.model_copy(
             update={
-                "valid": valid,
-                "detail": details or (() if valid else ("comparison is invalid",)),
+                "valid": executed.comparison_valid,
+                "detail": details
+                or (() if executed.comparison_valid else ("comparison is invalid",)),
             },
         )
 
