@@ -33,13 +33,14 @@ from bencheval.runtime_compare import _axis_values, _instance_key
 from bencheval.score_summary import (
     PairedCoverageSummary,
     PairedOutcomeBreakdown,
+    PreparedEvidencePopulation,
     build_paired_item_accounting,
+    prepare_evidence_population,
     render_paired_accounting_markdown,
     require_per_instance_comparison_unit,
 )
 from bencheval.stats import (
     aggregate_pass_hat_k,
-    deduplicate_attempt_records,
     paired_diff_ci,
     wilson_rate,
 )
@@ -233,16 +234,18 @@ class ProductComparisonReport:
         return payload
 
 
-def _dedupe_side_rows(
+def _prepare_side_rows(
     rows: Sequence[EvidenceRecord],
     side_name: str,
-) -> tuple[list[EvidenceRecord], list[str]]:
-    deduped, conflicts = deduplicate_attempt_records(rows, scope_by_config=False)
+) -> tuple[PreparedEvidencePopulation, list[str]]:
+    # Product comparisons intentionally use scope_by_config=False so conflicting
+    # configurations on the same attempt key within one side surface as reasons.
+    pop = prepare_evidence_population(rows, scope_by_config=False, allow_conflicts=True)
     reasons = [
         f"conflicting duplicate attempt key within {side_name}: {task_key}"
-        for task_key in conflicts
+        for task_key in pop.conflicts
     ]
-    return deduped, reasons
+    return pop, reasons
 
 
 def _group_by_instance(records: Sequence[EvidenceRecord]) -> dict[str, list[EvidenceRecord]]:
@@ -260,6 +263,9 @@ def _single_axis(records: Sequence[EvidenceRecord], axis: str) -> str | None:
 def assess_product_comparison_validity(
     baseline: list[EvidenceRecord],
     current: list[EvidenceRecord],
+    *,
+    prepared_baseline: PreparedEvidencePopulation | None = None,
+    prepared_current: PreparedEvidencePopulation | None = None,
 ) -> ProductComparisonValidityVerdict:
     """Validate paired provenance and constant per-side stacks for product comparison."""
     if not baseline or not current:
@@ -268,8 +274,24 @@ def assess_product_comparison_validity(
 
     reasons: list[str] = []
     caveats: list[str] = []
-    deduped_baseline, base_conflicts = _dedupe_side_rows(baseline, "baseline")
-    deduped_current, cur_conflicts = _dedupe_side_rows(current, "current")
+    if prepared_baseline is not None and not prepared_baseline.scope_by_config:
+        base_pop = prepared_baseline
+        base_conflicts = [
+            f"conflicting duplicate attempt key within baseline: {task_key}"
+            for task_key in base_pop.conflicts
+        ]
+    else:
+        base_pop, base_conflicts = _prepare_side_rows(baseline, "baseline")
+    if prepared_current is not None and not prepared_current.scope_by_config:
+        cur_pop = prepared_current
+        cur_conflicts = [
+            f"conflicting duplicate attempt key within current: {task_key}"
+            for task_key in cur_pop.conflicts
+        ]
+    else:
+        cur_pop, cur_conflicts = _prepare_side_rows(current, "current")
+    deduped_baseline = list(base_pop.records)
+    deduped_current = list(cur_pop.records)
     reasons.extend(base_conflicts)
     reasons.extend(cur_conflicts)
     combined = deduped_baseline + deduped_current
@@ -581,7 +603,14 @@ def compare_product_evidence(
     planned_item_ids: Sequence[str] | None = None,
 ) -> ProductComparisonReport:
     """Compare two product configurations with reliability, phase timing, and cost visibility."""
-    validity = assess_product_comparison_validity(baseline, current)
+    base_pop, _ = _prepare_side_rows(baseline, "baseline")
+    cur_pop, _ = _prepare_side_rows(current, "current")
+    validity = assess_product_comparison_validity(
+        baseline,
+        current,
+        prepared_baseline=base_pop,
+        prepared_current=cur_pop,
+    )
     if validity.benchmark_id is None or validity.slice_id is None:
         msg = (
             "cannot compare: " + "; ".join(validity.reasons) if validity.reasons else "missing axes"
@@ -594,8 +623,8 @@ def compare_product_evidence(
     adapter_id = next(iter(adapter_ids))
 
     sheet = pricing_sheet if pricing_sheet is not None else load_default_pricing()
-    deduped_baseline, _ = _dedupe_side_rows(baseline, "baseline")
-    deduped_current, _ = _dedupe_side_rows(current, "current")
+    deduped_baseline = list(base_pop.records)
+    deduped_current = list(cur_pop.records)
     base_all = _group_by_instance(deduped_baseline)
     cur_all = _group_by_instance(deduped_current)
     base_elig_ids = {_instance_key(r) for r in deduped_baseline if eligible_for_pass_at_k(r)}

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import socket
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -51,7 +52,6 @@ from bencheval.domain import RunPlan
 from bencheval.evidence import (
     EvidenceRecord,
     aggregate_phase_timings,
-    eligible_for_pass_at_k,
     extract_record_diagnostics,
     extract_record_measured_cost_usd,
     extract_record_token_usage,
@@ -120,14 +120,16 @@ from bencheval.runtime_compare import (
 )
 from bencheval.runtime_registry import load_runtime_catalog
 from bencheval.score_summary import (
+    PreparedEvidencePopulation,
     build_four_field_disclosure,
     diff_run_protocol_snapshots,
     extract_run_protocol_snapshots,
     format_native_score_line,
+    prepare_evidence_population,
     require_per_instance_comparison_unit,
     summarize_native_scores,
 )
-from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
+from bencheval.stats import aggregate_pass_hat_k
 from bencheval.swebench_adapter import SWEBENCH_ADAPTER_ID, default_swebench_process_runner
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -174,20 +176,27 @@ def _build_operational_summary(
     records: list[EvidenceRecord],
     *,
     pricing_sheet: PricingSheet | None,
+    prepared: PreparedEvidencePopulation | None = None,
 ) -> OperationalSummaryDTO | None:
     if not records:
         return None
-    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
-    eligible = [row for row in deduped if eligible_for_pass_at_k(row)]
+    pop = (
+        prepared
+        if prepared is not None
+        else prepare_evidence_population(records, scope_by_config=True, allow_conflicts=True)
+    )
+    deduped = list(pop.records)
+    eligible = list(pop.eligible_records)
     conflict_count = sum(
         1 for row in deduped if extract_record_diagnostics(row).dual_outcome_conflict is not None
     )
     est = estimate_records_cost(deduped, pricing_sheet)
-    if conflicts:
+    if pop.conflicts:
         pass_hat: dict[int, float] = {}
     else:
         pass_hat = {
-            k: round(val, 6) for k, (val, _) in sorted(aggregate_pass_hat_k(deduped).items())
+            k: round(val, 6)
+            for k, (val, _) in sorted(aggregate_pass_hat_k(deduped, prepared=pop).items())
         }
     return OperationalSummaryDTO(
         pass_count=sum(1 for row in eligible if row.primary_pass),
@@ -756,8 +765,17 @@ class OperatorOperations:
             for row in rows
         )
 
-    def qualify(self, evidence_path: Path) -> QualificationViewDTO:
-        records = _read_console_evidence(evidence_path, role="evidence")
+    def qualify(
+        self,
+        evidence_path: Path,
+        *,
+        rows: Sequence[EvidenceRecord] | None = None,
+    ) -> QualificationViewDTO:
+        records = (
+            list(rows)
+            if rows is not None
+            else _read_console_evidence(evidence_path, role="evidence")
+        )
         if not records:
             raise BenchEvalError("evidence is empty")
         first = records[0]
@@ -789,6 +807,7 @@ class OperatorOperations:
             benchmark_id=first.benchmark_id,
             slice_id=first.slice_id,
             require_runtime=first.runtime_id is not None,
+            rows=records,
         )
         return QualificationViewDTO(
             ok=result.ok,
@@ -821,8 +840,12 @@ class OperatorOperations:
         )
         matched_records = [row for row in records if row.run_id == run_id]
         foreign_run_ids = sorted({row.run_id for row in records if row.run_id != run_id})
-        deduped, conflicts = deduplicate_attempt_records(matched_records, scope_by_config=True)
-        display_records = deduped if not conflicts else matched_records
+        prepared = prepare_evidence_population(
+            matched_records,
+            scope_by_config=True,
+            allow_conflicts=True,
+        )
+        display_records = list(prepared.records) if not prepared.conflicts else matched_records
         pricing_sheet = (
             load_default_pricing()
             if any(bool(extract_record_token_usage(row)[0]) for row in display_records)
@@ -872,6 +895,7 @@ class OperatorOperations:
         operational_summary = _build_operational_summary(
             matched_records,
             pricing_sheet=pricing_sheet,
+            prepared=prepared,
         )
         native_score_summaries = (
             tuple(
@@ -902,12 +926,16 @@ class OperatorOperations:
                     reason_codes=s.reason_codes,
                     summary_line=format_native_score_line(s),
                 )
-                for s in summarize_native_scores(matched_records)
+                for s in summarize_native_scores(matched_records, prepared=prepared)
             )
-            if matched_records and not conflicts
+            if matched_records and not prepared.conflicts
             else ()
         )
-        qualification = self.qualify(Path(summary.evidence_path)) if summary.evidence_path else None
+        qualification = (
+            self.qualify(Path(summary.evidence_path), rows=records)
+            if summary.evidence_path
+            else None
+        )
         if qualification is not None and foreign_run_ids:
             if not matched_records:
                 extra_reason = (
@@ -1012,6 +1040,7 @@ class OperatorOperations:
                 run_id=run_id,
                 model_id=model_id,
                 runtime_id=runtime_id,
+                rows=records,
             )
             if err is not None:
                 raise BenchEvalError(err)

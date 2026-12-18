@@ -9,12 +9,11 @@ from decimal import Decimal
 from bencheval.evidence import (
     EvidenceRecord,
     aggregate_phase_timings,
-    eligible_for_pass_at_k,
     extract_record_diagnostics,
     extract_record_measured_cost_usd,
     extract_record_token_usage,
 )
-from bencheval.exceptions import ComparisonError, EvidenceValidationError
+from bencheval.exceptions import ComparisonError
 from bencheval.pricing import (
     PricingSheet,
     estimate_records_cost,
@@ -29,15 +28,14 @@ from bencheval.runtime_compare import (
     render_runtime_comparison_markdown,
 )
 from bencheval.score_summary import (
-    is_aggregate_evidence_record,
-    is_bfcl_category_record,
-    is_non_instance_aggregate_record,
+    PreparedEvidencePopulation,
     is_prelaunch_or_unlaunched_record,
+    prepare_evidence_population,
     render_native_score_summary_markdown,
     render_protocol_and_disclosure_markdown,
     summarize_native_scores,
 )
-from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
+from bencheval.stats import aggregate_pass_hat_k
 
 
 def _md_cell(text: str) -> str:
@@ -101,6 +99,8 @@ def _control_plane_axes_section(records: list[EvidenceRecord]) -> list[str]:
 def _summary_extensions(
     records: list[EvidenceRecord],
     pricing_sheet: PricingSheet | None,
+    *,
+    prepared: PreparedEvidencePopulation | None = None,
 ) -> list[str]:
     extra: list[str] = []
     extracted = [extract_record_token_usage(r) for r in records]
@@ -146,7 +146,7 @@ def _summary_extensions(
         else:
             extra.append(f"- Estimated cost (USD): `unavailable` (basis: `{est.basis}`)")
 
-    pass_hat = aggregate_pass_hat_k(records)
+    pass_hat = aggregate_pass_hat_k(records, prepared=prepared)
     multi_k = sorted(k for k in pass_hat if k >= 2)
     if multi_k:
         rendered = ", ".join(
@@ -219,8 +219,9 @@ def generate_evidence_report(
     records: list[EvidenceRecord],
     *,
     pricing_sheet: PricingSheet | None = None,
+    prepared: PreparedEvidencePopulation | None = None,
 ) -> str:
-    if not records:
+    if not records and prepared is None:
         return "\n".join(
             [
                 "# BenchEval Evidence Report",
@@ -230,16 +231,25 @@ def generate_evidence_report(
             ],
         )
 
-    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
-    if conflicts:
-        raise EvidenceValidationError(
-            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
+    pop = (
+        prepared
+        if prepared is not None
+        else prepare_evidence_population(records, scope_by_config=True)
+    )
+    if not pop.records:
+        return "\n".join(
+            [
+                "# BenchEval Evidence Report",
+                "",
+                "No evidence records.",
+                "",
+            ],
         )
-    records = deduped
+    records = list(pop.records)
 
     run_ids = {r.run_id for r in records}
     task_ids = {r.task_id for r in records}
-    eligible_records = [r for r in records if eligible_for_pass_at_k(r)]
+    eligible_records = list(pop.eligible_records)
     excluded_count = len(records) - len(eligible_records)
     eligible_pass_count = sum(1 for r in eligible_records if r.primary_pass)
     raw_pass_count = sum(1 for r in records if r.primary_pass)
@@ -282,11 +292,11 @@ def generate_evidence_report(
         )
         avg_partial_line = "- Average partial score: unavailable (0 eligible)"
 
-    native_summaries = summarize_native_scores(records)
-    all_aggregate = all(is_aggregate_evidence_record(r) for r in records)
-    all_bfcl_category = all(is_bfcl_category_record(r) for r in records)
-    all_non_instance = all(is_non_instance_aggregate_record(r) for r in records)
-    any_non_instance = any(is_non_instance_aggregate_record(r) for r in records)
+    native_summaries = summarize_native_scores(records, prepared=pop)
+    all_aggregate = pop.all_aggregate_slice
+    all_bfcl_category = pop.all_bfcl_category
+    all_non_instance = pop.all_non_instance
+    any_non_instance = pop.any_non_instance
     all_prelaunch_or_unscored = bool(native_summaries) and all(
         s.evidence_shape == "prelaunch_or_unscored" for s in native_summaries
     )
@@ -374,9 +384,9 @@ def generate_evidence_report(
             "(see Native Score Summary above)",
         ]
     elif any_non_instance:
-        per_instance_records = [r for r in records if not is_non_instance_aggregate_record(r)]
+        per_instance_records = list(pop.per_instance_records)
         agg_count = len(records) - len(per_instance_records)
-        pi_eligible = [r for r in per_instance_records if eligible_for_pass_at_k(r)]
+        pi_eligible = list(pop.eligible_per_instance_records)
         pi_excluded = len(per_instance_records) - len(pi_eligible)
         pi_pass = sum(1 for r in pi_eligible if r.primary_pass)
         pi_raw_pass = sum(1 for r in per_instance_records if r.primary_pass)
@@ -437,12 +447,12 @@ def generate_evidence_report(
         [
             total_cost_line,
             f"- Total latency (sec): {total_latency:.2f}",
-            *_summary_extensions(records, pricing_sheet),
+            *_summary_extensions(records, pricing_sheet, prepared=pop),
             "",
         ]
     )
     lines = summary_lines
-    lines.extend(render_protocol_and_disclosure_markdown(records, native_summaries))
+    lines.extend(render_protocol_and_disclosure_markdown(records, native_summaries, prepared=pop))
     lines.extend(_control_plane_axes_section(records))
     lines.extend(
         [
@@ -478,13 +488,18 @@ def generate_evidence_report(
     return "\n".join(lines)
 
 
-def generate_runtime_comparison_panel(records: list[EvidenceRecord]) -> str | None:
+def generate_runtime_comparison_panel(
+    records: list[EvidenceRecord],
+    *,
+    prepared: PreparedEvidencePopulation | None = None,
+) -> str | None:
     """Pairwise runtime panels when evidence has multiple runtimes on one benchmark/slice."""
-    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
-    if conflicts:
-        raise EvidenceValidationError(
-            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
-        )
+    pop = (
+        prepared
+        if prepared is not None
+        else prepare_evidence_population(records, scope_by_config=True)
+    )
+    deduped = list(pop.records)
     if not is_runtime_comparison_evidence(deduped):
         return None
     runtimes = sorted({r.runtime_id for r in deduped if r.runtime_id})
@@ -512,13 +527,10 @@ def generate_evidence_report_with_runtime_panel(
 ) -> str:
     if not records:
         return generate_evidence_report(records, pricing_sheet=pricing_sheet)
-    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
-    if conflicts:
-        raise EvidenceValidationError(
-            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
-        )
-    base = generate_evidence_report(deduped, pricing_sheet=pricing_sheet)
-    panel = generate_runtime_comparison_panel(deduped)
+    pop = prepare_evidence_population(records, scope_by_config=True)
+    deduped = list(pop.records)
+    base = generate_evidence_report(deduped, pricing_sheet=pricing_sheet, prepared=pop)
+    panel = generate_runtime_comparison_panel(deduped, prepared=pop)
     if panel is None:
         return base
     return base + "\n" + panel

@@ -33,7 +33,7 @@ from bencheval.control_plane_executor import (
 )
 from bencheval.doctor import run_doctor, run_pilot_doctor, run_plan_doctor
 from bencheval.domain import RunPlan
-from bencheval.evidence import read_evidence_jsonl
+from bencheval.evidence import EvidenceRecord, read_evidence_jsonl
 from bencheval.exceptions import BenchEvalError
 from bencheval.ids import new_run_id
 from bencheval.live_proof import qualify_passed_registration_evidence
@@ -721,9 +721,9 @@ def _validate_register_artifact_paths(
     report: Path | None,
     bundle: Path | None,
     allow_missing: bool,
-) -> str | None:
+) -> tuple[str | None, list[EvidenceRecord] | None]:
     if allow_missing:
-        return None
+        return None, None
     for label, path in (
         ("evidence", evidence),
         ("report", report),
@@ -733,17 +733,21 @@ def _validate_register_artifact_paths(
             continue
         resolved = path.resolve()
         if not resolved.is_file():
-            return f"error: {label} path is not a regular file: {resolved}"
+            return f"error: {label} path is not a regular file: {resolved}", None
     if status in _TERMINAL_RUN_STATUSES and evidence is None:
-        return "error: terminal status requires --evidence (or --allow-missing-artifacts for dev)"
+        return (
+            "error: terminal status requires --evidence (or --allow-missing-artifacts for dev)",
+            None,
+        )
     if status in _TERMINAL_RUN_STATUSES and evidence is not None:
         try:
             records = read_evidence_jsonl(evidence)
         except BenchEvalError as e:
-            return f"error: evidence path is not valid EvidenceRecord JSONL: {e}"
+            return f"error: evidence path is not valid EvidenceRecord JSONL: {e}", None
         if not records:
-            return "error: terminal status requires non-empty EvidenceRecord JSONL"
-    return None
+            return "error: terminal status requires non-empty EvidenceRecord JSONL", None
+        return None, records
+    return None, None
 
 
 def _qualify_passed_registration(
@@ -755,6 +759,7 @@ def _qualify_passed_registration(
     model_id: str,
     runtime_id: str | None,
     allow_missing: bool,
+    rows: list[EvidenceRecord] | None = None,
 ) -> str | None:
     """Gate the proof-bearing ``passed`` status on live-proof-qualified evidence.
 
@@ -777,6 +782,7 @@ def _qualify_passed_registration(
         run_id=run_id,
         model_id=model_id,
         runtime_id=runtime_id,
+        rows=rows,
     )
     return f"error: {err}" if err is not None else None
 
@@ -789,7 +795,7 @@ def _evidence_register(args: argparse.Namespace) -> int:
     manifest_path = Path(args.manifest_path) if args.manifest_path else default_runs_manifest_path()
     host = args.host or socket.gethostname()
     allow_missing = bool(getattr(args, "allow_missing_artifacts", False))
-    artifact_err = _validate_register_artifact_paths(
+    artifact_err, loaded_rows = _validate_register_artifact_paths(
         status=cast("LiveRunStatus", args.status),
         evidence=args.evidence,
         report=args.report,
@@ -809,6 +815,7 @@ def _evidence_register(args: argparse.Namespace) -> int:
             model_id=args.model,
             runtime_id=args.runtime,
             allow_missing=allow_missing,
+            rows=loaded_rows,
         )
         if passed_err is not None:
             sys.stderr.write(f"{passed_err}\n")
