@@ -90,6 +90,15 @@ class ModelRegistry(BaseModel):
     schema_version: int = Field(ge=1, default=1)
     models: tuple[ModelRegistryEntry, ...] = Field(default_factory=tuple)
 
+    @model_validator(mode="after")
+    def _unique_model_ids(self) -> Self:
+        seen: set[str] = set()
+        for entry in self.models:
+            if entry.id in seen:
+                raise ValueError(f"duplicate model id {entry.id!r}")
+            seen.add(entry.id)
+        return self
+
     def by_id(self, model_id: str) -> ModelRegistryEntry:
         for entry in self.models:
             if entry.id == model_id:

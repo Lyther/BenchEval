@@ -7,6 +7,7 @@ import json
 import os
 import stat
 import subprocess
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -736,6 +737,18 @@ def _budget_exhausted(plan: RunPlan, *, spent_cost_usd: float, spent_wall_sec: f
     return cost_hit or wall_hit
 
 
+def _instance_timeout_allowance(
+    plan: RunPlan,
+    *,
+    effective_spent_wall_sec: float,
+) -> int | float:
+    per_inst = max(1, plan.max_wall_clock_sec_per_instance)
+    if plan.max_wall_clock_sec <= 0:
+        return per_inst
+    left = plan.max_wall_clock_sec - effective_spent_wall_sec
+    return per_inst if left >= per_inst else max(0.001, left)
+
+
 def _record_instance_failure(
     *,
     plan: RunPlan,
@@ -1368,12 +1381,16 @@ def _execute_terminal_bench_harbor(
         passed = 0
         spent_cost_usd = 0.0
         spent_wall_sec = 0.0
-        for inst in plan.instances:
+        run_started = time.monotonic()
+        for idx, inst in enumerate(plan.instances):
             instance_id = inst.instance_id
+            effective_spent_wall_sec = (
+                0.0 if idx == 0 else max(spent_wall_sec, time.monotonic() - run_started)
+            )
             if _budget_exhausted(
                 plan,
                 spent_cost_usd=spent_cost_usd,
-                spent_wall_sec=spent_wall_sec,
+                spent_wall_sec=effective_spent_wall_sec,
             ):
                 record = _record_budget_skip(
                     plan=plan,
@@ -1381,11 +1398,15 @@ def _execute_terminal_bench_harbor(
                     instance_id=instance_id,
                     execution_profile=execution_profile,
                     spent_cost_usd=spent_cost_usd,
-                    spent_wall_sec=spent_wall_sec,
+                    spent_wall_sec=effective_spent_wall_sec,
                 )
                 sink.append_jsonl(output_path, record)
                 continue
             instance_artifacts = run_artifacts / instance_id
+            instance_timeout = _instance_timeout_allowance(
+                plan,
+                effective_spent_wall_sec=effective_spent_wall_sec,
+            )
             try:
                 outcome = run_terminal_bench_instance(
                     plan=plan,
@@ -1393,6 +1414,7 @@ def _execute_terminal_bench_harbor(
                     artifacts_dir=run_artifacts,
                     repo_root=root,
                     process_runner=harbor_process_runner,
+                    timeout_sec=instance_timeout,
                 )
                 cleanup_result = _apply_cleanup(
                     plan=plan,
@@ -1519,7 +1541,7 @@ def _execute_gpqa(
                     instance_id=inst.instance_id,
                     execution_profile=execution_profile,
                     error=_slice_slot_failure_error(e, slot_index=idx, total_slots=total_slots),
-                    artifacts_dir=run_artifacts,
+                    artifacts_dir=run_artifacts / inst.instance_id,
                     cleanup_result=cleanup_result,
                 )
                 sink.append_jsonl(output_path, record)
@@ -1608,7 +1630,7 @@ def _execute_hle(
                     instance_id=inst.instance_id,
                     execution_profile=execution_profile,
                     error=_slice_slot_failure_error(e, slot_index=idx, total_slots=total_slots),
-                    artifacts_dir=run_artifacts,
+                    artifacts_dir=run_artifacts / inst.instance_id,
                     cleanup_result=cleanup_result,
                 )
                 sink.append_jsonl(output_path, record)
@@ -1709,7 +1731,7 @@ def _execute_cybermetric(
                     instance_id=inst.instance_id,
                     execution_profile=execution_profile,
                     error=_slice_slot_failure_error(e, slot_index=idx, total_slots=total_slots),
-                    artifacts_dir=run_artifacts,
+                    artifacts_dir=run_artifacts / inst.instance_id,
                     cleanup_result=cleanup_result,
                 )
                 sink.append_jsonl(output_path, record)
@@ -1786,12 +1808,16 @@ def _execute_bfcl(
         passed = 0
         spent_cost_usd = 0.0
         spent_wall_sec = 0.0
-        for inst in plan.instances:
+        run_started = time.monotonic()
+        for idx, inst in enumerate(plan.instances):
             instance_id = inst.instance_id
+            effective_spent_wall_sec = (
+                0.0 if idx == 0 else max(spent_wall_sec, time.monotonic() - run_started)
+            )
             if _budget_exhausted(
                 plan,
                 spent_cost_usd=spent_cost_usd,
-                spent_wall_sec=spent_wall_sec,
+                spent_wall_sec=effective_spent_wall_sec,
             ):
                 record = _record_budget_skip(
                     plan=plan,
@@ -1799,11 +1825,15 @@ def _execute_bfcl(
                     instance_id=instance_id,
                     execution_profile=execution_profile,
                     spent_cost_usd=spent_cost_usd,
-                    spent_wall_sec=spent_wall_sec,
+                    spent_wall_sec=effective_spent_wall_sec,
                 )
                 sink.append_jsonl(output_path, record)
                 continue
             instance_artifacts = run_artifacts / instance_id
+            instance_timeout = _instance_timeout_allowance(
+                plan,
+                effective_spent_wall_sec=effective_spent_wall_sec,
+            )
             try:
                 outcome = run_bfcl_instance(
                     plan=plan,
@@ -1811,6 +1841,7 @@ def _execute_bfcl(
                     artifacts_dir=run_artifacts,
                     repo_root=root,
                     process_runner=bfcl_process_runner,
+                    timeout_sec=instance_timeout,
                     harness_version=harness_version,
                     benchmark_identity=bfcl_benchmark_identity,
                     derived_source=bfcl_derived_source,
@@ -1888,7 +1919,7 @@ def _execute_swebench(
             command: Sequence[str],
             *,
             cwd: Path | None,
-            timeout_sec: int,
+            timeout_sec: int | float,
         ) -> SwebenchCliResult:
             return default_swebench_process_runner(
                 command,
@@ -1914,12 +1945,16 @@ def _execute_swebench(
         passed = 0
         spent_cost_usd = 0.0
         spent_wall_sec = 0.0
-        for inst in plan.instances:
+        run_started = time.monotonic()
+        for idx, inst in enumerate(plan.instances):
             instance_id = inst.instance_id
+            effective_spent_wall_sec = (
+                0.0 if idx == 0 else max(spent_wall_sec, time.monotonic() - run_started)
+            )
             if _budget_exhausted(
                 plan,
                 spent_cost_usd=spent_cost_usd,
-                spent_wall_sec=spent_wall_sec,
+                spent_wall_sec=effective_spent_wall_sec,
             ):
                 record = _record_budget_skip(
                     plan=plan,
@@ -1927,11 +1962,15 @@ def _execute_swebench(
                     instance_id=instance_id,
                     execution_profile=execution_profile,
                     spent_cost_usd=spent_cost_usd,
-                    spent_wall_sec=spent_wall_sec,
+                    spent_wall_sec=effective_spent_wall_sec,
                 )
                 sink.append_jsonl(output_path, record)
                 continue
             instance_artifacts = run_artifacts / instance_id
+            instance_timeout = _instance_timeout_allowance(
+                plan,
+                effective_spent_wall_sec=effective_spent_wall_sec,
+            )
             try:
                 outcome = run_swebench_instance(
                     plan=plan,
@@ -1939,6 +1978,7 @@ def _execute_swebench(
                     artifacts_dir=run_artifacts,
                     repo_root=root,
                     process_runner=swebench_process_runner,
+                    timeout_sec=instance_timeout,
                     run_id=rid,
                     materialize_inputs=use_default_runner,
                 )

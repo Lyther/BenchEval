@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import stat
+import subprocess
+import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
+
+_STDLIB_SUBPROCESS_RUN = subprocess.run
 
 CleanupPolicy = Literal["never", "on-success", "always"]
 RunMode = Literal["batch", "single"]
@@ -70,4 +76,111 @@ def cleanup_transient_artifacts(
         policy=policy,
         attempted=True,
         removed_paths=tuple(removed),
+    )
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _terminate_process_group(proc: subprocess.Popen[bytes], *, grace_sec: float) -> None:
+    """Gracefully terminate ``proc``'s process group (SIGTERM -> grace -> SIGKILL)."""
+    pgid = proc.pid
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        proc.terminate()
+
+    deadline = time.monotonic() + max(0.05, grace_sec)
+    leader_left = max(0.01, deadline - time.monotonic())
+    try:
+        proc.wait(timeout=leader_left)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            proc.kill()
+        proc.wait()
+
+    # Even after the group leader exits and is reaped, a descendant with DEVNULL
+    # stdio that ignores SIGTERM can still be running in the process group.
+    while _group_alive(pgid) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    if _group_alive(pgid):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            pass
+        kill_deadline = time.monotonic() + 0.5
+        while _group_alive(pgid) and time.monotonic() < kill_deadline:
+            time.sleep(0.02)
+
+
+def run_bounded_subprocess_group(
+    command: Sequence[str],
+    *,
+    cwd: Path | None,
+    timeout_sec: int | float,
+    env: Mapping[str, str] | None = None,
+    grace_sec: float = 1.0,
+    subprocess_module: Any = subprocess,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``command`` in its own process group and cleanly terminate descendants on timeout.
+
+    When a unit test monkeypatches ``subprocess_module.run``, delegate directly so
+    existing test seams continue to work unchanged.
+    """
+    if subprocess_module.run is not _STDLIB_SUBPROCESS_RUN:
+        return subprocess_module.run(
+            list(command),
+            cwd=str(cwd) if cwd is not None else None,
+            env=dict(env) if env is not None else None,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=timeout_sec,
+        )
+
+    proc = subprocess.Popen(
+        list(command),
+        cwd=str(cwd) if cwd is not None else None,
+        env=dict(env) if env is not None else None,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        stdout_b, stderr_b = proc.communicate(timeout=timeout_sec)
+    except subprocess.TimeoutExpired as exc:
+        _terminate_process_group(proc, grace_sec=grace_sec)
+        try:
+            out_b, err_b = proc.communicate(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            out_b, err_b = b"", b""
+        raise subprocess.TimeoutExpired(
+            cmd=list(command),
+            timeout=timeout_sec,
+            output=out_b.decode("utf-8", errors="replace"),
+            stderr=err_b.decode("utf-8", errors="replace"),
+        ) from exc
+    return subprocess.CompletedProcess(
+        args=list(command),
+        returncode=proc.returncode,
+        stdout=stdout_b.decode("utf-8", errors="replace"),
+        stderr=stderr_b.decode("utf-8", errors="replace"),
     )

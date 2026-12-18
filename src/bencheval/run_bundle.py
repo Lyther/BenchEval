@@ -29,6 +29,7 @@ from bencheval.redaction import env_secret_values as _env_secret_values
 from bencheval.redaction import redact_string as _redact_string
 from bencheval.redaction import sanitize_json_value as _sanitize_json_value
 from bencheval.report import generate_evidence_report_with_runtime_panel
+from bencheval.run_isolation import open_untrusted_regular_leaf
 
 RedactionMode = Literal["public", "private"]
 
@@ -216,6 +217,17 @@ def _relative_under_declared_root(value: str, root: Path) -> Path | None:
     return None
 
 
+def _verify_readable_private_artifact(found: Path, *, value: str) -> Path:
+    if _is_secret_raw_path(found):
+        raise BenchEvalError(f"referenced artifact is secret-bearing and cannot be copied: {value}")
+    try:
+        fd = open_untrusted_regular_leaf(str(found))
+    except OSError as exc:
+        raise BenchEvalError(f"cannot read referenced artifact {value}: {exc}") from exc
+    os.close(fd)
+    return found
+
+
 def _resolve_private_artifact(
     value: str,
     *,
@@ -230,14 +242,14 @@ def _resolve_private_artifact(
         for root in (raw_abs, capture_abs):
             found = _contained_regular_file(abs_candidate, root)
             if found is not None:
-                return found
+                return _verify_readable_private_artifact(found, value=value)
         raise BenchEvalError(f"artifact path is outside declared raw/capture roots: {value}")
     if _safe_relative_parts(value) is None:
         raise BenchEvalError(f"missing referenced artifact: {value}")
     for root in (raw_abs, capture_abs):
         found = _relative_under_declared_root(value, root)
         if found is not None:
-            return found
+            return _verify_readable_private_artifact(found, value=value)
     if any(_existing_symlink_component(Path(value), root) for root in (raw_abs, capture_abs)):
         raise BenchEvalError(f"referenced artifact path contains a symlink: {value}")
     raise BenchEvalError(f"missing referenced artifact: {value}")
@@ -455,13 +467,6 @@ def export_run_bundle(
             raise BenchEvalError(
                 f"bundle output directory must be empty or missing: {bundle_root}",
             )
-    try:
-        bundle_root.mkdir(parents=True, exist_ok=True)
-    except OSError as e:
-        raise BenchEvalError(
-            f"cannot create bundle output directory {bundle_root}: {e}",
-        ) from e
-
     bundle_records = records
     if redaction == "private" and raw_src is not None and capture_src is not None:
         bundle_records = _relocate_private_artifact_paths(
@@ -469,6 +474,14 @@ def export_run_bundle(
             raw_root=raw_src,
             capture_root=capture_src,
         )
+
+    bundle_existed = bundle_root.exists()
+    try:
+        bundle_root.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise BenchEvalError(
+            f"cannot create bundle output directory {bundle_root}: {e}",
+        ) from e
 
     evidence_copy = bundle_root / "evidence.jsonl"
     _write_evidence_copy(
@@ -527,6 +540,25 @@ def export_run_bundle(
                         bundle_root / "capture",
                     )
                 )
+            for rec in bundle_records:
+                refs = [*rec.artifact_paths]
+                if rec.verifier_log_path is not None:
+                    refs.append(rec.verifier_log_path)
+                for rel_ref in refs:
+                    copied = bundle_root / rel_ref
+                    if copied.is_symlink() or not copied.is_file():
+                        if not bundle_existed:
+                            shutil.rmtree(bundle_root, ignore_errors=True)
+                        else:
+                            for child in list(bundle_root.iterdir()):
+                                if child.is_dir() and not child.is_symlink():
+                                    shutil.rmtree(child, ignore_errors=True)
+                                else:
+                                    child.unlink(missing_ok=True)
+                        raise BenchEvalError(
+                            f"referenced artifact could not be copied into private bundle: "
+                            f"{rel_ref}",
+                        )
             if skipped_raw:
                 (bundle_root / "raw_skipped.txt").write_text(
                     "\n".join(skipped_raw) + "\n",

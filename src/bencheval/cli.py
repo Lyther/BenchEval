@@ -33,7 +33,7 @@ from bencheval.control_plane_executor import (
 )
 from bencheval.doctor import run_doctor, run_pilot_doctor, run_plan_doctor
 from bencheval.domain import RunPlan
-from bencheval.evidence import read_evidence_jsonl
+from bencheval.evidence import EvidenceRecord, read_evidence_jsonl
 from bencheval.exceptions import BenchEvalError
 from bencheval.ids import new_run_id
 from bencheval.live_proof import qualify_passed_registration_evidence
@@ -45,8 +45,8 @@ from bencheval.live_run_manifest import (
     read_live_run_projections,
 )
 from bencheval.model_registry import load_model_registry
+from bencheval.path_safety import ensure_output_does_not_alias_inputs
 from bencheval.provider_registry import DEFAULT_PROVIDER_ID, load_provider_catalog
-from bencheval.report import generate_evidence_report_with_runtime_panel
 from bencheval.runtime_registry import load_runtime_catalog
 from bencheval.swebench_adapter import (
     SWEBENCH_ADAPTER_ID,
@@ -480,155 +480,65 @@ def _proof_import(args: argparse.Namespace) -> int:
 
 
 def _compare_run(args: argparse.Namespace) -> int:
-    from bencheval.evidence_compare import (
-        compare_evidence_runs,
-        render_comparison_json,
-        render_comparison_markdown,
-    )
-    from bencheval.model_compare import (
-        compare_model_evidence,
-        is_model_comparison_evidence,
-        render_model_comparison_json,
-        render_model_comparison_markdown,
+    from bencheval.application.operations import (
+        CompareFormat,
+        CompareMode,
+        DualAxisComparisonDriftError,
+        execute_evidence_comparison,
     )
     from bencheval.pricing import load_pricing
-    from bencheval.product_compare import (
-        compare_product_evidence,
-        render_product_comparison_json,
-        render_product_comparison_markdown,
-    )
-    from bencheval.runtime_compare import (
-        compare_runtime_evidence,
-        is_dual_axis_comparison_drift,
-        is_runtime_comparison_evidence,
-        render_runtime_comparison_json,
-        render_runtime_comparison_markdown,
-    )
 
     try:
-        from bencheval.score_summary import require_per_instance_comparison_unit
-
-        baseline = read_evidence_jsonl(Path(args.baseline))
-        current = read_evidence_jsonl(Path(args.current))
-        require_per_instance_comparison_unit(
+        baseline_path = Path(args.baseline)
+        current_path = Path(args.current)
+        output_path = Path(args.output)
+        pricing_arg = getattr(args, "pricing", None)
+        input_paths = (baseline_path, current_path, pricing_arg)
+        ensure_output_does_not_alias_inputs(
+            output_path,
+            input_paths,
+            output_role="comparison output",
+        )
+        baseline = read_evidence_jsonl(baseline_path)
+        current = read_evidence_jsonl(current_path)
+        mode: CompareMode = "product" if getattr(args, "mode", "auto") == "product" else "auto"
+        fmt: CompareFormat = "json" if args.format == "json" else "markdown"
+        pricing_sheet = (
+            load_pricing(pricing_arg) if (mode == "product" and pricing_arg is not None) else None
+        )
+        executed = execute_evidence_comparison(
             baseline,
             current,
+            output_path,
+            output_format=fmt,
+            mode=mode,
+            pricing_sheet=pricing_sheet,
+            input_paths=input_paths,
+            exclusive=False,
             baseline_label=str(args.baseline),
             current_label=str(args.current),
         )
-        output_path = Path(args.output)
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        mode = getattr(args, "mode", "auto")
-        pricing_arg = getattr(args, "pricing", None)
-        fmt = "json" if args.format == "json" else "markdown"
-
-        if mode == "product":
-            pricing_sheet = load_pricing(pricing_arg) if pricing_arg is not None else None
-            product_report = compare_product_evidence(
-                baseline,
-                current,
-                pricing_sheet=pricing_sheet,
-            )
-            if fmt == "json":
-                output_path.write_text(
-                    render_product_comparison_json(product_report),
-                    encoding="utf-8",
-                )
-            else:
-                output_path.write_text(
-                    render_product_comparison_markdown(product_report),
-                    encoding="utf-8",
-                )
-            payload = {
-                "mode": "product",
-                "baseline": str(Path(args.baseline).resolve()),
-                "current": str(Path(args.current).resolve()),
-                "format": fmt,
-                "output": str(output_path.resolve()),
-                "interpretation_label": product_report.interpretation_label,
-                "varied_axes": list(product_report.varied_axes),
-                "pass_rate_delta": product_report.pass_rate_delta,
-                "comparison_valid": product_report.validity.valid,
-            }
-            comparison_valid = product_report.validity.valid
-        else:
-            if is_dual_axis_comparison_drift(baseline, current):
-                sys.stderr.write(
-                    "error: dual-axis drift: hold either model_id or runtime_id constant "
-                    "for comparison\n",
-                )
-                return 2
-
-            use_runtime = is_runtime_comparison_evidence(baseline, current)
-            use_model = not use_runtime and is_model_comparison_evidence(baseline, current)
-            if use_model:
-                model_report = compare_model_evidence(baseline, current)
-                if fmt == "json":
-                    output_path.write_text(
-                        render_model_comparison_json(model_report),
-                        encoding="utf-8",
-                    )
-                else:
-                    output_path.write_text(
-                        render_model_comparison_markdown(model_report),
-                        encoding="utf-8",
-                    )
-                payload = {
-                    "mode": "model",
-                    "baseline": str(Path(args.baseline).resolve()),
-                    "current": str(Path(args.current).resolve()),
-                    "format": fmt,
-                    "output": str(output_path.resolve()),
-                    "interpretation_label": model_report.interpretation_label,
-                    "pass_rate_delta": model_report.pass_rate_delta,
-                    "comparison_valid": model_report.validity.valid,
-                }
-                comparison_valid = model_report.validity.valid
-            elif use_runtime:
-                runtime_report = compare_runtime_evidence(baseline, current)
-                if fmt == "json":
-                    output_path.write_text(
-                        render_runtime_comparison_json(runtime_report),
-                        encoding="utf-8",
-                    )
-                else:
-                    output_path.write_text(
-                        render_runtime_comparison_markdown(runtime_report),
-                        encoding="utf-8",
-                    )
-                payload = {
-                    "mode": "runtime",
-                    "baseline": str(Path(args.baseline).resolve()),
-                    "current": str(Path(args.current).resolve()),
-                    "format": fmt,
-                    "output": str(output_path.resolve()),
-                    "interpretation_label": runtime_report.interpretation_label,
-                    "pass_rate_delta": runtime_report.pass_rate_delta,
-                    "comparison_valid": runtime_report.validity.valid,
-                }
-                comparison_valid = runtime_report.validity.valid
-            else:
-                report = compare_evidence_runs(baseline, current)
-                if fmt == "json":
-                    output_path.write_text(render_comparison_json(report), encoding="utf-8")
-                else:
-                    output_path.write_text(render_comparison_markdown(report), encoding="utf-8")
-                payload = {
-                    "mode": "legacy",
-                    "baseline": str(Path(args.baseline).resolve()),
-                    "current": str(Path(args.current).resolve()),
-                    "format": fmt,
-                    "output": str(output_path.resolve()),
-                    "pass_rate_delta": report.pass_rate_delta,
-                    "comparison_valid": report.comparison_valid,
-                    "interpretation_label": report.interpretation_label,
-                    "validity_reasons": list(report.validity_reasons),
-                }
-                comparison_valid = report.comparison_valid
+        payload: dict[str, object] = {
+            "mode": executed.resolved_mode,
+            "baseline": str(baseline_path.resolve()),
+            "current": str(current_path.resolve()),
+            "format": fmt,
+            "output": str(output_path.resolve()),
+            "interpretation_label": executed.interpretation_label,
+            "pass_rate_delta": executed.pass_rate_delta,
+            "comparison_valid": executed.comparison_valid,
+        }
+        if executed.resolved_mode == "product":
+            payload["varied_axes"] = list(executed.varied_axes)
+        elif executed.resolved_mode == "legacy":
+            payload["validity_reasons"] = list(executed.validity_reasons)
         sys.stdout.write(json.dumps(payload, indent=2) + "\n")
         # Pilot proof treats a zero exit as a successful comparison; invalid
         # model/runtime comparisons must not look green (F005).
-        return 0 if comparison_valid else 1
+        return 0 if executed.comparison_valid else 1
+    except DualAxisComparisonDriftError as e:
+        sys.stderr.write(f"error: {e}\n")
+        return 2
     except BenchEvalError as e:
         sys.stderr.write(f"error: {e}\n")
         return 1
@@ -638,24 +548,31 @@ def _compare_run(args: argparse.Namespace) -> int:
 
 
 def _report_generate(args: argparse.Namespace) -> int:
+    from bencheval.application.operations import execute_evidence_report
     from bencheval.pricing import load_pricing
 
     evidence_path = Path(args.evidence)
     output_path = Path(args.output)
+    pricing_arg = getattr(args, "pricing", None)
+    input_paths = (evidence_path, pricing_arg)
     try:
-        pricing_arg = getattr(args, "pricing", None)
+        ensure_output_does_not_alias_inputs(
+            output_path,
+            input_paths,
+            output_role="report output",
+        )
         pricing_sheet = load_pricing(pricing_arg) if pricing_arg is not None else None
         records = read_evidence_jsonl(evidence_path)
-        report_md = generate_evidence_report_with_runtime_panel(
+        execute_evidence_report(
             records,
+            output_path,
             pricing_sheet=pricing_sheet,
+            input_paths=input_paths,
+            exclusive=False,
         )
     except BenchEvalError as e:
         sys.stderr.write(f"error: {e}\n")
         return 1
-    try:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(report_md, encoding="utf-8")
     except OSError as e:
         sys.stderr.write(f"error: cannot write report output {output_path}: {e}\n")
         return 1
@@ -686,9 +603,9 @@ def _validate_register_artifact_paths(
     report: Path | None,
     bundle: Path | None,
     allow_missing: bool,
-) -> str | None:
+) -> tuple[str | None, list[EvidenceRecord] | None]:
     if allow_missing:
-        return None
+        return None, None
     for label, path in (
         ("evidence", evidence),
         ("report", report),
@@ -698,17 +615,21 @@ def _validate_register_artifact_paths(
             continue
         resolved = path.resolve()
         if not resolved.is_file():
-            return f"error: {label} path is not a regular file: {resolved}"
+            return f"error: {label} path is not a regular file: {resolved}", None
     if status in _TERMINAL_RUN_STATUSES and evidence is None:
-        return "error: terminal status requires --evidence (or --allow-missing-artifacts for dev)"
+        return (
+            "error: terminal status requires --evidence (or --allow-missing-artifacts for dev)",
+            None,
+        )
     if status in _TERMINAL_RUN_STATUSES and evidence is not None:
         try:
             records = read_evidence_jsonl(evidence)
         except BenchEvalError as e:
-            return f"error: evidence path is not valid EvidenceRecord JSONL: {e}"
+            return f"error: evidence path is not valid EvidenceRecord JSONL: {e}", None
         if not records:
-            return "error: terminal status requires non-empty EvidenceRecord JSONL"
-    return None
+            return "error: terminal status requires non-empty EvidenceRecord JSONL", None
+        return None, records
+    return None, None
 
 
 def _qualify_passed_registration(
@@ -720,6 +641,7 @@ def _qualify_passed_registration(
     model_id: str,
     runtime_id: str | None,
     allow_missing: bool,
+    rows: list[EvidenceRecord] | None = None,
 ) -> str | None:
     """Gate the proof-bearing ``passed`` status on live-proof-qualified evidence.
 
@@ -742,6 +664,7 @@ def _qualify_passed_registration(
         run_id=run_id,
         model_id=model_id,
         runtime_id=runtime_id,
+        rows=rows,
     )
     return f"error: {err}" if err is not None else None
 
@@ -754,7 +677,7 @@ def _evidence_register(args: argparse.Namespace) -> int:
     manifest_path = Path(args.manifest_path) if args.manifest_path else default_runs_manifest_path()
     host = args.host or socket.gethostname()
     allow_missing = bool(getattr(args, "allow_missing_artifacts", False))
-    artifact_err = _validate_register_artifact_paths(
+    artifact_err, loaded_rows = _validate_register_artifact_paths(
         status=cast("LiveRunStatus", args.status),
         evidence=args.evidence,
         report=args.report,
@@ -774,6 +697,7 @@ def _evidence_register(args: argparse.Namespace) -> int:
             model_id=args.model,
             runtime_id=args.runtime,
             allow_missing=allow_missing,
+            rows=loaded_rows,
         )
         if passed_err is not None:
             sys.stderr.write(f"{passed_err}\n")

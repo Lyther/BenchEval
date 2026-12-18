@@ -58,7 +58,7 @@ from bencheval.bfcl_package import (
 from bencheval.bfcl_study import OVERLAY_DIR, derive_tool_order_text, tree_digests
 from bencheval.domain import ExecutionProfile, FailureLabel
 from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink, eligible_for_pass_at_k
-from bencheval.exceptions import AdapterFailureError, BenchEvalError
+from bencheval.exceptions import AdapterFailureError, BenchEvalError, EvidenceValidationError
 from bencheval.identity_strings import combined_data_sha256
 from bencheval.model_binding import ModelBinding, require_snapshot_endpoint, resolve_model_binding
 from bencheval.paths import repo_root as default_repo_root
@@ -67,7 +67,12 @@ from bencheval.run_isolation import (
     open_owned_dir_fd,
     write_text_at_exclusive,
 )
-from bencheval.stats import exact_binomial_two_sided, newcombe_diff, wilson
+from bencheval.stats import (
+    deduplicate_attempt_records,
+    exact_binomial_two_sided,
+    newcombe_diff,
+    wilson,
+)
 
 BfclVariantKind = Literal[
     "canonical",
@@ -992,9 +997,7 @@ def run_bfcl_variant_eval(
                 },
                 normalized_score=1.0 if primary_pass else 0.0,
                 interpretation_label="diagnostic",
-                contamination_label="known_contaminated"
-                if variant_kind == "canonical"
-                else "public_possible",
+                contamination_label="public_possible",
                 verifier_integrity_label="native",
                 cleanup_result="skipped",
                 failure_class=failure_class,
@@ -1010,14 +1013,51 @@ def run_bfcl_variant_eval(
     return tuple(records)
 
 
+def _prepare_bfcl_arm(
+    records: Sequence[EvidenceRecord],
+    *,
+    arm_name: str,
+) -> tuple[list[EvidenceRecord], dict[str, EvidenceRecord]]:
+    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+    if conflicts:
+        raise EvidenceValidationError(
+            f"conflicting duplicate attempt records in {arm_name}: {', '.join(conflicts)}",
+        )
+    seen_items: set[str] = set()
+    duplicate_items: set[str] = set()
+    models: set[str] = set()
+    for row in deduped:
+        item_id = row.instance_id or row.task_id
+        models.add(row.model_id)
+        if item_id in seen_items:
+            duplicate_items.add(item_id)
+        seen_items.add(item_id)
+    if duplicate_items:
+        raise EvidenceValidationError(
+            f"ambiguous repeated item observations in {arm_name}: "
+            f"{', '.join(sorted(duplicate_items))}; supply one run per arm",
+        )
+    if len(models) > 1:
+        raise EvidenceValidationError(f"multiple models mixed in {arm_name}: {sorted(models)}")
+    eligible_map = {(r.instance_id or r.task_id): r for r in deduped if eligible_for_pass_at_k(r)}
+    return deduped, eligible_map
+
+
 def summarize_bfcl_variants(
     *,
     canonical_records: Sequence[EvidenceRecord],
     variant_records: Sequence[EvidenceRecord],
 ) -> dict[str, object]:
-    """Compare a canonical BFCL slice against a variant slice over shared eligible ids."""
-    c_elig = {r.task_id: r for r in canonical_records if eligible_for_pass_at_k(r)}
-    v_elig = {r.task_id: r for r in variant_records if eligible_for_pass_at_k(r)}
+    """Compare a canonical BFCL slice against a variant slice over deduplicated eligible ids."""
+    c_rows, c_elig = _prepare_bfcl_arm(canonical_records, arm_name="canonical")
+    v_rows, v_elig = _prepare_bfcl_arm(variant_records, arm_name="variant")
+    c_models = {r.model_id for r in c_rows}
+    v_models = {r.model_id for r in v_rows}
+    if c_models and v_models and c_models != v_models:
+        raise EvidenceValidationError(
+            f"model mismatch across canonical and variant arms: "
+            f"{sorted(c_models)} vs {sorted(v_models)}",
+        )
     shared = sorted(set(c_elig) & set(v_elig))
     c_pass = sum(1 for tid in shared if c_elig[tid].primary_pass)
     v_pass = sum(1 for tid in shared if v_elig[tid].primary_pass)
@@ -1028,7 +1068,7 @@ def summarize_bfcl_variants(
     ci = newcombe_diff(c_r, c_lo, c_hi, v_r, v_lo, v_hi, delta) if n else (0.0, 0.0)
     c_only = sum(1 for tid in shared if c_elig[tid].primary_pass and not v_elig[tid].primary_pass)
     v_only = sum(1 for tid in shared if not c_elig[tid].primary_pass and v_elig[tid].primary_pass)
-    v_elig_rows = [r for r in variant_records if eligible_for_pass_at_k(r)]
+    v_elig_rows = list(v_elig.values())
     tool_observed = [
         r
         for r in v_elig_rows
@@ -1055,8 +1095,8 @@ def summarize_bfcl_variants(
     )
     exact_p = exact_binomial_two_sided(c_only, v_only)
     return {
-        "canonical_total": len(canonical_records),
-        "variant_total": len(variant_records),
+        "canonical_total": len(c_rows),
+        "variant_total": len(v_rows),
         "variant_eligible": len(v_elig_rows),
         "shared_eligible": n,
         "canonical_passed": c_pass,
@@ -1067,7 +1107,7 @@ def summarize_bfcl_variants(
         "newcombe_95": [round(ci[0], 6), round(ci[1], 6)] if n else None,
         "canonical_only": c_only,
         "variant_only": v_only,
-        "exact_binomial_p": round(exact_p, 6),
+        "exact_binomial_p": exact_p,
         "exact_binomial_p_unrounded": exact_p,
         "tool_name_echo_count": tool_echoes,
         "tool_echo_observed_count": len(tool_observed),
@@ -1076,12 +1116,8 @@ def summarize_bfcl_variants(
         "stale_param_only_count": stale_only,
         "echo_overlap_count": echo_overlap,
         "echo_any_observed_count": echo_any_observed,
-        "variant_input_tokens": sum(
-            (r.token_usage or {}).get("input_tokens", 0) for r in variant_records
-        ),
-        "variant_output_tokens": sum(
-            (r.token_usage or {}).get("output_tokens", 0) for r in variant_records
-        ),
+        "variant_input_tokens": sum((r.token_usage or {}).get("input_tokens", 0) for r in v_rows),
+        "variant_output_tokens": sum((r.token_usage or {}).get("output_tokens", 0) for r in v_rows),
     }
 
 

@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -25,8 +26,10 @@ from bencheval.bfcl_variants import (
     tool_alias_name,
     verify_bfcl_variant_overlay,
 )
-from bencheval.exceptions import BenchEvalError
+from bencheval.evidence import EvidenceRecord
+from bencheval.exceptions import BenchEvalError, EvidenceValidationError
 from bencheval.model_binding import resolve_model_binding
+from bencheval.stats import exact_binomial_two_sided
 
 
 def _sha256_text(text: str) -> str:
@@ -624,3 +627,53 @@ def test_fsv06_bfcl_batch_rejects_foreign_ids_and_inconsistent_score_headers(
                 batch_runner=fake_batch,
             )
         assert not out_path.exists()
+
+
+def test_r8_03_and_r8_05_bfcl_variants_summary_order_replay_and_p_value() -> None:
+    def _rows(rid: str, passed: bool, kind: str) -> list[EvidenceRecord]:
+        return [
+            EvidenceRecord(
+                run_id=rid,
+                task_id=f"multiple_{i}",
+                instance_id=f"multiple_{i}",
+                model_id="gpt-5.2-2025-12-11-FC",
+                execution_profile="E3",
+                backend="inspect",
+                benchmark_id="bfcl-v4",
+                benchmark_version=f"bfcl-v4@{kind}-default",
+                slice_id=f"bfcl-{kind}",
+                adapter_id="bfcl",
+                harness_kind="bfcl-native",
+                harness_version="bfcl-eval@2026.3.23",
+                primary_pass=passed,
+                partial_score=float(passed),
+                normalized_score=float(passed),
+                cost_usd=0.0,
+                latency_sec=0.1,
+                failure_labels=[] if passed else ["model_wrong_solution"],
+                failure_class=None if passed else "model_wrong_solution",
+                native_score={"official_pass": passed},
+                adapter_metadata={"variant_kind": kind, "echoed_canonical_tool": "false"},
+                verifier_integrity_label="native",
+                contamination_label="public_possible",
+                token_usage={"input_tokens": 50, "output_tokens": 10},
+                created_at=datetime(2026, 12, 18, tzinfo=UTC),
+            )
+            for i in range(22)
+        ]
+
+    good = _rows("c1", True, "canonical")
+    bad = _rows("c2", False, "canonical")
+    var = _rows("v1", False, "bfcl-tool-alias-v1")
+
+    for mixed in ([*good, *bad], [*bad, *good]):
+        with pytest.raises(EvidenceValidationError, match="ambiguous repeated"):
+            summarize_bfcl_variants(canonical_records=mixed, variant_records=var)
+
+    one = summarize_bfcl_variants(canonical_records=good, variant_records=var)
+    rep = summarize_bfcl_variants(canonical_records=[*good, *good], variant_records=[*var, *var])
+    assert rep == one
+    assert one["variant_eligible"] == 22
+    assert one["tool_echo_observed_count"] == 22
+    assert one["exact_binomial_p"] == pytest.approx(exact_binomial_two_sided(22, 0))
+    assert one["exact_binomial_p"] > 0.0

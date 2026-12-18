@@ -31,7 +31,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -380,6 +380,7 @@ def qualify_lane(
     require_runtime: bool,
     repo_root: Path | None = None,
     artifacts_dir: Path | None = None,
+    rows: Sequence[EvidenceRecord] | None = None,
 ) -> Qualification:
     """Qualify one pilot lane's evidence for live proof.
 
@@ -389,20 +390,20 @@ def qualify_lane(
     root = repo_root if repo_root is not None else default_repo_root()
     results_dir = default_results_root() if repo_root is None else None
     evidence_file = Path(evidence_path)
-    rows = read_evidence_jsonl(evidence_file)
+    loaded_rows = list(rows) if rows is not None else read_evidence_jsonl(evidence_file)
     evidence_dir = evidence_file.resolve().parent
 
     reasons: list[str] = []
-    if len(rows) < expected_instances:
-        reasons.append(f"evidence record count {len(rows)} < expected {expected_instances}")
-    run_ids = {row.run_id for row in rows}
+    if len(loaded_rows) < expected_instances:
+        reasons.append(f"evidence record count {len(loaded_rows)} < expected {expected_instances}")
+    run_ids = {row.run_id for row in loaded_rows}
     if len(run_ids) != 1:
         reasons.append(f"evidence must contain exactly one run_id, found {len(run_ids)}")
 
     tallies: dict[str, int] = {}
     eligible: list[EvidenceRecord] = []
     seen_instance_ids: set[str] = set()
-    for row in rows:
+    for row in loaded_rows:
         categories = _row_disqualifiers(
             row,
             require_runtime=require_runtime,
@@ -430,7 +431,7 @@ def qualify_lane(
 
     contents = {
         row.adapter_metadata.get("producer_content_sha256")
-        for row in rows
+        for row in loaded_rows
         if row.adapter_metadata.get("producer_content_sha256")
     }
     if len(contents) > 1:
@@ -441,20 +442,20 @@ def qualify_lane(
         breakdown = ", ".join(f"{key}={count}" for key, count in sorted(tallies.items()))
         reasons.append(
             f"unique eligible native-harness instance_ids {unique_eligible} "
-            f"< expected {expected_instances} in {len(rows)} rows"
+            f"< expected {expected_instances} in {len(loaded_rows)} rows"
             + (f"; row rejects: {breakdown}" if breakdown else ""),
         )
 
     return Qualification(
         ok=(
-            len(rows) >= expected_instances
+            len(loaded_rows) >= expected_instances
             and unique_eligible >= expected_instances
             and len(run_ids) == 1
             and len(contents) <= 1
         ),
         reasons=tuple(reasons),
         eligible_rows=tuple(eligible),
-        row_count=len(rows),
+        row_count=len(loaded_rows),
     )
 
 
@@ -491,6 +492,7 @@ def qualify_planned_evidence(
     require_runtime: bool | None = None,
     repo_root: Path | None = None,
     artifacts_dir: Path | None = None,
+    rows: Sequence[EvidenceRecord] | None = None,
 ) -> Qualification:
     """Qualify evidence against a resolved :class:`RunPlan` and exact planned population.
 
@@ -505,11 +507,12 @@ def qualify_planned_evidence(
     )
 
     evidence_file = Path(evidence_path)
-    rows = read_evidence_jsonl(evidence_file)
+    # Never deduplicate before registration: exact raw submitted rows must match the plan.
+    loaded_rows = list(rows) if rows is not None else read_evidence_jsonl(evidence_file)
     target_benchmark = benchmark_id if benchmark_id is not None else plan.benchmark_id
     target_slice = slice_id if slice_id is not None else plan.slice_id
     need_runtime = require_runtime if require_runtime is not None else (plan.runtime_id is not None)
-    expected = 1 if is_bound_aggregate_population(plan, rows) else len(plan.instances)
+    expected = 1 if is_bound_aggregate_population(plan, loaded_rows) else len(plan.instances)
 
     lane = qualify_lane(
         evidence_file,
@@ -519,12 +522,13 @@ def qualify_planned_evidence(
         require_runtime=need_runtime,
         repo_root=repo_root,
         artifacts_dir=artifacts_dir,
+        rows=loaded_rows,
     )
     reasons = list(lane.reasons)
     if len(lane.eligible_rows) < lane.row_count:
         rejected = lane.row_count - len(lane.eligible_rows)
         reasons.append(f"{rejected}/{lane.row_count} rows failed qualification")
-    id_mismatch = planned_identity_mismatch(plan, rows)
+    id_mismatch = planned_identity_mismatch(plan, loaded_rows)
     if id_mismatch is not None:
         reasons.append(f"plan identity mismatch: {id_mismatch}")
     pop_mismatch = planned_population_mismatch(plan, list(lane.eligible_rows))
@@ -554,6 +558,7 @@ def qualify_passed_registration_evidence(
     runtime_id: str | None,
     repo_root: Path | None = None,
     artifacts_dir: Path | None = None,
+    rows: Sequence[EvidenceRecord] | None = None,
 ) -> str | None:
     """Shared CLI/console gate for proof-bearing ``passed`` live-run registration.
 
@@ -574,17 +579,20 @@ def qualify_passed_registration_evidence(
             f"{benchmark_id!r} is demoted (executable: false) and diagnostic evidence "
             "never registers passed"
         )
-    try:
-        rows = read_evidence_jsonl(Path(evidence_path))
-    except BenchEvalError as exc:
-        return f"passed registration evidence failed to load: {exc}"
-    if not rows:
+    if rows is not None:
+        loaded_rows = list(rows)
+    else:
+        try:
+            loaded_rows = read_evidence_jsonl(Path(evidence_path))
+        except BenchEvalError as exc:
+            return f"passed registration evidence failed to load: {exc}"
+    if not loaded_rows:
         return "passed registration evidence is not live-proof qualified: empty evidence"
 
     # Derive optional provider/agent from evidence only when uniform; declared
     # registration axes (benchmark, slice, model, runtime) always govern the plan.
-    agent_ids = {row.agent_id for row in rows if row.agent_id is not None}
-    provider_ids = {row.provider_id for row in rows if row.provider_id is not None}
+    agent_ids = {row.agent_id for row in loaded_rows if row.agent_id is not None}
+    provider_ids = {row.provider_id for row in loaded_rows if row.provider_id is not None}
     plan_agent_id = next(iter(agent_ids)) if len(agent_ids) == 1 and runtime_id is None else None
     plan_provider_id = next(iter(provider_ids)) if len(provider_ids) == 1 else None
     if len(agent_ids) > 1:
@@ -619,6 +627,7 @@ def qualify_passed_registration_evidence(
             require_runtime=runtime_id is not None,
             repo_root=repo_root,
             artifacts_dir=artifacts_dir,
+            rows=loaded_rows,
         )
         extra_reasons = list(lane_fallback.reasons)
         extra_reasons.append(f"current launch admission unavailable: {exc}")
@@ -634,6 +643,7 @@ def qualify_passed_registration_evidence(
         require_runtime=runtime_id is not None,
         repo_root=repo_root,
         artifacts_dir=artifacts_dir,
+        rows=loaded_rows,
     )
     if not qualification.ok:
         reasons = "; ".join(qualification.reasons)

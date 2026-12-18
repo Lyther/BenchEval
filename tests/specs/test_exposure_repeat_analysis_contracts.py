@@ -6,7 +6,7 @@ Student-t critical value — so these are oracles, not restatements of whatever
 the code happens to do.
 
 All of them are expected to FAIL until X6.3 implements
-``bencheval.exposure_repeat``; see ``docs/context/bfcl-repeat-spec.md``.
+``bencheval.exposure_repeat``; see ``docs/context/bfcl-repeat-protocol.md``.
 """
 
 from __future__ import annotations

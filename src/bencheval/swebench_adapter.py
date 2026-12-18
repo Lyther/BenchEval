@@ -256,7 +256,7 @@ class SwebenchProcessRunner(Protocol):
         command: Sequence[str],
         *,
         cwd: Path | None,
-        timeout_sec: int,
+        timeout_sec: int | float,
     ) -> SwebenchCliResult: ...
 
 
@@ -788,7 +788,7 @@ def default_swebench_process_runner(
     command: Sequence[str],
     *,
     cwd: Path | None,
-    timeout_sec: int,
+    timeout_sec: int | float,
     env: Mapping[str, str] | None = None,
 ) -> SwebenchCliResult:
     start = time.monotonic()
@@ -2193,7 +2193,7 @@ def run_swebench_instance(
     artifacts_dir: Path,
     repo_root: Path,
     process_runner: SwebenchProcessRunner | None = None,
-    timeout_sec: int | None = None,
+    timeout_sec: int | float | None = None,
     harness_version: str | None = None,
     run_id: str | None = None,
     materialize_inputs: bool = False,

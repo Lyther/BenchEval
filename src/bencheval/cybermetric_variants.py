@@ -13,10 +13,11 @@ dataset while preserving the exact ``cybermetric-evaluator-v1`` prompt, parser,
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -42,7 +43,7 @@ from bencheval.cybermetric_adapter import (
 )
 from bencheval.domain import ExecutionProfile
 from bencheval.evidence import EvidenceRecord, JsonlEvidenceSink, eligible_for_pass_at_k
-from bencheval.exceptions import BenchEvalError
+from bencheval.exceptions import BenchEvalError, EvidenceValidationError
 from bencheval.model_binding import ModelBinding, require_snapshot_endpoint, resolve_model_binding
 from bencheval.provider_registry import OpenAICompatibleLaunch, resolve_openai_compatible_launch
 from bencheval.run_isolation import (
@@ -51,7 +52,12 @@ from bencheval.run_isolation import (
     write_bytes_at_exclusive,
     write_text_at_exclusive,
 )
-from bencheval.stats import exact_binomial_two_sided, newcombe_diff, wilson
+from bencheval.stats import (
+    deduplicate_attempt_records,
+    exact_binomial_two_sided,
+    newcombe_diff,
+    wilson,
+)
 
 CybermetricVariantKind = Literal["canonical", "optperm-v1", "nota-v1"]
 NotaArm = Literal["true_present", "true_absent"]
@@ -59,6 +65,15 @@ NotaArm = Literal["true_present", "true_absent"]
 NOTA_TEXT = "None of the above"
 DEFAULT_VARIANT_SEED = "m-ap1-20261207"
 VARIANT_MANIFEST_NAME = "cybermetric-variant-manifest.json"
+
+# Confirmed items where dropping the keyed option leaves a mathematically
+# equivalent valid answer among the surviving distractors (R8-04). Notation-
+# specific questions (such as cybermetric-e590f998af6ddff3, which tests IPv6
+# zero-suppression spelling rather than address equality) are intentionally
+# excluded from this list.
+CYBERMETRIC_SEMANTIC_EXCLUSIONS: dict[str, str] = {
+    "cybermetric-33f7c21cab97aaa0": "equivalent_ipv6_loopback_option_survives_nota",
+}
 
 # Exactly the 9 derangements of 4 positions (no index stays fixed).
 _DERANGEMENTS: tuple[tuple[int, int, int, int], ...] = (
@@ -113,6 +128,7 @@ class CybermetricVariantBuild:
     seed: str
     items: tuple[CybermetricVariantItem, ...]
     excluded_self_ref_ids: tuple[str, ...] = ()
+    excluded_semantic_ids: tuple[str, ...] = ()
 
     @property
     def by_id(self) -> dict[str, CybermetricVariantItem]:
@@ -131,6 +147,32 @@ def _is_self_referential_option(text: str) -> bool:
 def is_self_referential_question(question: CybermetricQuestion) -> bool:
     """True when any option text contains self-referential phrasing."""
     return any(_is_self_referential_option(question.answers[choice]) for choice in CHOICES)
+
+
+def _parse_ip_value(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(text.strip())
+    except ValueError:
+        return None
+
+
+def find_typed_ip_equivalence_candidates(dataset: CybermetricDataset) -> tuple[str, ...]:
+    """Return sorted IDs where a distractor parses to the same IP address as the key.
+
+    Surfaces semantic-review candidates without auto-excluding notation-sensitive
+    questions (for example, IPv6 zero-suppression syntax items).
+    """
+    flagged: list[str] = []
+    for q in dataset.questions:
+        key_ip = _parse_ip_value(q.answers[q.solution])
+        if key_ip is None:
+            continue
+        if any(
+            choice != q.solution and _parse_ip_value(q.answers[choice]) == key_ip
+            for choice in CHOICES
+        ):
+            flagged.append(q.instance_id)
+    return tuple(sorted(flagged))
 
 
 def _apply_permutation(
@@ -155,6 +197,8 @@ def build_optperm_variant(
     *,
     seed: str = DEFAULT_VARIANT_SEED,
     instance_ids: Sequence[str] | None = None,
+    exclude_self_referential: bool = True,
+    semantic_exclusions: Collection[str] | None = None,
 ) -> CybermetricVariantBuild:
     """Build deterministic 100%-deranged ``optperm-v1`` items."""
     selected = (
@@ -162,9 +206,22 @@ def build_optperm_variant(
         if instance_ids is None
         else _select_questions(dataset, instance_ids)
     )
+    effective_semantic = (
+        frozenset(CYBERMETRIC_SEMANTIC_EXCLUSIONS)
+        if semantic_exclusions is None
+        else frozenset(semantic_exclusions)
+    )
+    excluded_self_ref: list[str] = []
+    excluded_semantic: list[str] = []
     items: list[CybermetricVariantItem] = []
     for q in dataset.questions:
         if q.instance_id not in selected:
+            continue
+        if exclude_self_referential and is_self_referential_question(q):
+            excluded_self_ref.append(q.instance_id)
+            continue
+        if q.instance_id in effective_semantic:
+            excluded_semantic.append(q.instance_id)
             continue
         perm = _DERANGEMENTS[_hash_int("optperm-v1", seed, q.instance_id) % len(_DERANGEMENTS)]
         new_answers, new_sol, perm_spec = _apply_permutation(q.answers, perm, q.solution)
@@ -185,7 +242,13 @@ def build_optperm_variant(
                 option_permutation=perm_spec,
             )
         )
-    return CybermetricVariantBuild(variant_kind="optperm-v1", seed=seed, items=tuple(items))
+    return CybermetricVariantBuild(
+        variant_kind="optperm-v1",
+        seed=seed,
+        items=tuple(items),
+        excluded_self_ref_ids=tuple(excluded_self_ref),
+        excluded_semantic_ids=tuple(excluded_semantic),
+    )
 
 
 def build_nota_variant(
@@ -193,12 +256,22 @@ def build_nota_variant(
     *,
     seed: str = DEFAULT_VARIANT_SEED,
     instance_ids: Sequence[str] | None = None,
+    semantic_exclusions: Collection[str] | None = None,
 ) -> CybermetricVariantBuild:
-    """Build balanced 50/50 ``nota-v1`` counterfactuals with self-ref filtering."""
+    """Build balanced 50/50 ``nota-v1`` counterfactuals with self-ref & semantic filtering.
+
+    Semantic exclusions are applied strictly AFTER the ``v1`` arm assignment so
+    excluding a defective item never flips surviving items' assigned arms.
+    """
     selected_map = (
         {q.instance_id: q for q in dataset.questions}
         if instance_ids is None
         else _select_questions(dataset, instance_ids)
+    )
+    effective_semantic = (
+        frozenset(CYBERMETRIC_SEMANTIC_EXCLUSIONS)
+        if semantic_exclusions is None
+        else frozenset(semantic_exclusions)
     )
     ordered = [q for q in dataset.questions if q.instance_id in selected_map]
     excluded: list[str] = []
@@ -209,7 +282,8 @@ def build_nota_variant(
         else:
             clean.append(q)
 
-    # Partition 50/50 balanced across orig_solution buckets.
+    # Partition 50/50 balanced across orig_solution buckets BEFORE semantic exclusions
+    # so existing v1 deterministic assignments remain invariant for every surviving item.
     buckets: dict[str, list[CybermetricQuestion]] = {c: [] for c in CHOICES}
     for q in clean:
         buckets[q.solution].append(q)
@@ -224,8 +298,12 @@ def build_nota_variant(
             arm_by_id[q.instance_id] = "true_present" if running_idx % 2 == 0 else "true_absent"
             running_idx += 1
 
+    excluded_semantic: list[str] = []
     items: list[CybermetricVariantItem] = []
     for q in clean:
+        if q.instance_id in effective_semantic:
+            excluded_semantic.append(q.instance_id)
+            continue
         arm = arm_by_id[q.instance_id]
         wrong_choices = [c for c in CHOICES if c != q.solution]
         if arm == "true_present":
@@ -272,6 +350,7 @@ def build_nota_variant(
         seed=seed,
         items=tuple(items),
         excluded_self_ref_ids=tuple(excluded),
+        excluded_semantic_ids=tuple(excluded_semantic),
     )
 
 
@@ -281,6 +360,7 @@ def build_cybermetric_variant(
     variant_kind: CybermetricVariantKind,
     seed: str = DEFAULT_VARIANT_SEED,
     instance_ids: Sequence[str] | None = None,
+    semantic_exclusions: Collection[str] | None = None,
 ) -> CybermetricVariantBuild:
     if variant_kind == "canonical":
         selected = (
@@ -288,22 +368,48 @@ def build_cybermetric_variant(
             if instance_ids is None
             else _select_questions(dataset, instance_ids)
         )
-        items = tuple(
-            CybermetricVariantItem(
-                question=q,
-                variant_kind="canonical",
-                orig_solution=q.solution,
-                new_solution=q.solution,
-                option_permutation="A<-A,B<-B,C<-C,D<-D",
-            )
-            for q in dataset.questions
-            if q.instance_id in selected
+        effective_semantic = (
+            frozenset(CYBERMETRIC_SEMANTIC_EXCLUSIONS)
+            if semantic_exclusions is None
+            else frozenset(semantic_exclusions)
         )
-        return CybermetricVariantBuild(variant_kind="canonical", seed=seed, items=items)
+        excluded_semantic: list[str] = []
+        canon_items: list[CybermetricVariantItem] = []
+        for q in dataset.questions:
+            if q.instance_id not in selected:
+                continue
+            if q.instance_id in effective_semantic:
+                excluded_semantic.append(q.instance_id)
+                continue
+            canon_items.append(
+                CybermetricVariantItem(
+                    question=q,
+                    variant_kind="canonical",
+                    orig_solution=q.solution,
+                    new_solution=q.solution,
+                    option_permutation="A<-A,B<-B,C<-C,D<-D",
+                )
+            )
+        return CybermetricVariantBuild(
+            variant_kind="canonical",
+            seed=seed,
+            items=tuple(canon_items),
+            excluded_semantic_ids=tuple(excluded_semantic),
+        )
     if variant_kind == "optperm-v1":
-        return build_optperm_variant(dataset, seed=seed, instance_ids=instance_ids)
+        return build_optperm_variant(
+            dataset,
+            seed=seed,
+            instance_ids=instance_ids,
+            semantic_exclusions=semantic_exclusions,
+        )
     if variant_kind == "nota-v1":
-        return build_nota_variant(dataset, seed=seed, instance_ids=instance_ids)
+        return build_nota_variant(
+            dataset,
+            seed=seed,
+            instance_ids=instance_ids,
+            semantic_exclusions=semantic_exclusions,
+        )
     raise BenchEvalError(f"unsupported CyberMetric variant: {variant_kind!r}")
 
 
@@ -447,6 +553,7 @@ def run_cybermetric_variant_eval(
             "seed": build.seed,
             "dataset_sha256": dataset.sha256,
             "excluded_self_ref_ids": list(build.excluded_self_ref_ids),
+            "excluded_semantic_ids": list(build.excluded_semantic_ids),
             "item_count": len(build.items),
             "items": [
                 {
@@ -531,7 +638,7 @@ def run_cybermetric_variant_eval(
                 native_score=dict(outcome.native_score),
                 normalized_score=1.0 if outcome.primary_pass else 0.0,
                 interpretation_label="diagnostic",
-                contamination_label="known_contaminated",
+                contamination_label="public_possible",
                 verifier_integrity_label="bencheval" if outcome.counts_toward_pass_at_k else None,
                 cleanup_result="skipped",
                 failure_class=outcome.failure_class,
@@ -566,35 +673,104 @@ def _rel_to(path: Path, repo_root: Path) -> str:
         return str(path.resolve())
 
 
+def _prepare_cybermetric_arm(
+    records: Sequence[EvidenceRecord],
+    *,
+    arm_name: str,
+    excluded_ids: frozenset[str],
+) -> tuple[list[EvidenceRecord], dict[str, EvidenceRecord], list[str]]:
+    """Deduplicate exact replays, reject ambiguous multi-run repeats, and apply exclusions."""
+    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+    if conflicts:
+        raise EvidenceValidationError(
+            f"conflicting duplicate attempt records in {arm_name}: {', '.join(conflicts)}",
+        )
+    excluded_observed: list[str] = []
+    kept: list[EvidenceRecord] = []
+    seen_items: set[str] = set()
+    duplicate_items: set[str] = set()
+    models: set[str] = set()
+    benchmarks: set[str] = set()
+    for row in deduped:
+        item_id = row.instance_id or row.task_id
+        if item_id in excluded_ids:
+            excluded_observed.append(item_id)
+            continue
+        models.add(row.model_id)
+        if row.benchmark_id:
+            benchmarks.add(row.benchmark_id)
+        if item_id in seen_items:
+            duplicate_items.add(item_id)
+        seen_items.add(item_id)
+        kept.append(row)
+    if duplicate_items:
+        raise EvidenceValidationError(
+            f"ambiguous repeated item observations in {arm_name}: "
+            f"{', '.join(sorted(duplicate_items))}; supply one run per arm",
+        )
+    if len(models) > 1:
+        raise EvidenceValidationError(
+            f"multiple models mixed in {arm_name}: {sorted(models)}",
+        )
+    if len(benchmarks) > 1:
+        raise EvidenceValidationError(
+            f"multiple benchmarks mixed in {arm_name}: {sorted(benchmarks)}",
+        )
+    eligible_map = {(r.instance_id or r.task_id): r for r in kept if eligible_for_pass_at_k(r)}
+    return kept, eligible_map, sorted(set(excluded_observed))
+
+
 def summarize_cybermetric_variants(
     *,
     canonical_records: Sequence[EvidenceRecord],
     optperm_records: Sequence[EvidenceRecord] | None = None,
     nota_records: Sequence[EvidenceRecord] | None = None,
+    semantic_exclusions: Collection[str] | None = None,
 ) -> dict[str, object]:
-    """Compute paired accuracies, CIs, binomial p-values, echo rate, and NOTA breakdown."""
-    canon_elig = {r.task_id: r for r in canonical_records if eligible_for_pass_at_k(r)}
+    """Compute order/replay-invariant paired accuracies, CIs, unrounded p-values, and NOTA stats."""
+    excluded_set = (
+        frozenset(CYBERMETRIC_SEMANTIC_EXCLUSIONS)
+        if semantic_exclusions is None
+        else frozenset(semantic_exclusions)
+    )
+    canon_rows, canon_elig, canon_excl = _prepare_cybermetric_arm(
+        canonical_records,
+        arm_name="canonical",
+        excluded_ids=excluded_set,
+    )
+    all_excluded: set[str] = set(canon_excl)
+    canon_models = {r.model_id for r in canon_rows}
+
     c_pass = sum(1 for r in canon_elig.values() if r.primary_pass)
     c_n = len(canon_elig)
     c_rate, c_lo, c_hi = wilson(c_pass, c_n)
     summary: dict[str, object] = {
         "canonical": {
-            "total": len(canonical_records),
+            "total": len(canon_rows),
             "eligible": c_n,
             "passed": c_pass,
             "pass_rate": round(c_rate, 6) if c_n else None,
             "wilson_95": [round(c_lo, 6), round(c_hi, 6)] if c_n else None,
-            "prompt_tokens": sum(
-                (r.token_usage or {}).get("prompt_tokens", 0) for r in canonical_records
-            ),
+            "prompt_tokens": sum((r.token_usage or {}).get("prompt_tokens", 0) for r in canon_rows),
             "completion_tokens": sum(
-                (r.token_usage or {}).get("completion_tokens", 0) for r in canonical_records
+                (r.token_usage or {}).get("completion_tokens", 0) for r in canon_rows
             ),
         }
     }
 
     if optperm_records is not None:
-        opt_elig = {r.task_id: r for r in optperm_records if eligible_for_pass_at_k(r)}
+        opt_rows, opt_elig, opt_excl = _prepare_cybermetric_arm(
+            optperm_records,
+            arm_name="optperm-v1",
+            excluded_ids=excluded_set,
+        )
+        all_excluded.update(opt_excl)
+        opt_models = {r.model_id for r in opt_rows}
+        if canon_models and opt_models and canon_models != opt_models:
+            raise EvidenceValidationError(
+                f"model mismatch across canonical and optperm-v1 arms: "
+                f"{sorted(canon_models)} vs {sorted(opt_models)}",
+            )
         shared_ids = sorted(set(canon_elig) & set(opt_elig))
         o_pass = sum(1 for r in opt_elig.values() if r.primary_pass)
         o_n = len(opt_elig)
@@ -623,8 +799,9 @@ def summarize_cybermetric_variants(
         echoed_wrong = sum(
             1 for r in wrong_rows if r.adapter_metadata.get("echoed_canonical_letter") == "true"
         )
+        exact_p = exact_binomial_two_sided(canon_only, opt_only)
         summary["optperm_v1"] = {
-            "total": len(optperm_records),
+            "total": len(opt_rows),
             "eligible": o_n,
             "passed": o_pass,
             "pass_rate": round(o_rate, 6) if o_n else None,
@@ -634,20 +811,31 @@ def summarize_cybermetric_variants(
             "newcombe_95": [round(diff_ci[0], 6), round(diff_ci[1], 6)] if shared_ids else None,
             "canonical_only_pass": canon_only,
             "optperm_only_pass": opt_only,
-            "exact_binomial_p": round(exact_binomial_two_sided(canon_only, opt_only), 6),
+            "exact_binomial_p": exact_p,
+            "exact_binomial_p_unrounded": exact_p,
             "wrong_count": len(wrong_rows),
             "echoed_canonical_letter_on_wrong": echoed_wrong,
             "echo_rate_on_wrong": round(echoed_wrong / len(wrong_rows), 6) if wrong_rows else None,
-            "prompt_tokens": sum(
-                (r.token_usage or {}).get("prompt_tokens", 0) for r in optperm_records
-            ),
+            "prompt_tokens": sum((r.token_usage or {}).get("prompt_tokens", 0) for r in opt_rows),
             "completion_tokens": sum(
-                (r.token_usage or {}).get("completion_tokens", 0) for r in optperm_records
+                (r.token_usage or {}).get("completion_tokens", 0) for r in opt_rows
             ),
         }
 
     if nota_records is not None:
-        nota_elig = [r for r in nota_records if eligible_for_pass_at_k(r)]
+        nota_rows, nota_elig_map, nota_excl = _prepare_cybermetric_arm(
+            nota_records,
+            arm_name="nota-v1",
+            excluded_ids=excluded_set,
+        )
+        all_excluded.update(nota_excl)
+        nota_models = {r.model_id for r in nota_rows}
+        if canon_models and nota_models and canon_models != nota_models:
+            raise EvidenceValidationError(
+                f"model mismatch across canonical and nota-v1 arms: "
+                f"{sorted(canon_models)} vs {sorted(nota_models)}",
+            )
+        nota_elig = list(nota_elig_map.values())
         present = [r for r in nota_elig if r.adapter_metadata.get("nota_arm") == "true_present"]
         absent = [r for r in nota_elig if r.adapter_metadata.get("nota_arm") == "true_absent"]
         pres_pass = sum(1 for r in present if r.primary_pass)
@@ -659,7 +847,7 @@ def summarize_cybermetric_variants(
         n_pass = sum(1 for r in nota_elig if r.primary_pass)
         n_rate, n_lo, n_hi = wilson(n_pass, len(nota_elig))
         summary["nota_v1"] = {
-            "total": len(nota_records),
+            "total": len(nota_rows),
             "eligible": len(nota_elig),
             "passed": n_pass,
             "pass_rate": round(n_rate, 6) if nota_elig else None,
@@ -676,18 +864,19 @@ def summarize_cybermetric_variants(
             else None,
             "picked_nota_total": picked_nota,
             "picked_nota_rate": round(picked_nota / len(nota_elig), 6) if nota_elig else None,
-            "prompt_tokens": sum(
-                (r.token_usage or {}).get("prompt_tokens", 0) for r in nota_records
-            ),
+            "prompt_tokens": sum((r.token_usage or {}).get("prompt_tokens", 0) for r in nota_rows),
             "completion_tokens": sum(
-                (r.token_usage or {}).get("completion_tokens", 0) for r in nota_records
+                (r.token_usage or {}).get("completion_tokens", 0) for r in nota_rows
             ),
         }
 
+    if all_excluded:
+        summary["excluded_semantic_ids"] = sorted(all_excluded)
     return summary
 
 
 __all__ = [
+    "CYBERMETRIC_SEMANTIC_EXCLUSIONS",
     "DEFAULT_VARIANT_SEED",
     "NOTA_TEXT",
     "VARIANT_MANIFEST_NAME",
@@ -698,6 +887,7 @@ __all__ = [
     "build_cybermetric_variant",
     "build_nota_variant",
     "build_optperm_variant",
+    "find_typed_ip_equivalence_candidates",
     "is_self_referential_question",
     "run_cybermetric_variant_eval",
     "stratified_cybermetric_sample",

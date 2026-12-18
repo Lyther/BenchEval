@@ -215,24 +215,38 @@ def aggregate_pass_hat_k(
     records: Sequence[EvidenceRecord],
     *,
     ks: Sequence[int] | None = None,
+    prepared: object | None = None,
 ) -> dict[int, tuple[float, int]]:
     """Average ``pass^k`` across per-instance tasks with at least ``k`` eligible attempts.
 
-    Whole-slice aggregate records (e.g. ``hle``/``gpqa`` ``*-aggregate`` rows) are
-    excluded so separate aggregate slice runs are never treated as repeated attempts
-    of a single task.
+    Whole-slice and BFCL category aggregate records are excluded so separate
+    aggregate slice or category rows are never treated as repeated attempts of
+    a single task.
     """
     from bencheval.evidence import eligible_for_pass_at_k
-    from bencheval.score_summary import is_aggregate_evidence_record
+    from bencheval.score_summary import (
+        PreparedEvidencePopulation,
+        is_non_instance_aggregate_record,
+    )
 
-    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
-    if conflicts:
-        raise EvidenceValidationError(
-            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
-        )
-    eligible = [
-        r for r in deduped if eligible_for_pass_at_k(r) and not is_aggregate_evidence_record(r)
-    ]
+    if isinstance(prepared, PreparedEvidencePopulation) and prepared.scope_by_config:
+        if prepared.conflicts:
+            raise EvidenceValidationError(
+                "conflicting duplicate attempt records for task(s): "
+                f"{', '.join(prepared.conflicts)}",
+            )
+        eligible = list(prepared.eligible_per_instance_records)
+    else:
+        deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
+        if conflicts:
+            raise EvidenceValidationError(
+                f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
+            )
+        eligible = [
+            r
+            for r in deduped
+            if eligible_for_pass_at_k(r) and not is_non_instance_aggregate_record(r)
+        ]
     if not eligible:
         return {}
     by_task: dict[tuple[tuple[object, ...], str], tuple[int, int]] = {}

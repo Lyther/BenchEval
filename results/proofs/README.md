@@ -1,12 +1,5 @@
-# `results/proofs/` — local private proof store (gitignored)
+# `results/proofs/` — Local Private Proof Store (gitignored)
 
-Finalized `private_proof_v1` directories live here. They retain raw/capture
-artifacts and logs and are **machine-local**.
+Machine-local store for finalized, permanent `private_proof_v1` directories (`sha256/<inventory-digest>/`) indexed by `proofs.jsonl`. `.gitignore` tracks only this README (`results/proofs/*` and `!results/proofs/README.md`).
 
-```gitignore
-results/proofs/*
-!results/proofs/README.md
-```
-
-Only this README is tracked. Installed proofs land under `sha256/<digest>/` and
-are indexed by ignored `proofs.jsonl`.
+Manage proofs with `bencheval proof export`, `proof verify`, `proof explain`, and `proof import`. See [docs/architecture.md](../../docs/architecture.md#6-portable-private-proofs-private_proof_v1).

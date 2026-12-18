@@ -7,6 +7,8 @@ import hashlib
 import json
 import os
 import socket
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -51,7 +53,6 @@ from bencheval.domain import RunPlan
 from bencheval.evidence import (
     EvidenceRecord,
     aggregate_phase_timings,
-    eligible_for_pass_at_k,
     extract_record_diagnostics,
     extract_record_measured_cost_usd,
     extract_record_token_usage,
@@ -62,7 +63,7 @@ from bencheval.evidence_compare import (
     render_comparison_json,
     render_comparison_markdown,
 )
-from bencheval.exceptions import BenchEvalError, LiveRunManifestError
+from bencheval.exceptions import BenchEvalError, ComparisonError, LiveRunManifestError
 from bencheval.export import export_evidence
 from bencheval.ids import new_run_id
 from bencheval.live_proof import (
@@ -84,6 +85,7 @@ from bencheval.model_compare import (
     render_model_comparison_markdown,
 )
 from bencheval.model_registry import load_model_registry
+from bencheval.path_safety import symlink_component_in_path, write_checked_text_output
 from bencheval.paths import results_root, tier2_ledgers_dir
 from bencheval.pricing import (
     PricingSheet,
@@ -119,14 +121,16 @@ from bencheval.runtime_compare import (
 )
 from bencheval.runtime_registry import load_runtime_catalog
 from bencheval.score_summary import (
+    PreparedEvidencePopulation,
     build_four_field_disclosure,
     diff_run_protocol_snapshots,
     extract_run_protocol_snapshots,
     format_native_score_line,
+    prepare_evidence_population,
     require_per_instance_comparison_unit,
     summarize_native_scores,
 )
-from bencheval.stats import aggregate_pass_hat_k, deduplicate_attempt_records
+from bencheval.stats import aggregate_pass_hat_k
 from bencheval.swebench_adapter import SWEBENCH_ADAPTER_ID, default_swebench_process_runner
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -173,20 +177,27 @@ def _build_operational_summary(
     records: list[EvidenceRecord],
     *,
     pricing_sheet: PricingSheet | None,
+    prepared: PreparedEvidencePopulation | None = None,
 ) -> OperationalSummaryDTO | None:
     if not records:
         return None
-    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
-    eligible = [row for row in deduped if eligible_for_pass_at_k(row)]
+    pop = (
+        prepared
+        if prepared is not None
+        else prepare_evidence_population(records, scope_by_config=True, allow_conflicts=True)
+    )
+    deduped = list(pop.records)
+    eligible = list(pop.eligible_records)
     conflict_count = sum(
         1 for row in deduped if extract_record_diagnostics(row).dual_outcome_conflict is not None
     )
     est = estimate_records_cost(deduped, pricing_sheet)
-    if conflicts:
+    if pop.conflicts:
         pass_hat: dict[int, float] = {}
     else:
         pass_hat = {
-            k: round(val, 6) for k, (val, _) in sorted(aggregate_pass_hat_k(deduped).items())
+            k: round(val, 6)
+            for k, (val, _) in sorted(aggregate_pass_hat_k(deduped, prepared=pop).items())
         }
     return OperationalSummaryDTO(
         pass_count=sum(1 for row in eligible if row.primary_pass),
@@ -320,20 +331,145 @@ def _artifact(path: Path, *, role: str, visibility: str | None = None) -> Artifa
     )
 
 
-def _write_exclusive(path: Path, text: str) -> None:
-    symlink = _symlink_component(path)
-    if symlink is not None:
-        raise BenchEvalError(f"output path contains a symlink component: {symlink}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    try:
-        descriptor = os.open(path, flags, 0o600)
-    except OSError as exc:
-        raise BenchEvalError(f"cannot create exclusive output {path}: {exc}") from exc
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
+class DualAxisComparisonDriftError(ComparisonError):
+    """Raised when auto-mode comparison varies both model and runtime axes."""
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutedComparison:
+    """Transport-neutral outcome of one executed evidence comparison."""
+
+    resolved_mode: Literal["product", "model", "runtime", "legacy"]
+    rendered_text: str
+    comparison_valid: bool
+    interpretation_label: str
+    pass_rate_delta: float
+    validity_reasons: tuple[str, ...]
+    varied_axes: tuple[str, ...] = ()
+
+
+def execute_evidence_report(
+    records: list[EvidenceRecord],
+    output_path: Path,
+    *,
+    pricing_sheet: PricingSheet | None = None,
+    input_paths: tuple[Path | None, ...] = (),
+    exclusive: bool,
+) -> str:
+    """Generate an evidence report and write it under checked output rules."""
+    rendered = generate_evidence_report_with_runtime_panel(
+        records,
+        pricing_sheet=pricing_sheet,
+    )
+    write_checked_text_output(
+        output_path,
+        rendered,
+        input_paths=input_paths,
+        exclusive=exclusive,
+        output_role="report output",
+    )
+    return rendered
+
+
+def execute_evidence_comparison(
+    baseline: list[EvidenceRecord],
+    current: list[EvidenceRecord],
+    output_path: Path,
+    *,
+    output_format: CompareFormat,
+    mode: CompareMode = "auto",
+    pricing_sheet: PricingSheet | None = None,
+    input_paths: tuple[Path | None, ...] = (),
+    exclusive: bool,
+    baseline_label: str = "baseline",
+    current_label: str = "current",
+) -> ExecutedComparison:
+    """Dispatch, render, and write a comparison artifact under shared domain rules."""
+    require_per_instance_comparison_unit(
+        baseline,
+        current,
+        baseline_label=baseline_label,
+        current_label=current_label,
+    )
+    resolved_mode: Literal["product", "model", "runtime", "legacy"]
+    varied_axes: tuple[str, ...] = ()
+    if mode == "product":
+        product_report = compare_product_evidence(
+            baseline,
+            current,
+            pricing_sheet=pricing_sheet,
+        )
+        rendered = (
+            render_product_comparison_json(product_report)
+            if output_format == "json"
+            else render_product_comparison_markdown(product_report)
+        )
+        resolved_mode = "product"
+        comparison_valid = product_report.validity.valid
+        interpretation_label = product_report.interpretation_label
+        pass_rate_delta = product_report.pass_rate_delta
+        validity_reasons = tuple(product_report.validity.reasons)
+        varied_axes = tuple(product_report.varied_axes)
+    else:
+        if is_dual_axis_comparison_drift(baseline, current):
+            raise DualAxisComparisonDriftError(
+                "dual-axis drift: hold either model_id or runtime_id constant for comparison",
+            )
+        use_runtime = is_runtime_comparison_evidence(baseline, current)
+        use_model = not use_runtime and is_model_comparison_evidence(baseline, current)
+        if use_model:
+            model_report = compare_model_evidence(baseline, current)
+            rendered = (
+                render_model_comparison_json(model_report)
+                if output_format == "json"
+                else render_model_comparison_markdown(model_report)
+            )
+            resolved_mode = "model"
+            comparison_valid = model_report.validity.valid
+            interpretation_label = model_report.interpretation_label
+            pass_rate_delta = model_report.pass_rate_delta
+            validity_reasons = tuple(model_report.validity.reasons)
+        elif use_runtime:
+            runtime_report = compare_runtime_evidence(baseline, current)
+            rendered = (
+                render_runtime_comparison_json(runtime_report)
+                if output_format == "json"
+                else render_runtime_comparison_markdown(runtime_report)
+            )
+            resolved_mode = "runtime"
+            comparison_valid = runtime_report.validity.valid
+            interpretation_label = runtime_report.interpretation_label
+            pass_rate_delta = runtime_report.pass_rate_delta
+            validity_reasons = tuple(runtime_report.validity.reasons)
+        else:
+            legacy_report = compare_evidence_runs(baseline, current)
+            rendered = (
+                render_comparison_json(legacy_report)
+                if output_format == "json"
+                else render_comparison_markdown(legacy_report)
+            )
+            resolved_mode = "legacy"
+            comparison_valid = legacy_report.comparison_valid
+            interpretation_label = legacy_report.interpretation_label
+            pass_rate_delta = legacy_report.pass_rate_delta
+            validity_reasons = tuple(legacy_report.validity_reasons)
+
+    write_checked_text_output(
+        output_path,
+        rendered,
+        input_paths=input_paths,
+        exclusive=exclusive,
+        output_role="comparison output",
+    )
+    return ExecutedComparison(
+        resolved_mode=resolved_mode,
+        rendered_text=rendered,
+        comparison_valid=comparison_valid,
+        interpretation_label=interpretation_label,
+        pass_rate_delta=pass_rate_delta,
+        validity_reasons=validity_reasons,
+        varied_axes=varied_axes,
+    )
 
 
 def _optional_str(value: object) -> str | None:
@@ -420,18 +556,7 @@ def _study_report_dto(
 
 def _symlink_component(path: Path) -> Path | None:
     """Return the first existing symlink in ``path`` without resolving through it."""
-    absolute = Path(os.path.abspath(path))
-    current = Path(absolute.anchor)
-    for part in absolute.parts[1:]:
-        current /= part
-        if current.is_symlink():
-            # macOS exposes root-owned compatibility aliases such as
-            # /var -> /private/var and /tmp -> /private/tmp. They are part of
-            # the platform namespace, not an operator-controlled redirect.
-            if current.parent == Path(absolute.anchor) and os.lstat(current).st_uid == 0:
-                continue
-            return current
-    return None
+    return symlink_component_in_path(path)
 
 
 def _configured_bfcl_registration(model_id: str) -> bool:
@@ -766,8 +891,17 @@ class OperatorOperations:
             for row in rows
         )
 
-    def qualify(self, evidence_path: Path) -> QualificationViewDTO:
-        records = _read_console_evidence(evidence_path, role="evidence")
+    def qualify(
+        self,
+        evidence_path: Path,
+        *,
+        rows: Sequence[EvidenceRecord] | None = None,
+    ) -> QualificationViewDTO:
+        records = (
+            list(rows)
+            if rows is not None
+            else _read_console_evidence(evidence_path, role="evidence")
+        )
         if not records:
             raise BenchEvalError("evidence is empty")
         first = records[0]
@@ -799,6 +933,7 @@ class OperatorOperations:
             benchmark_id=first.benchmark_id,
             slice_id=first.slice_id,
             require_runtime=first.runtime_id is not None,
+            rows=records,
         )
         return QualificationViewDTO(
             ok=result.ok,
@@ -831,8 +966,12 @@ class OperatorOperations:
         )
         matched_records = [row for row in records if row.run_id == run_id]
         foreign_run_ids = sorted({row.run_id for row in records if row.run_id != run_id})
-        deduped, conflicts = deduplicate_attempt_records(matched_records, scope_by_config=True)
-        display_records = deduped if not conflicts else matched_records
+        prepared = prepare_evidence_population(
+            matched_records,
+            scope_by_config=True,
+            allow_conflicts=True,
+        )
+        display_records = list(prepared.records) if not prepared.conflicts else matched_records
         pricing_sheet = (
             load_default_pricing()
             if any(bool(extract_record_token_usage(row)[0]) for row in display_records)
@@ -882,6 +1021,7 @@ class OperatorOperations:
         operational_summary = _build_operational_summary(
             matched_records,
             pricing_sheet=pricing_sheet,
+            prepared=prepared,
         )
         native_score_summaries = (
             tuple(
@@ -912,12 +1052,16 @@ class OperatorOperations:
                     reason_codes=s.reason_codes,
                     summary_line=format_native_score_line(s),
                 )
-                for s in summarize_native_scores(matched_records)
+                for s in summarize_native_scores(matched_records, prepared=prepared)
             )
-            if matched_records and not conflicts
+            if matched_records and not prepared.conflicts
             else ()
         )
-        qualification = self.qualify(Path(summary.evidence_path)) if summary.evidence_path else None
+        qualification = (
+            self.qualify(Path(summary.evidence_path), rows=records)
+            if summary.evidence_path
+            else None
+        )
         if qualification is not None and foreign_run_ids:
             if not matched_records:
                 extra_reason = (
@@ -1022,6 +1166,7 @@ class OperatorOperations:
                 run_id=run_id,
                 model_id=model_id,
                 runtime_id=runtime_id,
+                rows=records,
             )
             if err is not None:
                 raise BenchEvalError(err)
@@ -1065,9 +1210,12 @@ class OperatorOperations:
             )
             pricing_sheet = _parse_pricing_text(pricing_text, source=str(pricing_path))
         records = _read_console_evidence(evidence_path, role="evidence")
-        _write_exclusive(
+        execute_evidence_report(
+            records,
             output_path,
-            generate_evidence_report_with_runtime_panel(records, pricing_sheet=pricing_sheet),
+            pricing_sheet=pricing_sheet,
+            input_paths=(evidence_path, pricing_path),
+            exclusive=True,
         )
         return _artifact(output_path, role="report")
 
@@ -1094,63 +1242,25 @@ class OperatorOperations:
             pricing_sheet = _parse_pricing_text(pricing_text, source=str(pricing_path))
         baseline = _read_console_evidence(baseline_path, role="baseline evidence")
         current = _read_console_evidence(current_path, role="current evidence")
-        require_per_instance_comparison_unit(
+        executed = execute_evidence_comparison(
             baseline,
             current,
+            output_path,
+            output_format=output_format,
+            mode=mode,
+            pricing_sheet=pricing_sheet,
+            input_paths=(baseline_path, current_path, pricing_path),
+            exclusive=True,
         )
-        if mode == "product":
-            result = compare_product_evidence(
-                baseline,
-                current,
-                pricing_sheet=pricing_sheet,
-            )
-            text = (
-                render_product_comparison_json(result)
-                if output_format == "json"
-                else render_product_comparison_markdown(result)
-            )
-            valid = result.validity.valid
-        else:
-            if is_dual_axis_comparison_drift(baseline, current):
-                raise BenchEvalError("dual-axis drift: hold model or runtime constant")
-            use_runtime = is_runtime_comparison_evidence(baseline, current)
-            use_model = not use_runtime and is_model_comparison_evidence(baseline, current)
-            if use_model:
-                result = compare_model_evidence(baseline, current)
-                text = (
-                    render_model_comparison_json(result)
-                    if output_format == "json"
-                    else render_model_comparison_markdown(result)
-                )
-                valid = result.validity.valid
-            elif use_runtime:
-                result = compare_runtime_evidence(baseline, current)
-                text = (
-                    render_runtime_comparison_json(result)
-                    if output_format == "json"
-                    else render_runtime_comparison_markdown(result)
-                )
-                valid = result.validity.valid
-            else:
-                result = compare_evidence_runs(baseline, current)
-                text = (
-                    render_comparison_json(result)
-                    if output_format == "json"
-                    else render_comparison_markdown(result)
-                )
-                valid = result.comparison_valid
-        _write_exclusive(output_path, text)
         artifact = _artifact(output_path, role="comparison")
-        details: tuple[str, ...] = ()
-        if not valid:
-            if hasattr(result, "validity_reasons"):
-                details = tuple(result.validity_reasons)
-            elif hasattr(result, "validity"):
-                details = tuple(result.validity.reasons)
+        details: tuple[str, ...] = (
+            executed.validity_reasons if not executed.comparison_valid else ()
+        )
         return artifact.model_copy(
             update={
-                "valid": valid,
-                "detail": details or (() if valid else ("comparison is invalid",)),
+                "valid": executed.comparison_valid,
+                "detail": details
+                or (() if executed.comparison_valid else ("comparison is invalid",)),
             },
         )
 

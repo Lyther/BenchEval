@@ -40,6 +40,7 @@ EvidenceShapeKind = Literal[
     "prelaunch_or_unscored",
     "mixed",
 ]
+EvidenceUnitKind = Literal["aggregate_slice", "category_aggregate", "per_instance"]
 
 _AGGREGATE_ADAPTER_IDS = frozenset({"gpqa", "hle"})
 _BFCL_CATEGORY_IDS = frozenset(
@@ -133,6 +134,110 @@ def is_bfcl_category_record(record: EvidenceRecord) -> bool:
     return target_id in _BFCL_CATEGORY_IDS
 
 
+def classify_evidence_unit(record: EvidenceRecord) -> EvidenceUnitKind:
+    """Single canonical evidence-unit classifier shared by reports, stats, and comparisons."""
+    if is_aggregate_evidence_record(record):
+        return "aggregate_slice"
+    if is_bfcl_category_record(record):
+        return "category_aggregate"
+    return "per_instance"
+
+
+def is_non_instance_aggregate_record(record: EvidenceRecord) -> bool:
+    """Return True when a record summarizes a slice or BFCL category rather than one item."""
+    return classify_evidence_unit(record) != "per_instance"
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedEvidencePopulation:
+    """Immutable analytical evidence view prepared once under an explicit deduplication policy.
+
+    Retains ``raw_records`` alongside deduplicated analytical ``records`` so
+    provenance/call accounting and reporting never re-deduplicate, while
+    registration validation continues inspecting un-deduplicated raw rows.
+    """
+
+    raw_records: tuple[EvidenceRecord, ...]
+    records: tuple[EvidenceRecord, ...]
+    conflicts: tuple[str, ...]
+    scope_by_config: bool
+    groups: tuple[tuple[tuple[str, tuple[object, ...]], tuple[EvidenceRecord, ...]], ...]
+    eligible_records: tuple[EvidenceRecord, ...]
+    per_instance_records: tuple[EvidenceRecord, ...]
+    eligible_per_instance_records: tuple[EvidenceRecord, ...]
+    all_aggregate_slice: bool
+    all_bfcl_category: bool
+    all_non_instance: bool
+    any_non_instance: bool
+
+
+def prepare_evidence_population(
+    records: Sequence[EvidenceRecord] | PreparedEvidencePopulation,
+    *,
+    scope_by_config: bool = True,
+    allow_conflicts: bool = False,
+) -> PreparedEvidencePopulation:
+    """Prepare one deduplicated, grouped, unit-classified analytical population."""
+    if isinstance(records, PreparedEvidencePopulation):
+        if records.scope_by_config == scope_by_config:
+            if records.conflicts and not allow_conflicts:
+                raise EvidenceValidationError(
+                    "conflicting duplicate attempt records for task(s): "
+                    f"{', '.join(records.conflicts)}",
+                )
+            return records
+        raw_tuple = records.raw_records
+    else:
+        raw_tuple = tuple(records)
+
+    deduped, conflicts = deduplicate_attempt_records(
+        raw_tuple,
+        scope_by_config=scope_by_config,
+    )
+    if conflicts and not allow_conflicts:
+        raise EvidenceValidationError(
+            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
+        )
+    deduped_tuple = tuple(deduped)
+    grouped: dict[tuple[str, tuple[object, ...]], list[EvidenceRecord]] = {}
+    order: list[tuple[str, tuple[object, ...]]] = []
+    eligible: list[EvidenceRecord] = []
+    per_instance: list[EvidenceRecord] = []
+    eligible_per_instance: list[EvidenceRecord] = []
+    units: list[EvidenceUnitKind] = []
+    for row in deduped_tuple:
+        key = (row.run_id, _evaluated_config_key(row))
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append(row)
+        unit = classify_evidence_unit(row)
+        units.append(unit)
+        is_elig = eligible_for_pass_at_k(row)
+        if is_elig:
+            eligible.append(row)
+        if unit == "per_instance":
+            per_instance.append(row)
+            if is_elig:
+                eligible_per_instance.append(row)
+
+    has_rows = bool(deduped_tuple)
+    return PreparedEvidencePopulation(
+        raw_records=raw_tuple,
+        records=deduped_tuple,
+        conflicts=conflicts,
+        scope_by_config=scope_by_config,
+        groups=tuple((key, tuple(grouped[key])) for key in order),
+        eligible_records=tuple(eligible),
+        per_instance_records=tuple(per_instance),
+        eligible_per_instance_records=tuple(eligible_per_instance),
+        all_aggregate_slice=has_rows and all(u == "aggregate_slice" for u in units),
+        all_bfcl_category=has_rows and all(u == "category_aggregate" for u in units),
+        all_non_instance=has_rows and all(u != "per_instance" for u in units),
+        any_non_instance=any(u != "per_instance" for u in units),
+    )
+
+
 def _bfcl_category_case_total(record: EvidenceRecord) -> int | None:
     """Return the total case count of a BFCL category record when explicitly recorded."""
     native = record.native_score if isinstance(record.native_score, Mapping) else {}
@@ -150,25 +255,19 @@ def require_per_instance_comparison_unit(
     baseline_label: str | None = None,
     current_label: str | None = None,
 ) -> None:
-    """Refuse per-instance comparisons when either side holds whole-slice evidence.
+    """Refuse per-instance comparisons when either side holds aggregate evidence.
 
-    Implements ADR-SV-02: prevents comparing whole-slice ``primary_pass`` flags
-    as if they were per-question outcomes, directing the operator to inspect
-    each run's native report instead.
+    Implements ADR-SV-02: prevents comparing whole-slice or BFCL category-level
+    ``primary_pass`` flags as if they were per-question outcomes, directing the
+    operator to inspect each run's native report or use an exact-case slice.
     """
     base_agg = any(is_aggregate_evidence_record(row) for row in baseline)
     cur_agg = any(is_aggregate_evidence_record(row) for row in current)
-    if not (base_agg or cur_agg):
+    base_cat = any(is_bfcl_category_record(row) for row in baseline)
+    cur_cat = any(is_bfcl_category_record(row) for row in current)
+    if not (base_agg or cur_agg or base_cat or cur_cat):
         return
 
-    adapters = sorted(
-        {
-            row.adapter_id
-            for row in (*baseline, *current)
-            if row.adapter_id is not None and is_aggregate_evidence_record(row)
-        },
-    )
-    adapter_desc = ", ".join(adapters) if adapters else "aggregate_slice"
     base_cmd = (
         f"bencheval report {shlex.quote(baseline_label)} --output baseline-report.md"
         if baseline_label
@@ -179,10 +278,32 @@ def require_per_instance_comparison_unit(
         if current_label
         else "bencheval report <current-evidence.jsonl> --output current-report.md"
     )
+    if base_agg or cur_agg:
+        adapters = sorted(
+            {
+                row.adapter_id
+                for row in (*baseline, *current)
+                if row.adapter_id is not None and is_aggregate_evidence_record(row)
+            },
+        )
+        adapter_desc = ", ".join(adapters) if adapters else "aggregate_slice"
+        raise ComparisonError(
+            f"unsupported comparison unit: whole-slice aggregate evidence ({adapter_desc}) "
+            "cannot be compared with per-instance pass-rate deltas; inspect each native report "
+            f"separately: `{base_cmd}` and `{cur_cmd}`",
+        )
+    cat_adapters = sorted(
+        {
+            row.adapter_id
+            for row in (*baseline, *current)
+            if row.adapter_id is not None and is_bfcl_category_record(row)
+        },
+    )
+    cat_desc = ", ".join(cat_adapters) if cat_adapters else "bfcl"
     raise ComparisonError(
-        f"unsupported comparison unit: whole-slice aggregate evidence ({adapter_desc}) cannot be "
-        "compared with per-instance pass-rate deltas; inspect each native report separately: "
-        f"`{base_cmd}` and `{cur_cmd}`",
+        f"unsupported comparison unit: category-level aggregate evidence ({cat_desc}) cannot be "
+        "compared with per-instance pass-rate deltas; use an exact-case slice or inspect each "
+        f"native report separately: `{base_cmd}` and `{cur_cmd}`",
     )
 
 
@@ -892,24 +1013,17 @@ def _summarize_group(group: Sequence[EvidenceRecord]) -> RunNativeScoreSummary:
 
 def summarize_native_scores(
     records: Sequence[EvidenceRecord],
+    *,
+    prepared: PreparedEvidencePopulation | None = None,
 ) -> tuple[RunNativeScoreSummary, ...]:
     """Summarize native scores per distinct ``(run_id, config)`` without pooling runs."""
-    if not records:
+    if prepared is None:
+        if not records:
+            return ()
+        prepared = prepare_evidence_population(records, scope_by_config=True)
+    elif not prepared.records:
         return ()
-    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
-    if conflicts:
-        raise EvidenceValidationError(
-            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
-        )
-    grouped: dict[tuple[str, tuple[object, ...]], list[EvidenceRecord]] = {}
-    order: list[tuple[str, tuple[object, ...]]] = []
-    for row in deduped:
-        key = (row.run_id, _evaluated_config_key(row))
-        if key not in grouped:
-            grouped[key] = []
-            order.append(key)
-        grouped[key].append(row)
-    return tuple(_summarize_group(grouped[key]) for key in order)
+    return tuple(_summarize_group(group) for _, group in prepared.groups)
 
 
 def _unit_display(unit: ScoreUnit) -> str:
@@ -1970,28 +2084,19 @@ def _extract_group_execution_outcomes(group: Sequence[EvidenceRecord]) -> dict[s
 
 def extract_run_protocol_snapshots(
     records: Sequence[EvidenceRecord],
+    *,
+    prepared: PreparedEvidencePopulation | None = None,
 ) -> tuple[RunProtocolSnapshot, ...]:
     """Extract safe, non-secret protocol field snapshots per distinct ``(run_id, config)``."""
-    if not records:
+    if prepared is None:
+        if not records:
+            return ()
+        prepared = prepare_evidence_population(records, scope_by_config=True)
+    elif not prepared.records:
         return ()
-    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
-    if conflicts:
-        raise EvidenceValidationError(
-            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
-        )
-    source_rows = deduped
-    grouped: dict[tuple[str, tuple[object, ...]], list[EvidenceRecord]] = {}
-    order: list[tuple[str, tuple[object, ...]]] = []
-    for row in source_rows:
-        key = (row.run_id, _evaluated_config_key(row))
-        if key not in grouped:
-            grouped[key] = []
-            order.append(key)
-        grouped[key].append(row)
 
     snapshots: list[RunProtocolSnapshot] = []
-    for key in order:
-        group = grouped[key]
+    for _, group in prepared.groups:
         first = group[0]
         raw_cap = _uniform_meta(group, "hle_requested_max_completion_tokens")
         cap_val = _parse_int_or_none(raw_cap)
@@ -2179,18 +2284,27 @@ def _format_incomplete_coverage_detail(
 def build_four_field_disclosure(
     records: Sequence[EvidenceRecord],
     summaries: Sequence[RunNativeScoreSummary] | None = None,
+    *,
+    prepared: PreparedEvidencePopulation | None = None,
+    snapshots: Sequence[RunProtocolSnapshot] | None = None,
 ) -> FourFieldDisclosure:
     """Build structured four-field disclosure (ADR-SV-05) with explicit unknowns."""
-    deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
-    if conflicts:
-        raise EvidenceValidationError(
-            f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
-        )
-    records = deduped
-    resolved_summaries = (
-        tuple(summaries) if summaries is not None else summarize_native_scores(records)
+    pop = (
+        prepared
+        if prepared is not None
+        else prepare_evidence_population(records, scope_by_config=True)
     )
-    snapshots = extract_run_protocol_snapshots(records)
+    records = pop.records
+    resolved_summaries = (
+        tuple(summaries)
+        if summaries is not None
+        else summarize_native_scores(records, prepared=pop)
+    )
+    resolved_snapshots = (
+        tuple(snapshots)
+        if snapshots is not None
+        else extract_run_protocol_snapshots(records, prepared=pop)
+    )
 
     # 1. Strata, sizes, and uncertainty / aggregate explanation.
     strata_parts: list[str] = []
@@ -2233,8 +2347,8 @@ def build_four_field_disclosure(
     # 2. Harness, budget, attempts, and resolution rule.
     harness_parts: list[str] = []
     for snap, summ in zip(
-        snapshots,
-        resolved_summaries[: len(snapshots)],
+        resolved_snapshots,
+        resolved_summaries[: len(resolved_snapshots)],
         strict=False,
     ):
         hv = snap.fields["harness_version"].value or "unverifiable"
@@ -2345,11 +2459,11 @@ def build_four_field_disclosure(
     }
 
     # 4. Generation procedure vs output availability.
-    has_captured_harness = bool(snapshots) and all(
+    has_captured_harness = bool(resolved_snapshots) and all(
         snap.fields["harness_version"].source != "unknown"
         and snap.fields["harness_version"].value is not None
         and is_captured_harness_version(str(snap.fields["harness_version"].value))
-        for snap in snapshots
+        for snap in resolved_snapshots
     )
     has_artifacts = any(bool(r.verifier_log_path or r.artifact_paths) for r in records)
     if has_captured_harness and has_artifacts:
@@ -2376,9 +2490,16 @@ def build_four_field_disclosure(
 def render_protocol_and_disclosure_markdown(
     records: Sequence[EvidenceRecord],
     summaries: Sequence[RunNativeScoreSummary] | None = None,
+    *,
+    prepared: PreparedEvidencePopulation | None = None,
 ) -> list[str]:
     """Render protocol settings (or two-run field diff) and 4-field disclosure."""
-    snapshots = extract_run_protocol_snapshots(records)
+    pop = (
+        prepared
+        if prepared is not None
+        else prepare_evidence_population(records, scope_by_config=True)
+    )
+    snapshots = extract_run_protocol_snapshots(pop.records, prepared=pop)
     if not snapshots:
         return []
     lines: list[str] = []
@@ -2456,7 +2577,12 @@ def render_protocol_and_disclosure_markdown(
             )
         lines.append("")
 
-    disclosure = build_four_field_disclosure(records, summaries)
+    disclosure = build_four_field_disclosure(
+        pop.records,
+        summaries,
+        prepared=pop,
+        snapshots=snapshots,
+    )
     lines.extend(
         [
             "## Evaluation Disclosure",
@@ -2476,9 +2602,11 @@ def render_protocol_and_disclosure_markdown(
 
 __all__ = [
     "EvidenceShapeKind",
+    "EvidenceUnitKind",
     "FourFieldDisclosure",
     "PairedCoverageSummary",
     "PairedOutcomeBreakdown",
+    "PreparedEvidencePopulation",
     "ProtocolDiffStatus",
     "ProtocolFieldDiff",
     "ProtocolFieldValue",
@@ -2490,12 +2618,15 @@ __all__ = [
     "WholeSliceOutcome",
     "build_four_field_disclosure",
     "build_paired_item_accounting",
+    "classify_evidence_unit",
     "diff_run_protocol_snapshots",
     "extract_run_protocol_snapshots",
     "format_native_score_line",
     "is_aggregate_evidence_record",
     "is_bfcl_category_record",
+    "is_non_instance_aggregate_record",
     "is_prelaunch_or_unlaunched_record",
+    "prepare_evidence_population",
     "render_native_score_summary_markdown",
     "render_paired_accounting_markdown",
     "render_protocol_and_disclosure_markdown",
