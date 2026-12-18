@@ -186,14 +186,23 @@ Record a manual one-off run by following the matrix's file conventions so the sa
        --reason "docker not available"
    ```
 
-4. Audit ledger (gitignored JSONL):
+4. Audit ledger (gitignored JSONL — extract the generated `run_id` from the evidence JSONL rather than reusing the filename tag):
 
    ```bash
+   EVIDENCE="results/evidence/tb-codex-cli-${STAMP}.jsonl"
+   RUN_ID="$(
+     jq -esr '
+       map(.run_id) | unique |
+       if length == 1 then .[0]
+       else error("expected exactly one run_id")
+       end
+     ' "${EVIDENCE}"
+   )"
    uv run bencheval evidence register \
-       --run-id "tb-codex-cli-${STAMP}" \
+       --run-id "${RUN_ID}" \
        --benchmark terminal-bench --slice tier1-one --runtime codex-cli \
        --model "${BENCHEVAL_PILOT_MODEL}" \
-       --evidence "results/evidence/tb-codex-cli-${STAMP}.jsonl" \
+       --evidence "${EVIDENCE}" \
        --report "results/reports/tb-codex-cli-${STAMP}.md" \
        --status passed \
        --notes "manual one-off on dev-box"

@@ -40,7 +40,7 @@ v1 SWE diagnostic is Codex-only (`config/runtimes/codex-cli.yaml`). Harbor still
 
 ## BFCL v4 (executable)
 
-`bfcl-v4` is executable (admitted 2026-08-24 on the diagnostic-labeled dev-box lifecycle demonstration `run-20260824-040631-228703-4756f857` plus the registered `passed` run `run-20260824-045622-854659-a46ae44d`). The module implements the bounded generate → evaluate lifecycle as the only route; the CLI refuses `--diagnostic` for this now-executable row, and diagnostic-labeled evidence never registers `passed`.
+`bfcl-v4` is executable (admitted 2026-08-24 on the diagnostic-labeled dev-box lifecycle demonstration `run-20260824-040631-228703-4756f857` plus the registered `passed` run `run-20260824-045622-854659-a46ae44d`). The module implements the bounded generate → evaluate lifecycle as the only route; the CLI refuses `--diagnostic` for this catalog-executable row on upstream-allowlisted bindings, while C-10 / §23 configured-registration bindings (`backend_bindings.bfcl.mode: configured`) require explicit diagnostic opt-in (`--diagnostic`) and emit `diagnostic`-labeled evidence that never registers `passed`.
 
 | Field | Contract |
 |-------|----------|
@@ -50,7 +50,7 @@ v1 SWE diagnostic is Codex-only (`config/runtimes/codex-cli.yaml`). Harbor still
 | Docker | Usually not required for smoke-5; full suite per Gorilla docs |
 | Env (names only) | Provider credential env for generation (via model `provider_route`) |
 | Outputs | Generation files plus the official `BFCL_v4_<category>_score.json` JSONL; registered Tier-1 evidence is documented in `docs/ops/benchmarks/bfcl-v4.md` |
-| Parser | Strict official score parser: coherent summary counts plus failure-only rows; generation-side verdict files have no authority |
+| Parser | Strict official score parser: coherent summary counts plus failure-only rows, paired with generation-record inference-error exclusion so provider failures cannot earn irrelevance passes; generation-side verdict files have no authority |
 
 BFCL is model-only (omit `--runtime` / `--agent`). Deleted profiles such as `native-api` remain unadmitted.
 
