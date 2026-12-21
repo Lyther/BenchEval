@@ -9,6 +9,8 @@ SUBSTITUTE_JUSTIFICATION
   ``_pre_setsid_delayed_ready_then_exit_worker``,
   ``_ready_then_exit_worker``, a drain-barrier hook on
   ``_drain_child_group_frames_locked``, a continuous pipe frame producer thread,
+  a ``spawn``-imported ``OperatorOperations.start`` notification-burst driver,
+  a ``>1024``-frame pre-terminal pipe feeder,
   a deliberately closed Pipe, manually injected JSON result frames, and a
   monkeypatched ``os.killpg`` observer/``PermissionError``
 - replaces: the charged ``_run_worker`` process/pipe boundary, including a harness child that
@@ -710,7 +712,7 @@ def test_cancel_post_sigkill_drain_stays_bounded_when_frame_producer_persists(
             pytest.fail("cancel() hung in unbounded child-group frame drain loop")
         assert len(result_box) == 1
         view = result_box[0]
-        assert view.state == "failed"  # type: ignore[attr-defined]
+        assert view.state == "cancelled"  # type: ignore[attr-defined]
         assert "cleanup incomplete" in view.message  # type: ignore[attr-defined]
         assert "drain budget exhausted" in view.message  # type: ignore[attr-defined]
     finally:
@@ -722,3 +724,146 @@ def test_cancel_post_sigkill_drain_stays_bounded_when_frame_producer_persists(
         producer.join(timeout=2.0)
         cancel_thread.join(timeout=2.0)
         receiver.close()
+
+
+def test_unpolled_child_group_notifications_do_not_stall_worker(tmp_path: Path) -> None:
+    driver = tmp_path / "unpolled_driver.py"
+    driver.write_text(
+        """\
+import json
+import sys
+from multiprocessing.connection import wait as wait_connections
+
+from bencheval.application.dto import PlanRequestDTO, RunExecutionDTO
+from bencheval.application.operations import OperatorOperations
+from bencheval.lifecycle import _notify_subprocess_group
+from bencheval.ui.session import RunSessionController
+
+
+def _burst_start(self, request, *, expected_fingerprint, run_id=None):
+    _ = self, request, expected_fingerprint
+    for idx in range(1, 2001):
+        pgid = 200_000 + idx
+        _notify_subprocess_group("start", pgid)
+        _notify_subprocess_group("end", pgid)
+    return RunExecutionDTO(
+        run_id=run_id or "run-unpolled-burst",
+        benchmark_id="gpqa-diamond",
+        slice_id="smoke",
+        runtime_id=None,
+        model_id="gpt-5.4-2026-03-05",
+        evidence_path="/tmp/evidence.jsonl",
+        passed_count=1,
+        failed_count=0,
+        outcome="finished",
+    )
+
+
+OperatorOperations.start = _burst_start
+
+
+if __name__ == "__main__":
+    ctrl = RunSessionController()
+    req = PlanRequestDTO(
+        benchmark_id="gpqa-diamond",
+        slice_id="smoke",
+        model_id="gpt-5.4-2026-03-05",
+    )
+    start_view = ctrl.start(req, fingerprint="sha256:test")
+    assert ctrl._process is not None
+    exited = bool(wait_connections([ctrl._process.sentinel], timeout=4.0))
+    if not exited:
+        ctrl.cancel()
+        print(json.dumps({"exited": False, "state": "stalled"}))
+        sys.exit(0)
+    final_view = ctrl.snapshot()
+    print(
+        json.dumps(
+            {
+                "exited": True,
+                "state": final_view.state,
+                "run_id": final_view.run_id,
+                "result_run_id": (
+                    final_view.result.run_id if final_view.result is not None else None
+                ),
+                "start_run_id": start_view.run_id,
+            }
+        )
+    )
+""",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [sys.executable, "-B", str(driver)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert payload["exited"] is True, "unpolled child-group pipe notifications stalled worker"
+    assert payload["state"] == "completed"
+    assert payload["result_run_id"] == payload["start_run_id"]
+
+
+def test_snapshot_preserves_completed_result_behind_more_than_1024_control_frames() -> None:
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    worker = context.Process(target=_exit_immediately)
+    worker.start()
+    run_id = "run-many-frames"
+    terminal_frame = {
+        "ok": True,
+        "value": {
+            "run_id": run_id,
+            "benchmark_id": "gpqa-diamond",
+            "slice_id": "smoke",
+            "runtime_id": None,
+            "model_id": "gpt-5.4-2026-03-05",
+            "evidence_path": "/tmp/evidence.jsonl",
+            "passed_count": 1,
+            "failed_count": 0,
+            "outcome": "finished",
+        },
+    }
+
+    def feed_frames() -> None:
+        try:
+            for idx in range(1, 751):
+                pgid = 300_000 + idx
+                sender.send(json.dumps({"event": "child_group_started", "pgid": pgid}))
+                sender.send(json.dumps({"event": "child_group_ended", "pgid": pgid}))
+            sender.send(json.dumps(terminal_frame))
+        except (BrokenPipeError, OSError):
+            pass
+        finally:
+            try:
+                sender.close()
+            except OSError:
+                pass
+
+    feeder = threading.Thread(target=feed_frames, daemon=True)
+    controller = RunSessionController()
+    controller._process = worker
+    controller._receiver = receiver
+    controller._state = "running"
+    controller._run_id = run_id
+    try:
+        assert wait_connections([worker.sentinel], timeout=10)
+        feeder.start()
+        assert receiver.poll(2.0)
+        time.sleep(0.05)
+
+        view = controller.snapshot()
+        assert view.state == "completed", view.message
+        assert view.result is not None
+        assert view.result.run_id == run_id
+    finally:
+        try:
+            sender.close()
+        except OSError:
+            pass
+        receiver.close()
+        feeder.join(timeout=2.0)
+        worker.join(timeout=5)

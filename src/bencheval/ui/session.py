@@ -10,6 +10,7 @@ import os
 import signal
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from multiprocessing.connection import Connection
@@ -24,7 +25,11 @@ from bencheval.lifecycle import observe_subprocess_groups, process_group_alive
 from bencheval.redaction import env_secret_values, redact_string
 
 _MAX_DRAIN_FRAMES = 1024
+_MAX_REFRESH_FRAMES = 65536
+_REFRESH_DRAIN_BUDGET_SEC = 0.25
+_BACKGROUND_DRAIN_INTERVAL_SEC = 0.02
 _POST_EXIT_DRAIN_TIMEOUT_SEC = 0.5
+_MAX_BUFFERED_NON_EVENT_FRAMES = 16
 
 
 class _WorkerTerminated(BaseException):
@@ -84,6 +89,10 @@ class RunSessionController:
         self._process_group_id: int | None = None
         self._child_group_ids: set[int] = set()
         self._receiver: Connection | None = None
+        self._receiver_eof = False
+        self._buffered_raw_frames: deque[object] = deque()
+        self._drain_stop: threading.Event | None = None
+        self._drain_thread: threading.Thread | None = None
         self._state = "idle"
         self._started_at: str | None = None
         self._message = "No active run"
@@ -109,11 +118,24 @@ class RunSessionController:
             )
             process.start()
             sender.close()
+            self._close_receiver_locked()
             self._process = process
             self._process_reaped = False
             self._process_group_id = None
             self._child_group_ids = set()
             self._receiver = receiver
+            self._receiver_eof = False
+            self._buffered_raw_frames.clear()
+            drain_stop = threading.Event()
+            drain_thread = threading.Thread(
+                target=self._background_drain_loop,
+                args=(receiver, drain_stop),
+                name="bencheval-run-session-drain",
+                daemon=True,
+            )
+            self._drain_stop = drain_stop
+            self._drain_thread = drain_thread
+            drain_thread.start()
             self._state = "running"
             self._started_at = datetime.now(tz=UTC).isoformat()
             self._message = "Run launched; refresh never relaunches it"
@@ -133,15 +155,52 @@ class RunSessionController:
             process_exited = process is None or self._process_exited_without_reaping(process)
             if process_exited and self._process_group_id is None and not self._child_group_ids:
                 return self._view_locked()
+            self._stop_drain_thread_locked()
             cleanup_error = None
             try:
                 cleanup_error = self._stop_owned_process_locked(process)
             finally:
+                self._close_receiver_locked()
                 self._state = "cancelled"
                 self._message = "Cancellation requested; inspect durable evidence before retrying"
                 if cleanup_error is not None:
                     self._message += f"; process-group cleanup incomplete: {cleanup_error}"
             return self._view_locked()
+
+    def _stop_drain_thread_locked(self) -> None:
+        if self._drain_stop is not None:
+            self._drain_stop.set()
+            self._drain_stop = None
+        self._drain_thread = None
+
+    def _close_receiver_locked(self) -> None:
+        self._stop_drain_thread_locked()
+        if self._receiver is not None:
+            with contextlib.suppress(OSError):
+                self._receiver.close()
+            self._receiver = None
+        self._receiver_eof = False
+        self._buffered_raw_frames.clear()
+
+    def _background_drain_loop(
+        self,
+        receiver: Connection,
+        stop_event: threading.Event,
+    ) -> None:
+        wait_sec = _BACKGROUND_DRAIN_INTERVAL_SEC
+        while not stop_event.wait(wait_sec):
+            with self._lock:
+                if (
+                    self._receiver is not receiver
+                    or self._receiver_eof
+                    or self._buffered_raw_frames
+                ):
+                    return
+                self._drain_child_group_frames_locked(preserve_non_events=True)
+                if self._receiver_eof or self._buffered_raw_frames:
+                    return
+                has_more = self._receiver is receiver and self._receiver.poll()
+            wait_sec = 0.001 if has_more else _BACKGROUND_DRAIN_INTERVAL_SEC
 
     @staticmethod
     def _process_exited_without_reaping(process: multiprocessing.Process) -> bool:
@@ -160,17 +219,39 @@ class RunSessionController:
         *,
         allow_worker_group: bool = True,
         max_frames: int = _MAX_DRAIN_FRAMES,
+        preserve_non_events: bool = False,
     ) -> list[int]:
         """Consume bounded pending worker control frames without reaping the worker."""
         discovered: list[int] = []
         consumed = 0
-        while self._receiver is not None and consumed < max_frames and self._receiver.poll():
+        while (
+            self._receiver is not None
+            and not self._receiver_eof
+            and consumed < max_frames
+            and self._receiver.poll()
+        ):
             consumed += 1
             try:
-                payload = json.loads(self._receiver.recv())
-            except (EOFError, OSError, TypeError, ValueError):
+                raw = self._receiver.recv()
+            except (EOFError, OSError):
+                self._receiver_eof = True
+                break
+            try:
+                payload = json.loads(raw)
+            except (TypeError, ValueError):
+                if (
+                    preserve_non_events
+                    and len(self._buffered_raw_frames) < _MAX_BUFFERED_NON_EVENT_FRAMES
+                ):
+                    self._buffered_raw_frames.append(raw)
                 break
             if not isinstance(payload, dict):
+                if (
+                    preserve_non_events
+                    and len(self._buffered_raw_frames) < _MAX_BUFFERED_NON_EVENT_FRAMES
+                ):
+                    self._buffered_raw_frames.append(raw)
+                    break
                 continue
             event = payload.get("event")
             if event == "ready":
@@ -192,6 +273,10 @@ class RunSessionController:
                 pgid = payload.get("pgid")
                 if isinstance(pgid, int) and not isinstance(pgid, bool):
                     self._child_group_ids.discard(pgid)
+            elif preserve_non_events:
+                if len(self._buffered_raw_frames) < _MAX_BUFFERED_NON_EVENT_FRAMES:
+                    self._buffered_raw_frames.append(raw)
+                break
         return discovered
 
     def _stop_owned_process_locked(
@@ -359,7 +444,11 @@ class RunSessionController:
                 if not drained_groups:
                     break
                 if time.monotonic() >= post_exit_deadline:
-                    if self._receiver is not None and self._receiver.poll():
+                    if (
+                        self._receiver is not None
+                        and not self._receiver_eof
+                        and self._receiver.poll()
+                    ):
                         cleanup_errors.append("post-SIGKILL child-group drain budget exhausted")
                     break
         self._process_group_id = None
@@ -368,10 +457,23 @@ class RunSessionController:
 
     def _refresh_locked(self) -> None:
         consumed = 0
-        while self._receiver is not None and consumed < _MAX_DRAIN_FRAMES and self._receiver.poll():
-            consumed += 1
+        refresh_deadline = time.monotonic() + _REFRESH_DRAIN_BUDGET_SEC
+        while self._receiver is not None or self._buffered_raw_frames:
+            if consumed >= _MAX_DRAIN_FRAMES and (
+                consumed >= _MAX_REFRESH_FRAMES or time.monotonic() >= refresh_deadline
+            ):
+                break
             try:
-                payload = json.loads(self._receiver.recv())
+                if self._buffered_raw_frames:
+                    raw = self._buffered_raw_frames.popleft()
+                elif self._receiver_eof:
+                    raise EOFError
+                elif self._receiver is not None and self._receiver.poll():
+                    raw = self._receiver.recv()
+                else:
+                    break
+                consumed += 1
+                payload = json.loads(raw)  # type: ignore[arg-type]
                 if not isinstance(payload, dict):
                     raise ValueError("run process frame must be an object")
                 if payload.get("event") == "ready":
@@ -405,15 +507,20 @@ class RunSessionController:
                     if cleanup_error is not None:
                         self._message += f"; process-group cleanup incomplete: {cleanup_error}"
             except (EOFError, KeyError, OSError, TypeError, ValueError):
-                self._receiver.close()
-                self._receiver = None
+                self._close_receiver_locked()
                 if self._state == "running":
                     self._state = "failed"
                     self._message = "Run process exited without a result; inspect durable artifacts"
                 break
-            self._receiver.close()
-            self._receiver = None
-        if self._process is not None and self._process_exited_without_reaping(self._process):
+            self._close_receiver_locked()
+        has_unread_frames = bool(self._buffered_raw_frames) or (
+            self._receiver is not None and (self._receiver_eof or self._receiver.poll())
+        )
+        if (
+            not has_unread_frames
+            and self._process is not None
+            and self._process_exited_without_reaping(self._process)
+        ):
             cleanup_error = None
             if self._process_group_id is not None or self._child_group_ids:
                 cleanup_error = self._stop_owned_process_locked(self._process)
