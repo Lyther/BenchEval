@@ -14,6 +14,7 @@ from bencheval.evidence import (
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.provenance_gates import (
+    configured_wall_budget_validity_reasons,
     is_captured_axis,
     is_captured_harness_version,
     is_provisional_benchmark_version,
@@ -148,6 +149,9 @@ def _modern_provenance_validity_reasons(
                     f"effective model provenance {meta_key!r} differs across baseline and current: "
                     f"{sorted(str(v) for v in mvals)}",
                 )
+
+    wall_reasons, _ = configured_wall_budget_validity_reasons(baseline, current)
+    reasons.extend(wall_reasons)
 
     interp_labels = {row.interpretation_label for row in all_rows}
     if any(lbl in ("diagnostic", "contaminated_or_legacy") for lbl in interp_labels):

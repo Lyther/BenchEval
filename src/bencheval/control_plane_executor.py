@@ -563,6 +563,22 @@ def _backend_for_plan(plan: RunPlan) -> ExecutionBackend:
     return HARBOR_BACKEND
 
 
+def _with_planned_wall_budget_metadata(
+    plan: RunPlan,
+    adapter_metadata: Mapping[str, str],
+) -> dict[str, str]:
+    merged = dict(adapter_metadata)
+    merged.setdefault(
+        "max_wall_clock_sec_per_instance",
+        str(plan.max_wall_clock_sec_per_instance),
+    )
+    merged.setdefault(
+        "max_wall_clock_sec",
+        str(plan.max_wall_clock_sec),
+    )
+    return merged
+
+
 def _evidence_from_outcome(
     *,
     plan: RunPlan,
@@ -600,7 +616,7 @@ def _evidence_from_outcome(
         failure_labels=failure_labels,
         artifact_paths=artifact_paths,
         verifier_log_path=outcome.raw_result_path,
-        adapter_metadata=outcome.adapter_metadata,
+        adapter_metadata=_with_planned_wall_budget_metadata(plan, outcome.adapter_metadata),
         created_at=datetime.now(tz=UTC),
         benchmark_id=plan.benchmark_id,
         benchmark_version=_evidence_benchmark_version(plan, outcome.adapter_metadata),
@@ -793,7 +809,7 @@ def _record_instance_failure(
     except ValueError:
         rel_log = str(failure_log.resolve())
 
-    metadata = dict(error.adapter_metadata)
+    metadata = _with_planned_wall_budget_metadata(plan, error.adapter_metadata)
     metadata.setdefault("adapter_id", plan.adapter_id)
     merged_artifacts: list[str] = []
     for candidate in (
@@ -890,7 +906,7 @@ def _evidence_from_scored_instance(
         failure_labels=failure_labels,
         artifact_paths=artifact_paths,
         verifier_log_path=verifier_log_path,
-        adapter_metadata=adapter_metadata,
+        adapter_metadata=_with_planned_wall_budget_metadata(plan, adapter_metadata),
         created_at=datetime.now(tz=UTC),
         benchmark_id=plan.benchmark_id,
         benchmark_version=_evidence_benchmark_version(plan, adapter_metadata),

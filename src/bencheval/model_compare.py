@@ -15,6 +15,7 @@ from bencheval.evidence import (
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.provenance_gates import (
+    configured_wall_budget_validity_reasons,
     is_captured_axis,
     is_captured_harness_version,
     is_provisional_benchmark_version,
@@ -261,6 +262,9 @@ def assess_model_comparison_validity(
                 f"actor_binding_sha256 must be present and identical across all {actor_noun} rows",
             )
 
+    wall_reasons, wall_caveats = configured_wall_budget_validity_reasons(baseline, current)
+    reasons.extend(wall_reasons)
+
     if any(r.interpretation_label != "model_comparison" for r in baseline + current):
         reasons.append(
             "interpretation_label must be model_comparison on all rows for valid model comparison",
@@ -300,6 +304,7 @@ def assess_model_comparison_validity(
         caveats.append(
             f"pass@k invalid rows excluded from CIs (baseline={invalid_b}, current={invalid_c})",
         )
+    caveats.extend(wall_caveats)
 
     valid = len(reasons) == 0
     label = "model_comparison" if valid else "diagnostic_only"

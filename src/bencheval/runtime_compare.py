@@ -16,6 +16,7 @@ from bencheval.evidence import (
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.provenance_gates import (
+    configured_wall_budget_validity_reasons,
     is_captured_axis,
     is_captured_harness_version,
     is_provisional_benchmark_version,
@@ -315,6 +316,9 @@ def assess_runtime_comparison_validity(
         reasons.append("each file must have exactly one runtime_id")
     elif runtimes_b == runtimes_c:
         reasons.append("runtime_id must differ between baseline and current for runtime comparison")
+    wall_reasons, wall_caveats = configured_wall_budget_validity_reasons(baseline, current)
+    reasons.extend(wall_reasons)
+
     # Diagnostic rows are opt-in evidence from demoted benchmarks; they never
     # qualify a comparison regardless of provenance completeness.
     if any(r.interpretation_label == "diagnostic" for r in baseline + current):
@@ -364,6 +368,7 @@ def assess_runtime_comparison_validity(
     )
     if contamination:
         caveats.append("contaminated_or_legacy")
+    caveats.extend(wall_caveats)
 
     valid = len(reasons) == 0
     if contamination and valid:

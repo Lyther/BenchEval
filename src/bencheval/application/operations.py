@@ -131,7 +131,7 @@ from bencheval.score_summary import (
     require_per_instance_comparison_unit,
     summarize_native_scores,
 )
-from bencheval.stats import aggregate_pass_hat_k
+from bencheval.stats import aggregate_pass_hat_k, attempt_launch_key
 from bencheval.swebench_adapter import SWEBENCH_ADAPTER_ID, default_swebench_process_runner
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -188,15 +188,18 @@ def _build_operational_summary(
         allow_conflicts=True,
     )
     if pop.conflicts:
-        distinct_rows: list[EvidenceRecord] = []
+        conflict_buckets: dict[str, list[EvidenceRecord]] = {}
+        conflict_count = 0
         for row in pop.raw_records:
-            if not any(row == seen for seen in distinct_rows):
-                distinct_rows.append(row)
-        conflict_count = sum(
-            1
-            for row in distinct_rows
-            if extract_record_diagnostics(row).dual_outcome_conflict is not None
-        )
+            if extract_record_diagnostics(row).dual_outcome_conflict is None:
+                continue
+            bucket = conflict_buckets.setdefault(
+                attempt_launch_key(row, scope_by_config=True),
+                [],
+            )
+            if not any(row == seen for seen in bucket):
+                bucket.append(row)
+                conflict_count += 1
         return OperationalSummaryDTO(
             pass_count=None,
             eligible_count=None,

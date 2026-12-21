@@ -30,7 +30,7 @@ Empirical pilot and mechanical verification run on `dev-box-cpu` (`10.37.89.91`)
 
 ### 3.1 CyberMetric-500 (`N = 132`, seed `m-ap1-20261207`, `$1.582248`)
 
-1,188 calls across `gemini-3-flash-preview`, `glm-4.7`, and `openai_qwen3-next-80b-a3b-instruct` (`6` ineligible infra/timeout calls; `5` eligible `model_output_invalid` parse failures on Gemini):
+1,188 item-model-arm evaluations (1,259 recorded attempts, including 32 retried records on Gemini with 15 final passes; attempts are not equated with billable provider completions) across `gemini-3-flash-preview`, `glm-4.7`, and `openai_qwen3-next-80b-a3b-instruct` (`6` ineligible infra/timeout outcomes; `5` eligible `model_output_invalid` parse failures on Gemini):
 
 | Model | Arm | Passed / Eligible | Accuracy [Wilson 95% CI] | Paired vs Canonical [Newcombe 95%], Exact `p` | Key diagnostic | Cost (`USD`) |
 | --- | --- | ---: | --- | --- | --- | ---: |
