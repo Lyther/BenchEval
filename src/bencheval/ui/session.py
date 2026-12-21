@@ -301,16 +301,16 @@ class RunSessionController:
         if group_id is not None:
             target_groups.append(group_id)
         for child_pgid in sorted(self._child_group_ids):
-            if child_pgid not in target_groups:
+            if child_pgid != group_id:
                 target_groups.append(child_pgid)
 
-        signalled_groups: list[int] = []
+        signalled_groups: dict[int, None] = {}
         worker_group_denied = False
         if hasattr(os, "killpg"):
             for gid in target_groups:
                 try:
                     os.killpg(gid, signal.SIGTERM)
-                    signalled_groups.append(gid)
+                    signalled_groups[gid] = None
                 except OSError as exc:
                     if not isinstance(exc, ProcessLookupError):
                         cleanup_errors.append(f"SIGTERM {type(exc).__name__}: {exc}")
@@ -337,7 +337,7 @@ class RunSessionController:
                     continue
                 try:
                     os.killpg(late_pgid, signal.SIGTERM)
-                    signalled_groups.append(late_pgid)
+                    signalled_groups[late_pgid] = None
                     if group_id is not None and late_pgid == group_id:
                         worker_group_signalled = True
                 except OSError as exc:
@@ -381,7 +381,7 @@ class RunSessionController:
             if group_id is None and self._process_group_id is not None:
                 group_id = self._process_group_id
             if late_pgid not in signalled_groups:
-                signalled_groups.append(late_pgid)
+                signalled_groups[late_pgid] = None
                 if group_id is not None and late_pgid == group_id:
                     worker_group_signalled = True
         if hasattr(os, "killpg"):
@@ -395,7 +395,7 @@ class RunSessionController:
             ):
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
-                    signalled_groups.append(process.pid)
+                    signalled_groups[process.pid] = None
                     worker_group_signalled = True
                 except OSError as exc:
                     if not isinstance(exc, ProcessLookupError):
@@ -435,7 +435,7 @@ class RunSessionController:
                     if gid not in signalled_groups and (not worker_reaped or gid != worker_pid)
                 ]
                 for gid in post_exit_groups:
-                    signalled_groups.append(gid)
+                    signalled_groups[gid] = None
                     try:
                         os.killpg(gid, signal.SIGKILL)
                     except OSError as exc:
@@ -513,11 +513,9 @@ class RunSessionController:
                     self._message = "Run process exited without a result; inspect durable artifacts"
                 break
             self._close_receiver_locked()
-        has_unread_frames = bool(self._buffered_raw_frames) or (
-            self._receiver is not None and (self._receiver_eof or self._receiver.poll())
-        )
         if (
-            not has_unread_frames
+            self._receiver is None
+            and not self._buffered_raw_frames
             and self._process is not None
             and self._process_exited_without_reaping(self._process)
         ):

@@ -7,10 +7,10 @@ SUBSTITUTE_JUSTIFICATION
   ``_late_child_session_after_drain_worker``,
   ``_pre_setsid_delayed_ready_worker``,
   ``_pre_setsid_delayed_ready_then_exit_worker``,
-  ``_ready_then_exit_worker``, a drain-barrier hook on
-  ``_drain_child_group_frames_locked``, a continuous pipe frame producer thread,
+  ``_ready_then_exit_worker``, ``_many_frames_then_result_worker``,
+  ``_ContinuousFrameReceiver``, ``_PreloadedFrameReceiver``, a drain-barrier hook on
+  ``_drain_child_group_frames_locked``,
   a ``spawn``-imported ``OperatorOperations.start`` notification-burst driver,
-  a ``>1024``-frame pre-terminal pipe feeder,
   a deliberately closed Pipe, manually injected JSON result frames, and a
   monkeypatched ``os.killpg`` observer/``PermissionError``
 - replaces: the charged ``_run_worker`` process/pipe boundary, including a harness child that
@@ -37,6 +37,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from multiprocessing.connection import wait as wait_connections
 from pathlib import Path
 
@@ -148,6 +149,76 @@ def _ready_then_exit_worker(sender) -> None:
     os.setsid()
     sender.send(json.dumps({"event": "ready"}))
     os._exit(0)
+
+
+def _many_frames_then_result_worker(sender, run_id: str) -> None:
+    os.setsid()
+    sender.send(json.dumps({"event": "ready"}))
+    for idx in range(1, 751):
+        pgid = 300_000 + idx
+        sender.send(json.dumps({"event": "child_group_started", "pgid": pgid}))
+        sender.send(json.dumps({"event": "child_group_ended", "pgid": pgid}))
+    sender.send(
+        json.dumps(
+            {
+                "ok": True,
+                "value": {
+                    "run_id": run_id,
+                    "benchmark_id": "gpqa-diamond",
+                    "slice_id": "smoke",
+                    "runtime_id": None,
+                    "model_id": "gpt-5.4-2026-03-05",
+                    "evidence_path": "/tmp/evidence.jsonl",
+                    "passed_count": 1,
+                    "failed_count": 0,
+                    "outcome": "finished",
+                },
+            }
+        )
+    )
+    sender.close()
+
+
+class _ContinuousFrameReceiver:
+    """Deterministic Connection substitute that always has another control frame."""
+
+    def __init__(self, start_pgid: int = 100_000_001) -> None:
+        self._next_pgid = start_pgid
+        self.closed = False
+
+    def poll(self, timeout: float = 0.0) -> bool:
+        _ = timeout
+        return not self.closed
+
+    def recv(self) -> str:
+        if self.closed:
+            raise EOFError
+        pgid = self._next_pgid
+        self._next_pgid += 1
+        return json.dumps({"event": "child_group_started", "pgid": pgid})
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _PreloadedFrameReceiver:
+    """Deterministic Connection substitute pre-loaded with >1024 control frames."""
+
+    def __init__(self, frames: list[str]) -> None:
+        self._frames: deque[str] = deque(frames)
+        self.closed = False
+
+    def poll(self, timeout: float = 0.0) -> bool:
+        _ = timeout
+        return not self.closed
+
+    def recv(self) -> str:
+        if self.closed or not self._frames:
+            raise EOFError
+        return self._frames.popleft()
+
+    def close(self) -> None:
+        self.closed = True
 
 
 def _late_child_session_after_drain_worker(
@@ -664,7 +735,6 @@ def test_cancel_post_sigkill_drain_stays_bounded_when_frame_producer_persists(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     context = multiprocessing.get_context("spawn")
-    receiver, sender = context.Pipe(duplex=False)
     worker = context.Process(target=_exit_immediately)
     worker.start()
     worker.join(timeout=5)
@@ -679,25 +749,13 @@ def test_cancel_post_sigkill_drain_stays_bounded_when_frame_producer_persists(
 
     monkeypatch.setattr(os, "killpg", safe_killpg)
 
+    receiver = _ContinuousFrameReceiver()
     controller = RunSessionController()
     controller._process = worker
-    controller._receiver = receiver
+    controller._receiver = receiver  # type: ignore[assignment]
     controller._state = "running"
     controller._child_group_ids = {100_000_000}
 
-    stop_producer = threading.Event()
-
-    def pump_frames() -> None:
-        idx = 1
-        while not stop_producer.is_set():
-            try:
-                sender.send(json.dumps({"event": "child_group_started", "pgid": 100_000_000 + idx}))
-            except (BrokenPipeError, OSError):
-                break
-            idx += 1
-
-    producer = threading.Thread(target=pump_frames, daemon=True)
-    producer.start()
     result_box: list[object] = []
 
     def run_cancel() -> None:
@@ -705,7 +763,6 @@ def test_cancel_post_sigkill_drain_stays_bounded_when_frame_producer_persists(
 
     cancel_thread = threading.Thread(target=run_cancel, daemon=True)
     try:
-        assert receiver.poll(2.0)
         cancel_thread.start()
         cancel_thread.join(timeout=2.5)
         if cancel_thread.is_alive():
@@ -716,14 +773,8 @@ def test_cancel_post_sigkill_drain_stays_bounded_when_frame_producer_persists(
         assert "cleanup incomplete" in view.message  # type: ignore[attr-defined]
         assert "drain budget exhausted" in view.message  # type: ignore[attr-defined]
     finally:
-        stop_producer.set()
-        try:
-            sender.close()
-        except OSError:
-            pass
-        producer.join(timeout=2.0)
-        cancel_thread.join(timeout=2.0)
         receiver.close()
+        cancel_thread.join(timeout=2.0)
 
 
 def test_unpolled_child_group_notifications_do_not_stall_worker(tmp_path: Path) -> None:
@@ -809,7 +860,6 @@ if __name__ == "__main__":
 
 def test_snapshot_preserves_completed_result_behind_more_than_1024_control_frames() -> None:
     context = multiprocessing.get_context("spawn")
-    receiver, sender = context.Pipe(duplex=False)
     worker = context.Process(target=_exit_immediately)
     worker.start()
     run_id = "run-many-frames"
@@ -827,43 +877,53 @@ def test_snapshot_preserves_completed_result_behind_more_than_1024_control_frame
             "outcome": "finished",
         },
     }
+    frames: list[str] = []
+    for idx in range(1, 751):
+        pgid = 300_000 + idx
+        frames.append(json.dumps({"event": "child_group_started", "pgid": pgid}))
+        frames.append(json.dumps({"event": "child_group_ended", "pgid": pgid}))
+    frames.append(json.dumps(terminal_frame))
 
-    def feed_frames() -> None:
-        try:
-            for idx in range(1, 751):
-                pgid = 300_000 + idx
-                sender.send(json.dumps({"event": "child_group_started", "pgid": pgid}))
-                sender.send(json.dumps({"event": "child_group_ended", "pgid": pgid}))
-            sender.send(json.dumps(terminal_frame))
-        except (BrokenPipeError, OSError):
-            pass
-        finally:
-            try:
-                sender.close()
-            except OSError:
-                pass
+    receiver = _PreloadedFrameReceiver(frames)
+    controller = RunSessionController()
+    controller._process = worker
+    controller._receiver = receiver  # type: ignore[assignment]
+    controller._state = "running"
+    controller._run_id = run_id
+    try:
+        assert wait_connections([worker.sentinel], timeout=10)
+        view = controller.snapshot()
+        assert view.state == "completed", view.message
+        assert view.result is not None
+        assert view.result.run_id == run_id
+    finally:
+        receiver.close()
+        worker.join(timeout=5)
 
-    feeder = threading.Thread(target=feed_frames, daemon=True)
+
+def test_snapshot_preserves_completed_result_over_real_pipe_with_1500_control_frames() -> None:
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    run_id = "run-many-frames-pipe"
+    worker = context.Process(target=_many_frames_then_result_worker, args=(sender, run_id))
+    worker.start()
+    sender.close()
     controller = RunSessionController()
     controller._process = worker
     controller._receiver = receiver
     controller._state = "running"
     controller._run_id = run_id
     try:
-        assert wait_connections([worker.sentinel], timeout=10)
-        feeder.start()
-        assert receiver.poll(2.0)
-        time.sleep(0.05)
-
+        deadline = time.monotonic() + 10.0
         view = controller.snapshot()
+        while view.state == "running" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            view = controller.snapshot()
         assert view.state == "completed", view.message
         assert view.result is not None
         assert view.result.run_id == run_id
     finally:
-        try:
-            sender.close()
-        except OSError:
-            pass
-        receiver.close()
-        feeder.join(timeout=2.0)
+        if worker.is_alive():
+            worker.kill()
         worker.join(timeout=5)
+        receiver.close()
