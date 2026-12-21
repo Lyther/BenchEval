@@ -5,9 +5,12 @@ SUBSTITUTE_JUSTIFICATION
   ``_leader_exits_with_term_resistant_child``,
   ``_terminal_worker_with_term_resistant_child``,
   ``_late_child_session_after_drain_worker``,
-  ``_pre_setsid_delayed_ready_worker``, a drain-barrier hook on
-  ``_drain_child_group_frames_locked``, a deliberately closed Pipe, manually injected
-  JSON result frames, and a monkeypatched ``os.killpg`` ``PermissionError``
+  ``_pre_setsid_delayed_ready_worker``,
+  ``_pre_setsid_delayed_ready_then_exit_worker``,
+  ``_ready_then_exit_worker``, a drain-barrier hook on
+  ``_drain_child_group_frames_locked``, a continuous pipe frame producer thread,
+  a deliberately closed Pipe, manually injected JSON result frames, and a
+  monkeypatched ``os.killpg`` observer/``PermissionError``
 - replaces: the charged ``_run_worker`` process/pipe boundary, including a harness child that
   ignores SIGTERM, a worker that exits before its result frame, and a malformed result frame
 - necessity: a real provider/harness cannot safely and deterministically be forced to ignore TERM,
@@ -30,7 +33,9 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
+from multiprocessing.connection import wait as wait_connections
 from pathlib import Path
 
 import pytest
@@ -106,6 +111,41 @@ def _terminal_worker_with_term_resistant_child(
 
 def _exit_immediately() -> None:
     return
+
+
+def _pre_setsid_delayed_ready_then_exit_worker(
+    started_file: str,
+    child_pid_file: str,
+    sender,
+) -> None:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    Path(started_file).write_text(str(os.getpid()))
+    time.sleep(0.15)
+    os.setsid()
+    subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import os,signal,time,pathlib;"
+                "signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+                f"pathlib.Path({child_pid_file!r}).write_text(str(os.getpid()));"
+                "time.sleep(60)"
+            ),
+        ],
+        start_new_session=False,
+    )
+    child_deadline = time.monotonic() + 5
+    while not Path(child_pid_file).exists() and time.monotonic() < child_deadline:
+        time.sleep(0.01)
+    sender.send(json.dumps({"event": "ready"}))
+    os._exit(0)
+
+
+def _ready_then_exit_worker(sender) -> None:
+    os.setsid()
+    sender.send(json.dumps({"event": "ready"}))
+    os._exit(0)
 
 
 def _late_child_session_after_drain_worker(
@@ -415,9 +455,9 @@ def test_cancel_kills_late_child_session_spawned_after_grace_drain(tmp_path: Pat
         orig_drain = controller._drain_child_group_frames_locked
         triggered = False
 
-        def drain_with_late_spawn() -> list[int]:
+        def drain_with_late_spawn(*args: object, **kwargs: object) -> list[int]:
             nonlocal triggered
-            result = orig_drain()
+            result = orig_drain(*args, **kwargs)  # type: ignore[arg-type]
             if not triggered and time.monotonic() - cancel_started >= 2.0 and worker.is_alive():
                 triggered = True
                 release_file.write_text("go")
@@ -504,9 +544,181 @@ def test_cancel_kills_pre_setsid_worker_group_after_delayed_ready(tmp_path: Path
         if worker.pid is not None:
             try:
                 os.killpg(worker.pid, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
         if worker.is_alive():
             worker.kill()
         worker.join(timeout=5)
+        receiver.close()
+
+
+@pytest.mark.skipif(not hasattr(os, "killpg"), reason="POSIX process groups required")
+def test_cancel_kills_exited_worker_group_after_delayed_ready(tmp_path: Path) -> None:
+    started_file = tmp_path / "started.pid"
+    child_pid_file = tmp_path / "exited-worker-child.pid"
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    worker = context.Process(
+        target=_pre_setsid_delayed_ready_then_exit_worker,
+        args=(str(started_file), str(child_pid_file), sender),
+    )
+    worker.start()
+    sender.close()
+    controller = RunSessionController()
+    controller._process = worker
+    controller._receiver = receiver
+    controller._state = "running"
+    child_pid: int | None = None
+    try:
+        start_deadline = time.monotonic() + 10
+        while not started_file.exists() and time.monotonic() < start_deadline:
+            time.sleep(0.005)
+        assert started_file.exists()
+        assert controller._process_group_id is None
+
+        orig_drain = controller._drain_child_group_frames_locked
+
+        def drain_after_worker_exits(*args: object, **kwargs: object) -> list[int]:
+            if child_pid_file.exists():
+                assert wait_connections([worker.sentinel], timeout=5)
+            return orig_drain(*args, **kwargs)  # type: ignore[arg-type]
+
+        controller._drain_child_group_frames_locked = drain_after_worker_exits  # type: ignore[method-assign]
+        view = controller.cancel()
+        assert view.state == "cancelled"
+        assert child_pid_file.exists()
+        child_pid = int(child_pid_file.read_text())
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("same-group descendant of exited worker survived cancellation")
+    finally:
+        if child_pid is not None:
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if worker.pid is not None:
+            try:
+                os.killpg(worker.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if worker.is_alive():
+            worker.kill()
+        worker.join(timeout=5)
+        receiver.close()
+
+
+@pytest.mark.skipif(not hasattr(os, "killpg"), reason="POSIX process groups required")
+def test_drain_ready_frame_does_not_reap_exited_worker_before_killpg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    worker = context.Process(target=_ready_then_exit_worker, args=(sender,))
+    worker.start()
+    sender.close()
+    controller = RunSessionController()
+    controller._process = worker
+    controller._receiver = receiver
+    controller._state = "running"
+    try:
+        assert wait_connections([worker.sentinel], timeout=10)
+        assert worker._popen is not None
+        assert worker._popen.returncode is None
+
+        discovered = controller._drain_child_group_frames_locked()
+        assert discovered == [worker.pid]
+        assert worker._popen.returncode is None
+
+        real_killpg = os.killpg
+        observed_rc_at_killpg: list[int | None] = []
+
+        def observing_killpg(pgid: int, sig: int) -> None:
+            if pgid == worker.pid:
+                assert worker._popen is not None
+                observed_rc_at_killpg.append(worker._popen.returncode)
+            real_killpg(pgid, sig)
+
+        monkeypatch.setattr(os, "killpg", observing_killpg)
+        view = controller.cancel()
+        assert view.state == "failed"
+        assert observed_rc_at_killpg
+        assert all(rc is None for rc in observed_rc_at_killpg)
+        assert worker._popen.returncode is not None
+    finally:
+        worker.join(timeout=5)
+        receiver.close()
+
+
+@pytest.mark.skipif(not hasattr(os, "killpg"), reason="POSIX process groups required")
+def test_cancel_post_sigkill_drain_stays_bounded_when_frame_producer_persists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    worker = context.Process(target=_exit_immediately)
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+
+    real_killpg = os.killpg
+
+    def safe_killpg(pgid: int, sig: int) -> None:
+        if pgid >= 100_000_000:
+            raise ProcessLookupError(pgid)
+        real_killpg(pgid, sig)
+
+    monkeypatch.setattr(os, "killpg", safe_killpg)
+
+    controller = RunSessionController()
+    controller._process = worker
+    controller._receiver = receiver
+    controller._state = "running"
+    controller._child_group_ids = {100_000_000}
+
+    stop_producer = threading.Event()
+
+    def pump_frames() -> None:
+        idx = 1
+        while not stop_producer.is_set():
+            try:
+                sender.send(json.dumps({"event": "child_group_started", "pgid": 100_000_000 + idx}))
+            except (BrokenPipeError, OSError):
+                break
+            idx += 1
+
+    producer = threading.Thread(target=pump_frames, daemon=True)
+    producer.start()
+    result_box: list[object] = []
+
+    def run_cancel() -> None:
+        result_box.append(controller.cancel())
+
+    cancel_thread = threading.Thread(target=run_cancel, daemon=True)
+    try:
+        assert receiver.poll(2.0)
+        cancel_thread.start()
+        cancel_thread.join(timeout=2.5)
+        if cancel_thread.is_alive():
+            pytest.fail("cancel() hung in unbounded child-group frame drain loop")
+        assert len(result_box) == 1
+        view = result_box[0]
+        assert view.state == "failed"  # type: ignore[attr-defined]
+        assert "cleanup incomplete" in view.message  # type: ignore[attr-defined]
+        assert "drain budget exhausted" in view.message  # type: ignore[attr-defined]
+    finally:
+        stop_producer.set()
+        try:
+            sender.close()
+        except OSError:
+            pass
+        producer.join(timeout=2.0)
+        cancel_thread.join(timeout=2.0)
         receiver.close()

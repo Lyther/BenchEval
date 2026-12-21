@@ -23,6 +23,9 @@ from bencheval.ids import new_run_id
 from bencheval.lifecycle import observe_subprocess_groups, process_group_alive
 from bencheval.redaction import env_secret_values, redact_string
 
+_MAX_DRAIN_FRAMES = 1024
+_POST_EXIT_DRAIN_TIMEOUT_SEC = 0.5
+
 
 class _WorkerTerminated(BaseException):
     """Raised on SIGTERM so bounded child process groups unwind cleanly."""
@@ -77,6 +80,7 @@ class RunSessionController:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._process: multiprocessing.Process | None = None
+        self._process_reaped = False
         self._process_group_id: int | None = None
         self._child_group_ids: set[int] = set()
         self._receiver: Connection | None = None
@@ -89,7 +93,11 @@ class RunSessionController:
     def start(self, request: PlanRequestDTO, *, fingerprint: str) -> RunSessionView:
         with self._lock:
             self._refresh_locked()
-            if self._process is not None and self._process.is_alive():
+            if (
+                self._process is not None
+                and not self._process_already_reaped(self._process)
+                and not self._process_exited_without_reaping(self._process)
+            ):
                 raise BenchEvalError("another run session is already active")
             context = multiprocessing.get_context("spawn")
             receiver, sender = context.Pipe(duplex=False)
@@ -102,6 +110,7 @@ class RunSessionController:
             process.start()
             sender.close()
             self._process = process
+            self._process_reaped = False
             self._process_group_id = None
             self._child_group_ids = set()
             self._receiver = receiver
@@ -139,10 +148,24 @@ class RunSessionController:
         """Use the process sentinel so PGID cleanup happens before waitpid reaps the leader."""
         return bool(wait_connections([process.sentinel], timeout=0))
 
-    def _drain_child_group_frames_locked(self) -> list[int]:
-        """Consume pending worker control frames so late worker/child PGIDs are terminated."""
+    def _process_already_reaped(self, process: multiprocessing.Process) -> bool:
+        """Return True iff waitpid has already reaped ``process`` without polling the OS."""
+        if self._process_reaped:
+            return True
+        popen = getattr(process, "_popen", None)
+        return popen is not None and getattr(popen, "returncode", None) is not None
+
+    def _drain_child_group_frames_locked(
+        self,
+        *,
+        allow_worker_group: bool = True,
+        max_frames: int = _MAX_DRAIN_FRAMES,
+    ) -> list[int]:
+        """Consume bounded pending worker control frames without reaping the worker."""
         discovered: list[int] = []
-        while self._receiver is not None and self._receiver.poll():
+        consumed = 0
+        while self._receiver is not None and consumed < max_frames and self._receiver.poll():
+            consumed += 1
             try:
                 payload = json.loads(self._receiver.recv())
             except (EOFError, OSError, TypeError, ValueError):
@@ -152,13 +175,14 @@ class RunSessionController:
             event = payload.get("event")
             if event == "ready":
                 if (
-                    self._process is not None
+                    allow_worker_group
+                    and self._process is not None
+                    and not self._process_already_reaped(self._process)
                     and self._process.pid is not None
                     and self._process.pid > 0
                 ):
                     self._process_group_id = self._process.pid
-                    if self._process.exitcode is None:
-                        discovered.append(self._process.pid)
+                    discovered.append(self._process.pid)
             elif event == "child_group_started":
                 pgid = payload.get("pgid")
                 if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 0:
@@ -180,12 +204,13 @@ class RunSessionController:
         if (
             group_id is None
             and process is not None
-            and process.is_alive()
+            and not self._process_already_reaped(process)
             and hasattr(os, "killpg")
         ):
             # Before the ready frame is consumed, try the worker PID as its
-            # setsid-created group. A pre-setsid worker has no matching group,
-            # so killpg fails without signalling the console's own group.
+            # setsid-created group while the worker remains unreaped. A
+            # pre-setsid worker has no matching group, so killpg fails without
+            # signalling the console's own group.
             group_id = process.pid
         target_groups: list[int] = []
         if group_id is not None:
@@ -195,6 +220,7 @@ class RunSessionController:
                 target_groups.append(child_pgid)
 
         signalled_groups: list[int] = []
+        worker_group_denied = False
         if hasattr(os, "killpg"):
             for gid in target_groups:
                 try:
@@ -203,12 +229,22 @@ class RunSessionController:
                 except OSError as exc:
                     if not isinstance(exc, ProcessLookupError):
                         cleanup_errors.append(f"SIGTERM {type(exc).__name__}: {exc}")
+                        if group_id is not None and gid == group_id:
+                            worker_group_denied = True
         worker_group_signalled = group_id is not None and group_id in signalled_groups
-        if not worker_group_signalled and process is not None and process.is_alive():
-            process.terminate()
+        if (
+            not worker_group_signalled
+            and process is not None
+            and not self._process_already_reaped(process)
+            and not self._process_exited_without_reaping(process)
+        ):
+            with contextlib.suppress(ProcessLookupError):
+                process.terminate()
 
         def _term_discovered_groups(pgids: list[int]) -> None:
-            nonlocal worker_group_signalled
+            nonlocal group_id, worker_group_denied, worker_group_signalled
+            if group_id is None and self._process_group_id is not None:
+                group_id = self._process_group_id
             if not hasattr(os, "killpg"):
                 return
             for late_pgid in pgids:
@@ -222,15 +258,21 @@ class RunSessionController:
                 except OSError as exc:
                     if not isinstance(exc, ProcessLookupError):
                         cleanup_errors.append(f"SIGTERM {type(exc).__name__}: {exc}")
+                        if group_id is not None and late_pgid == group_id:
+                            worker_group_denied = True
 
         grace_deadline = time.monotonic() + 2
         if signalled_groups or (
-            process is not None and not self._process_exited_without_reaping(process)
+            process is not None
+            and not self._process_already_reaped(process)
+            and not self._process_exited_without_reaping(process)
         ):
             while time.monotonic() < grace_deadline:
                 _term_discovered_groups(self._drain_child_group_frames_locked())
-                worker_alive = process is not None and not self._process_exited_without_reaping(
-                    process
+                worker_alive = (
+                    process is not None
+                    and not self._process_already_reaped(process)
+                    and not self._process_exited_without_reaping(process)
                 )
                 groups_alive = hasattr(os, "killpg") and any(
                     process_group_alive(gid) for gid in signalled_groups
@@ -251,6 +293,8 @@ class RunSessionController:
                     time.sleep(0.05)
 
         for late_pgid in self._drain_child_group_frames_locked():
+            if group_id is None and self._process_group_id is not None:
+                group_id = self._process_group_id
             if late_pgid not in signalled_groups:
                 signalled_groups.append(late_pgid)
                 if group_id is not None and late_pgid == group_id:
@@ -258,8 +302,9 @@ class RunSessionController:
         if hasattr(os, "killpg"):
             if (
                 not worker_group_signalled
+                and not worker_group_denied
                 and process is not None
-                and self._process_group_id is None
+                and not self._process_already_reaped(process)
                 and process.pid is not None
                 and process.pid not in signalled_groups
             ):
@@ -276,22 +321,34 @@ class RunSessionController:
                 except OSError as exc:
                     if not isinstance(exc, ProcessLookupError):
                         cleanup_errors.append(f"SIGKILL {type(exc).__name__}: {exc}")
-        if not worker_group_signalled and process is not None and process.is_alive():
-            process.kill()
+        if (
+            not worker_group_signalled
+            and process is not None
+            and not self._process_already_reaped(process)
+            and not self._process_exited_without_reaping(process)
+        ):
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
         if process is not None:
             process.join(timeout=2)
             if process.is_alive():
                 cleanup_errors.append("worker process remained alive after SIGKILL")
+            else:
+                self._process_reaped = True
         worker_pid = process.pid if process is not None else None
+        worker_reaped = process is None or self._process_already_reaped(process)
         if hasattr(os, "killpg"):
+            post_exit_deadline = time.monotonic() + _POST_EXIT_DRAIN_TIMEOUT_SEC
             while True:
+                drained_groups = self._drain_child_group_frames_locked(
+                    allow_worker_group=not worker_reaped,
+                    max_frames=_MAX_DRAIN_FRAMES,
+                )
                 post_exit_groups = [
                     gid
-                    for gid in self._drain_child_group_frames_locked()
-                    if gid not in signalled_groups and gid != worker_pid
+                    for gid in drained_groups
+                    if gid not in signalled_groups and (not worker_reaped or gid != worker_pid)
                 ]
-                if not post_exit_groups:
-                    break
                 for gid in post_exit_groups:
                     signalled_groups.append(gid)
                     try:
@@ -299,12 +356,20 @@ class RunSessionController:
                     except OSError as exc:
                         if not isinstance(exc, ProcessLookupError):
                             cleanup_errors.append(f"SIGKILL {type(exc).__name__}: {exc}")
+                if not drained_groups:
+                    break
+                if time.monotonic() >= post_exit_deadline:
+                    if self._receiver is not None and self._receiver.poll():
+                        cleanup_errors.append("post-SIGKILL child-group drain budget exhausted")
+                    break
         self._process_group_id = None
         self._child_group_ids.clear()
         return "; ".join(cleanup_errors) or None
 
     def _refresh_locked(self) -> None:
-        while self._receiver is not None and self._receiver.poll():
+        consumed = 0
+        while self._receiver is not None and consumed < _MAX_DRAIN_FRAMES and self._receiver.poll():
+            consumed += 1
             try:
                 payload = json.loads(self._receiver.recv())
                 if not isinstance(payload, dict):
@@ -354,6 +419,8 @@ class RunSessionController:
                 cleanup_error = self._stop_owned_process_locked(self._process)
             else:
                 self._process.join(timeout=0)
+                if self._process_already_reaped(self._process):
+                    self._process_reaped = True
             if self._state == "running":
                 self._state = "failed"
                 self._message = "Run process exited without a result; inspect durable artifacts"
