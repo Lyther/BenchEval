@@ -3,7 +3,10 @@
 SUBSTITUTE_JUSTIFICATION
 - substitute: ``_group_with_term_resistant_child``,
   ``_leader_exits_with_term_resistant_child``,
-  ``_terminal_worker_with_term_resistant_child``, a deliberately closed Pipe, manually injected
+  ``_terminal_worker_with_term_resistant_child``,
+  ``_late_child_session_after_drain_worker``,
+  ``_pre_setsid_delayed_ready_worker``, a drain-barrier hook on
+  ``_drain_child_group_frames_locked``, a deliberately closed Pipe, manually injected
   JSON result frames, and a monkeypatched ``os.killpg`` ``PermissionError``
 - replaces: the charged ``_run_worker`` process/pipe boundary, including a harness child that
   ignores SIGTERM, a worker that exits before its result frame, and a malformed result frame
@@ -103,6 +106,70 @@ def _terminal_worker_with_term_resistant_child(
 
 def _exit_immediately() -> None:
     return
+
+
+def _late_child_session_after_drain_worker(
+    release_file: str,
+    child_pid_file: str,
+    sent_file: str,
+    sender,
+) -> None:
+    os.setsid()
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    sender.send(json.dumps({"event": "ready"}))
+    deadline = time.monotonic() + 10
+    while not Path(release_file).exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    if not Path(release_file).exists():
+        return
+    child = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import os,signal,time,pathlib;"
+                "signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+                f"pathlib.Path({child_pid_file!r}).write_text(str(os.getpid()));"
+                "time.sleep(60)"
+            ),
+        ],
+        start_new_session=True,
+    )
+    child_deadline = time.monotonic() + 5
+    while not Path(child_pid_file).exists() and time.monotonic() < child_deadline:
+        time.sleep(0.01)
+    sender.send(json.dumps({"event": "child_group_started", "pgid": child.pid}))
+    Path(sent_file).write_text(str(child.pid))
+    time.sleep(60)
+
+
+def _pre_setsid_delayed_ready_worker(
+    started_file: str,
+    child_pid_file: str,
+    sender,
+) -> None:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    Path(started_file).write_text(str(os.getpid()))
+    time.sleep(0.15)
+    os.setsid()
+    subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import os,signal,time,pathlib;"
+                "signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+                f"pathlib.Path({child_pid_file!r}).write_text(str(os.getpid()));"
+                "time.sleep(60)"
+            ),
+        ],
+        start_new_session=False,
+    )
+    child_deadline = time.monotonic() + 5
+    while not Path(child_pid_file).exists() and time.monotonic() < child_deadline:
+        time.sleep(0.01)
+    sender.send(json.dumps({"event": "ready"}))
+    time.sleep(60)
 
 
 @pytest.mark.skipif(not hasattr(os, "killpg"), reason="POSIX process groups required")
@@ -317,3 +384,129 @@ def test_snapshot_rejects_malformed_success_frame(frame: dict[str, object]) -> N
     assert view.state == "failed"
     assert "without a result" in view.message
     assert controller._receiver is None
+
+
+@pytest.mark.skipif(not hasattr(os, "killpg"), reason="POSIX process groups required")
+def test_cancel_kills_late_child_session_spawned_after_grace_drain(tmp_path: Path) -> None:
+    release_file = tmp_path / "release"
+    child_pid_file = tmp_path / "late-child.pid"
+    sent_file = tmp_path / "frame-sent"
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    worker = context.Process(
+        target=_late_child_session_after_drain_worker,
+        args=(str(release_file), str(child_pid_file), str(sent_file), sender),
+    )
+    worker.start()
+    sender.close()
+    controller = RunSessionController()
+    controller._process = worker
+    controller._receiver = receiver
+    controller._state = "running"
+    child_pid: int | None = None
+    try:
+        ready_deadline = time.monotonic() + 10
+        while controller._process_group_id is None and time.monotonic() < ready_deadline:
+            controller.snapshot()
+            time.sleep(0.01)
+        assert controller._process_group_id == worker.pid
+
+        cancel_started = time.monotonic()
+        orig_drain = controller._drain_child_group_frames_locked
+        triggered = False
+
+        def drain_with_late_spawn() -> list[int]:
+            nonlocal triggered
+            result = orig_drain()
+            if not triggered and time.monotonic() - cancel_started >= 2.0 and worker.is_alive():
+                triggered = True
+                release_file.write_text("go")
+                wait_sent = time.monotonic() + 2.0
+                while not sent_file.exists() and time.monotonic() < wait_sent:
+                    time.sleep(0.01)
+            return result
+
+        controller._drain_child_group_frames_locked = drain_with_late_spawn  # type: ignore[method-assign]
+        view = controller.cancel()
+        assert view.state == "cancelled"
+        assert triggered
+        assert sent_file.exists()
+        child_pid = int(child_pid_file.read_text())
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("late child session spawned after pre-SIGKILL drain survived cancellation")
+    finally:
+        if child_pid is not None:
+            try:
+                os.killpg(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if worker.is_alive():
+            try:
+                os.killpg(worker.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                worker.kill()
+        worker.join(timeout=5)
+        receiver.close()
+
+
+@pytest.mark.skipif(not hasattr(os, "killpg"), reason="POSIX process groups required")
+def test_cancel_kills_pre_setsid_worker_group_after_delayed_ready(tmp_path: Path) -> None:
+    started_file = tmp_path / "started.pid"
+    child_pid_file = tmp_path / "same-group-child.pid"
+    context = multiprocessing.get_context("spawn")
+    receiver, sender = context.Pipe(duplex=False)
+    worker = context.Process(
+        target=_pre_setsid_delayed_ready_worker,
+        args=(str(started_file), str(child_pid_file), sender),
+    )
+    worker.start()
+    sender.close()
+    controller = RunSessionController()
+    controller._process = worker
+    controller._receiver = receiver
+    controller._state = "running"
+    child_pid: int | None = None
+    try:
+        start_deadline = time.monotonic() + 10
+        while not started_file.exists() and time.monotonic() < start_deadline:
+            time.sleep(0.005)
+        assert started_file.exists()
+        assert controller._process_group_id is None
+
+        view = controller.cancel()
+        assert view.state == "cancelled"
+        assert child_pid_file.exists()
+        child_pid = int(child_pid_file.read_text())
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("same-group descendant of pre-setsid worker survived cancellation")
+    finally:
+        if child_pid is not None:
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if worker.pid is not None:
+            try:
+                os.killpg(worker.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if worker.is_alive():
+            worker.kill()
+        worker.join(timeout=5)
+        receiver.close()

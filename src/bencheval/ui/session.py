@@ -140,7 +140,7 @@ class RunSessionController:
         return bool(wait_connections([process.sentinel], timeout=0))
 
     def _drain_child_group_frames_locked(self) -> list[int]:
-        """Consume pending worker control frames so late child PGIDs are also terminated."""
+        """Consume pending worker control frames so late worker/child PGIDs are terminated."""
         discovered: list[int] = []
         while self._receiver is not None and self._receiver.poll():
             try:
@@ -151,8 +151,14 @@ class RunSessionController:
                 continue
             event = payload.get("event")
             if event == "ready":
-                if self._process is not None:
+                if (
+                    self._process is not None
+                    and self._process.pid is not None
+                    and self._process.pid > 0
+                ):
                     self._process_group_id = self._process.pid
+                    if self._process.exitcode is None:
+                        discovered.append(self._process.pid)
             elif event == "child_group_started":
                 pgid = payload.get("pgid")
                 if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 0:
@@ -168,6 +174,7 @@ class RunSessionController:
         self,
         process: multiprocessing.Process | None,
     ) -> str | None:
+        self._drain_child_group_frames_locked()
         group_id = self._process_group_id
         cleanup_errors: list[str] = []
         if (
@@ -199,40 +206,99 @@ class RunSessionController:
         worker_group_signalled = group_id is not None and group_id in signalled_groups
         if not worker_group_signalled and process is not None and process.is_alive():
             process.terminate()
+
+        def _term_discovered_groups(pgids: list[int]) -> None:
+            nonlocal worker_group_signalled
+            if not hasattr(os, "killpg"):
+                return
+            for late_pgid in pgids:
+                if late_pgid in signalled_groups:
+                    continue
+                try:
+                    os.killpg(late_pgid, signal.SIGTERM)
+                    signalled_groups.append(late_pgid)
+                    if group_id is not None and late_pgid == group_id:
+                        worker_group_signalled = True
+                except OSError as exc:
+                    if not isinstance(exc, ProcessLookupError):
+                        cleanup_errors.append(f"SIGTERM {type(exc).__name__}: {exc}")
+
         grace_deadline = time.monotonic() + 2
-        if signalled_groups:
-            if process is not None:
-                # Waiting on the sentinel observes exit without waitpid. Keep
-                # the leader unreaped so its PID/PGID cannot be reused before
-                # the final group signal.
-                wait_connections([process.sentinel], timeout=2)
+        if signalled_groups or (
+            process is not None and not self._process_exited_without_reaping(process)
+        ):
             while time.monotonic() < grace_deadline:
-                for late_pgid in self._drain_child_group_frames_locked():
-                    if late_pgid not in signalled_groups and hasattr(os, "killpg"):
-                        try:
-                            os.killpg(late_pgid, signal.SIGTERM)
-                            signalled_groups.append(late_pgid)
-                        except OSError as exc:
-                            if not isinstance(exc, ProcessLookupError):
-                                cleanup_errors.append(f"SIGTERM {type(exc).__name__}: {exc}")
-                if not any(process_group_alive(gid) for gid in signalled_groups):
-                    break
-                time.sleep(0.05)
-        elif process is not None:
-            process.join(timeout=2)
+                _term_discovered_groups(self._drain_child_group_frames_locked())
+                worker_alive = process is not None and not self._process_exited_without_reaping(
+                    process
+                )
+                groups_alive = hasattr(os, "killpg") and any(
+                    process_group_alive(gid) for gid in signalled_groups
+                )
+                if not worker_alive and not groups_alive:
+                    late_after_exit = self._drain_child_group_frames_locked()
+                    if not late_after_exit:
+                        break
+                    _term_discovered_groups(late_after_exit)
+                    continue
+                if process is not None and worker_alive:
+                    remaining = max(0.0, min(0.05, grace_deadline - time.monotonic()))
+                    # Waiting on the sentinel observes exit without waitpid. Keep
+                    # the leader unreaped so its PID/PGID cannot be reused before
+                    # the final group signal.
+                    wait_connections([process.sentinel], timeout=remaining)
+                else:
+                    time.sleep(0.05)
+
         for late_pgid in self._drain_child_group_frames_locked():
             if late_pgid not in signalled_groups:
                 signalled_groups.append(late_pgid)
-        for gid in signalled_groups:
-            try:
-                os.killpg(gid, signal.SIGKILL)
-            except OSError as exc:
-                if not isinstance(exc, ProcessLookupError):
-                    cleanup_errors.append(f"SIGKILL {type(exc).__name__}: {exc}")
+                if group_id is not None and late_pgid == group_id:
+                    worker_group_signalled = True
+        if hasattr(os, "killpg"):
+            if (
+                not worker_group_signalled
+                and process is not None
+                and self._process_group_id is None
+                and process.pid is not None
+                and process.pid not in signalled_groups
+            ):
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    signalled_groups.append(process.pid)
+                    worker_group_signalled = True
+                except OSError as exc:
+                    if not isinstance(exc, ProcessLookupError):
+                        cleanup_errors.append(f"SIGKILL {type(exc).__name__}: {exc}")
+            for gid in signalled_groups:
+                try:
+                    os.killpg(gid, signal.SIGKILL)
+                except OSError as exc:
+                    if not isinstance(exc, ProcessLookupError):
+                        cleanup_errors.append(f"SIGKILL {type(exc).__name__}: {exc}")
         if not worker_group_signalled and process is not None and process.is_alive():
             process.kill()
         if process is not None:
             process.join(timeout=2)
+            if process.is_alive():
+                cleanup_errors.append("worker process remained alive after SIGKILL")
+        worker_pid = process.pid if process is not None else None
+        if hasattr(os, "killpg"):
+            while True:
+                post_exit_groups = [
+                    gid
+                    for gid in self._drain_child_group_frames_locked()
+                    if gid not in signalled_groups and gid != worker_pid
+                ]
+                if not post_exit_groups:
+                    break
+                for gid in post_exit_groups:
+                    signalled_groups.append(gid)
+                    try:
+                        os.killpg(gid, signal.SIGKILL)
+                    except OSError as exc:
+                        if not isinstance(exc, ProcessLookupError):
+                            cleanup_errors.append(f"SIGKILL {type(exc).__name__}: {exc}")
         self._process_group_id = None
         self._child_group_ids.clear()
         return "; ".join(cleanup_errors) or None
