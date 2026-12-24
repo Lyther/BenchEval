@@ -24,13 +24,11 @@ SUBSTITUTE_JUSTIFICATION
 
 from __future__ import annotations
 
-import fcntl
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -370,14 +368,6 @@ def test_shared_eligible_instances_intersects_eligible_only(tmp_path: Path) -> N
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PILOT_SCRIPT = _REPO_ROOT / "scripts" / "run-live-pilot-matrix.sh"
-_PILOT_GLOBS = (
-    "tb-claude-code-*",
-    "tb-codex-cli-*",
-    "bfcl-smoke5-*",
-    "swe-smoke10-*",
-    "tb-runtime-*",
-)
-_RESULTS_SUBDIRS = ("evidence", "raw", "reports", "bundles", "preflight", "compare")
 
 _FAKE_RUN_PY = '''\
 """Emulated `bencheval run` for the H3 regression test (see SUBSTITUTE_JUSTIFICATION)."""
@@ -548,12 +538,19 @@ def _write_shim_dir(shim_dir: Path, *, real_uv: str) -> None:
     shim_dir.mkdir(parents=True, exist_ok=True)
     fake_run = shim_dir / "fake_bencheval_run.py"
     fake_run.write_text(_FAKE_RUN_PY, encoding="utf-8")
+    bencheval_bin = Path(sys.executable).with_name("bencheval")
     stubs = {
         "uv": f"""#!/usr/bin/env bash
 set -euo pipefail
 if [[ ${{1:-}} == "run" && ${{2:-}} == "--no-sync" && \\
     ${{3:-}} == "bencheval" && ${{4:-}} == "run" ]]; then
   exec "{sys.executable}" "{fake_run}" "${{@:5}}"
+fi
+if [[ ${{1:-}} == "run" && ${{2:-}} == "--no-sync" && ${{3:-}} == "bencheval" ]]; then
+  exec "{bencheval_bin}" "${{@:4}}"
+fi
+if [[ ${{1:-}} == "run" && ${{2:-}} == "--no-sync" && ${{3:-}} == "python" ]]; then
+  exec "{sys.executable}" "${{@:4}}"
 fi
 exec "{real_uv}" "$@"
 """,
@@ -582,51 +579,44 @@ exit 0
         path.chmod(0o755)
 
 
-def _pilot_artifacts() -> set[Path]:
-    found: set[Path] = set()
-    for sub in _RESULTS_SUBDIRS:
-        for pattern in _PILOT_GLOBS:
-            found.update((_REPO_ROOT / "results" / sub).glob(pattern))
-    return found
-
-
 @pytest.fixture
 def pilot_workspace(tmp_path: Path) -> Path:
-    # These tests run the real pilot script against the repository-global
-    # results/ tree; serialize across concurrent pytest processes with an
-    # interprocess lock so same-second pilot stamps cannot collide. The lock
-    # lives outside the checkout — it is coordination, never repository content.
-    lock_path = Path(tempfile.gettempdir()) / "bencheval-pilot-test.lock"
-    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
-    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    # Run the real pilot script inside an exclusive temporary workspace so
+    # test execution and teardown never touch repository-global results/.
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    if _PILOT_SCRIPT.is_file():
+        (workspace / "scripts").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(_PILOT_SCRIPT, workspace / "scripts" / "run-live-pilot-matrix.sh")
+        write_preflight = _REPO_ROOT / "scripts" / "write_preflight.py"
+        if write_preflight.is_file():
+            shutil.copyfile(write_preflight, workspace / "scripts" / "write_preflight.py")
+    config_src = _REPO_ROOT / "config"
+    if config_src.is_dir():
+        shutil.copytree(config_src, workspace / "config")
+
+    shim_dir = tmp_path / "shim"
+    real_uv = shutil.which("uv") or "uv"
+    _write_shim_dir(shim_dir, real_uv=real_uv)
     try:
-        before = _pilot_artifacts()
-        shim_dir = tmp_path / "shim"
-        real_uv = shutil.which("uv")
-        assert real_uv, "uv must be on PATH to run the pilot regression test"
-        _write_shim_dir(shim_dir, real_uv=real_uv)
         yield shim_dir
-        for path in _pilot_artifacts() - before:
-            if path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
     finally:
-        fcntl.flock(lock_fd, fcntl.LOCK_UN)
-        os.close(lock_fd)
+        shutil.rmtree(workspace, ignore_errors=True)
 
 
 def _run_pilot(shim_dir: Path, *, scenario: str) -> subprocess.CompletedProcess[str]:
+    workspace = shim_dir.parent / "workspace"
     env = {
         **os.environ,
         "PATH": f"{shim_dir}:/usr/bin:/bin",
+        "BENCHEVAL_HOME": str(workspace),
         "BENCHEVAL_PILOT_MODEL": "kimi-k2.7-code",
         "BYTELLM_API_KEY": "bencheval-h3-test-dummy-key",
         "BENCHEVAL_FAKE_RUN_SCENARIO": scenario,
     }
     return subprocess.run(
-        ["bash", str(_PILOT_SCRIPT)],
-        cwd=_REPO_ROOT,
+        ["bash", str(workspace / "scripts" / "run-live-pilot-matrix.sh")],
+        cwd=workspace,
         capture_output=True,
         text=True,
         check=False,
@@ -653,7 +643,8 @@ def test_pilot_accepts_qualified_native_evidence(pilot_workspace: Path) -> None:
     stamp_match = re.search(r"stamp=([0-9TZ]+)", combined, flags=re.IGNORECASE)
     assert stamp_match is not None, combined
     stamp = stamp_match.group(1)
-    evidence_path = _REPO_ROOT / "results" / "evidence" / f"tb-claude-code-{stamp}.jsonl"
+    workspace = pilot_workspace.parent / "workspace"
+    evidence_path = workspace / "results" / "evidence" / f"tb-claude-code-{stamp}.jsonl"
     rows = read_evidence_jsonl(evidence_path)
     assert rows
     assert all(row.interpretation_label == "adapter_smoke" for row in rows)

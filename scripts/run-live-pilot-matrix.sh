@@ -161,7 +161,39 @@ start_anthropic_role_shim() {
 preflight() {
   local out="$1"
   shift
-  uv run --no-sync python "${SCRIPT_DIR}/write_preflight.py" --output "${out}" "$@"
+  local preflight_dir
+  preflight_dir="$(dirname -- "${out}")"
+  mkdir -p -- "${preflight_dir}"
+  local stem
+  stem="$(basename -- "${out}" .json)"
+  local owned_out=""
+  local tmp_token=""
+  local candidate=""
+  for _ in 1 2 3 4 5; do
+    if ! tmp_token="$(mktemp "${preflight_dir}/.${stem}.XXXXXX")"; then
+      break
+    fi
+    candidate="${preflight_dir}/${stem}-${tmp_token##*.}.json"
+    rm -f -- "${tmp_token:?}"
+    if (
+      set -C
+      : >"${candidate}"
+    ) 2>/dev/null; then
+      owned_out="${candidate}"
+      break
+    fi
+  done
+  if [[ -z ${owned_out} ]]; then
+    printf 'error: failed to allocate preflight receipt path under %s\n' "${preflight_dir}" >&2
+    FAILED=$((FAILED + 1))
+    return 1
+  fi
+  if ! uv run --no-sync python "${SCRIPT_DIR}/write_preflight.py" --output "${owned_out}" "$@" || [[ ! -s ${owned_out} ]]; then
+    rm -f -- "${owned_out:?}"
+    printf 'error: failed to persist negative preflight evidence to %s\n' "${owned_out}" >&2
+    FAILED=$((FAILED + 1))
+    return 1
+  fi
   BLOCKED=$((BLOCKED + 1))
 }
 

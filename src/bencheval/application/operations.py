@@ -47,6 +47,7 @@ from bencheval.benchmark_registry import (
     execution_support_label,
     load_benchmark_catalog,
 )
+from bencheval.config_cache import clear_config_loader_caches
 from bencheval.control_plane_executor import diagnostic_capable_benchmark, execute_control_plane_run
 from bencheval.doctor import run_doctor, run_native_doctor, run_pilot_doctor, run_plan_doctor
 from bencheval.domain import RunPlan
@@ -130,7 +131,7 @@ from bencheval.score_summary import (
     require_per_instance_comparison_unit,
     summarize_native_scores,
 )
-from bencheval.stats import aggregate_pass_hat_k
+from bencheval.stats import aggregate_pass_hat_k, attempt_launch_key
 from bencheval.swebench_adapter import SWEBENCH_ADAPTER_ID, default_swebench_process_runner
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -181,28 +182,61 @@ def _build_operational_summary(
 ) -> OperationalSummaryDTO | None:
     if not records:
         return None
-    pop = (
-        prepared
-        if prepared is not None
-        else prepare_evidence_population(records, scope_by_config=True, allow_conflicts=True)
+    pop = prepare_evidence_population(
+        prepared if prepared is not None else records,
+        scope_by_config=True,
+        allow_conflicts=True,
     )
+    if pop.conflicts:
+        conflict_buckets: dict[str, list[EvidenceRecord]] = {}
+        conflict_count = 0
+        for row in pop.raw_records:
+            if extract_record_diagnostics(row).dual_outcome_conflict is None:
+                continue
+            bucket = conflict_buckets.setdefault(
+                attempt_launch_key(row, scope_by_config=True),
+                [],
+            )
+            if not any(row == seen for seen in bucket):
+                bucket.append(row)
+                conflict_count += 1
+        return OperationalSummaryDTO(
+            pass_count=None,
+            eligible_count=None,
+            invalid_count=None,
+            pass_unit_label="items",
+            attempt_conflict_tasks=pop.conflicts,
+            dual_outcome_conflict_count=conflict_count,
+            total_latency_sec=None,
+            phase_timings_sec={},
+            pass_hat_k={},
+            total_tokens=0,
+            unattributed_tokens=0,
+            estimated_cost_usd=None,
+            estimated_cost_basis="conflict_suppressed",
+            pricing_version=None,
+        )
     deduped = list(pop.records)
     eligible = list(pop.eligible_records)
     conflict_count = sum(
         1 for row in deduped if extract_record_diagnostics(row).dual_outcome_conflict is not None
     )
     est = estimate_records_cost(deduped, pricing_sheet)
-    if pop.conflicts:
-        pass_hat: dict[int, float] = {}
-    else:
-        pass_hat = {
-            k: round(val, 6)
-            for k, (val, _) in sorted(aggregate_pass_hat_k(deduped, prepared=pop).items())
-        }
+    pass_hat = {
+        k: round(val, 6)
+        for k, (val, _) in sorted(aggregate_pass_hat_k(deduped, prepared=pop).items())
+    }
+    unit_label: Literal["items", "all_correct_categories", "whole_slices"] = (
+        "all_correct_categories"
+        if pop.all_bfcl_category
+        else ("whole_slices" if pop.all_aggregate_slice else "items")
+    )
     return OperationalSummaryDTO(
         pass_count=sum(1 for row in eligible if row.primary_pass),
         eligible_count=len(eligible),
         invalid_count=len(deduped) - len(eligible),
+        pass_unit_label=unit_label,
+        attempt_conflict_tasks=(),
         dual_outcome_conflict_count=conflict_count,
         total_latency_sec=round(sum(row.latency_sec for row in deduped), 3),
         phase_timings_sec=aggregate_phase_timings(deduped),
@@ -574,6 +608,7 @@ class OperatorOperations:
     """Small application facade; it owns composition, never benchmark semantics."""
 
     def catalog(self) -> CatalogSnapshotDTO:
+        clear_config_loader_caches()
         benchmarks = load_benchmark_catalog().benchmarks
         items: list[CatalogItemDTO] = []
         for entry in benchmarks:
@@ -685,10 +720,13 @@ class OperatorOperations:
             next_cursor = base64.urlsafe_b64encode(payload.encode()).decode()
         return CatalogPageDTO(items=page, source_revision=source, next_cursor=next_cursor)
 
-    def plan(self, request: PlanRequestDTO) -> PlanPreviewDTO:
-        benchmark, plan = self._resolve_plan(request)
+    def _build_plan_preview(
+        self,
+        request: PlanRequestDTO,
+        benchmark: BenchmarkEntry,
+        plan: RunPlan,
+    ) -> PlanPreviewDTO:
         fingerprint = _plan_fingerprint(plan, request)
-        executable = benchmark.executable
         return PlanPreviewDTO(
             request=request,
             fingerprint=fingerprint,
@@ -696,9 +734,7 @@ class OperatorOperations:
             adapter_id=plan.adapter_id,
             harness_kind=plan.harness_kind,
             backend=("inspect" if plan.harness_kind == "inspect-evals" else plan.harness_kind),
-            execution_profile=load_benchmark_catalog()
-            .by_id_or_alias(plan.benchmark_id)
-            .recommended_profile,
+            execution_profile=benchmark.recommended_profile,
             instance_count=len(plan.instances),
             runtime_id=plan.runtime_id,
             agent_id=plan.agent_id,
@@ -709,9 +745,14 @@ class OperatorOperations:
             max_completion_tokens=plan.max_completion_tokens,
             network_policy=plan.network_policy,
             diagnostic=plan.diagnostic,
-            executable=executable,
+            executable=benchmark.executable,
             caveats=plan.caveats,
         )
+
+    def plan(self, request: PlanRequestDTO) -> PlanPreviewDTO:
+        clear_config_loader_caches()
+        benchmark, plan = self._resolve_plan(request)
+        return self._build_plan_preview(request, benchmark, plan)
 
     def _resolve_plan(self, request: PlanRequestDTO) -> tuple[BenchmarkEntry, RunPlan]:
         """The admission/diagnostic gates and the planner, shared by plan and preflight."""
@@ -760,6 +801,7 @@ class OperatorOperations:
 
     def preflight(self, request: PlanRequestDTO) -> DoctorViewDTO:
         """Preflight exactly the plan `plan` resolves for this request."""
+        clear_config_loader_caches()
         _, plan = self._resolve_plan(request)
         report = run_plan_doctor(plan)
         return DoctorViewDTO(
@@ -810,7 +852,9 @@ class OperatorOperations:
         expected_fingerprint: str,
         run_id: str | None = None,
     ) -> RunExecutionDTO:
-        preview = self.plan(request)
+        clear_config_loader_caches()
+        benchmark, plan = self._resolve_plan(request)
+        preview = self._build_plan_preview(request, benchmark, plan)
         if preview.fingerprint != expected_fingerprint:
             raise BenchEvalError("run plan changed; refresh and confirm the new plan")
         if not preview.executable and not request.diagnostic:
@@ -833,15 +877,6 @@ class OperatorOperations:
             symlink = _symlink_component(path)
             if symlink is not None:
                 raise BenchEvalError(f"{role} contains a symlink component: {symlink}")
-        plan = plan_control_plane(
-            benchmark_id=request.benchmark_id,
-            slice_id=request.slice_id,
-            runtime_id=request.runtime_id,
-            agent_id=request.agent_id,
-            provider_id=request.provider_id,
-            model_id=request.model_id,
-            diagnostic=request.diagnostic,
-        )
         summary = execute_control_plane_run(
             plan=plan,
             output_path=output,

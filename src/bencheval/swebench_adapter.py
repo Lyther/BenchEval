@@ -1984,7 +1984,7 @@ def _run_generation_then_eval(
     instance_fd: int,
     repo_root: Path,
     runner: SwebenchProcessRunner,
-    wall: int,
+    wall: int | float,
     harness_version: str | None,
     run_id: str,
     materialize_inputs: bool,

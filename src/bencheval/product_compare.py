@@ -24,6 +24,7 @@ from bencheval.pricing import (
     load_default_pricing,
 )
 from bencheval.provenance_gates import (
+    configured_wall_budget_validity_reasons,
     is_captured_axis,
     is_captured_harness_version,
     is_provisional_benchmark_version,
@@ -330,6 +331,12 @@ def assess_product_comparison_validity(
     ):
         reasons.append("judge_model_id must be present and identical when a judge is used")
 
+    wall_reasons, wall_caveats = configured_wall_budget_validity_reasons(
+        deduped_baseline,
+        deduped_current,
+    )
+    reasons.extend(wall_reasons)
+
     if any(r.interpretation_label == "diagnostic" for r in combined):
         reasons.append("diagnostic interpretation_label rows cannot qualify a product comparison")
 
@@ -461,6 +468,7 @@ def assess_product_comparison_validity(
     )
     if contamination:
         caveats.append("contaminated_or_legacy")
+    caveats.extend(wall_caveats)
 
     valid = len(reasons) == 0
     if contamination and valid:

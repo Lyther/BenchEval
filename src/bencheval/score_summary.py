@@ -1017,13 +1017,16 @@ def summarize_native_scores(
     prepared: PreparedEvidencePopulation | None = None,
 ) -> tuple[RunNativeScoreSummary, ...]:
     """Summarize native scores per distinct ``(run_id, config)`` without pooling runs."""
-    if prepared is None:
-        if not records:
-            return ()
-        prepared = prepare_evidence_population(records, scope_by_config=True)
-    elif not prepared.records:
+    if prepared is None and not records:
         return ()
-    return tuple(_summarize_group(group) for _, group in prepared.groups)
+    pop = prepare_evidence_population(
+        prepared if prepared is not None else records,
+        scope_by_config=True,
+        allow_conflicts=False,
+    )
+    if not pop.records:
+        return ()
+    return tuple(_summarize_group(group) for _, group in pop.groups)
 
 
 def _unit_display(unit: ScoreUnit) -> str:
@@ -2088,15 +2091,18 @@ def extract_run_protocol_snapshots(
     prepared: PreparedEvidencePopulation | None = None,
 ) -> tuple[RunProtocolSnapshot, ...]:
     """Extract safe, non-secret protocol field snapshots per distinct ``(run_id, config)``."""
-    if prepared is None:
-        if not records:
-            return ()
-        prepared = prepare_evidence_population(records, scope_by_config=True)
-    elif not prepared.records:
+    if prepared is None and not records:
+        return ()
+    pop = prepare_evidence_population(
+        prepared if prepared is not None else records,
+        scope_by_config=True,
+        allow_conflicts=False,
+    )
+    if not pop.records:
         return ()
 
     snapshots: list[RunProtocolSnapshot] = []
-    for _, group in prepared.groups:
+    for _, group in pop.groups:
         first = group[0]
         raw_cap = _uniform_meta(group, "hle_requested_max_completion_tokens")
         cap_val = _parse_int_or_none(raw_cap)
@@ -2289,10 +2295,10 @@ def build_four_field_disclosure(
     snapshots: Sequence[RunProtocolSnapshot] | None = None,
 ) -> FourFieldDisclosure:
     """Build structured four-field disclosure (ADR-SV-05) with explicit unknowns."""
-    pop = (
-        prepared
-        if prepared is not None
-        else prepare_evidence_population(records, scope_by_config=True)
+    pop = prepare_evidence_population(
+        prepared if prepared is not None else records,
+        scope_by_config=True,
+        allow_conflicts=False,
     )
     records = pop.records
     resolved_summaries = (
@@ -2494,10 +2500,10 @@ def render_protocol_and_disclosure_markdown(
     prepared: PreparedEvidencePopulation | None = None,
 ) -> list[str]:
     """Render protocol settings (or two-run field diff) and 4-field disclosure."""
-    pop = (
-        prepared
-        if prepared is not None
-        else prepare_evidence_population(records, scope_by_config=True)
+    pop = prepare_evidence_population(
+        prepared if prepared is not None else records,
+        scope_by_config=True,
+        allow_conflicts=False,
     )
     snapshots = extract_run_protocol_snapshots(pop.records, prepared=pop)
     if not snapshots:

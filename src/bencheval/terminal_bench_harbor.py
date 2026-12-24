@@ -1462,6 +1462,8 @@ def run_harbor_dataset_instance(
             if isinstance(e, AdapterFailureError):
                 if retained_rel is not None:
                     e.adapter_metadata["harbor_official_result"] = retained_rel
+                    if retained_rel not in e.artifact_paths:
+                        e.artifact_paths = (*e.artifact_paths, retained_rel)
                 raise
             timeout_metadata = {
                 "harbor_command": _sanitized_command_for_metadata(command),
@@ -1474,6 +1476,7 @@ def run_harbor_dataset_instance(
                 failure_label="runtime_budget_exceeded",
                 latency_sec=elapsed,
                 adapter_metadata=timeout_metadata,
+                artifact_paths=(retained_rel,) if retained_rel is not None else (),
             ) from e
         except OSError as e:
             elapsed = time.monotonic() - start

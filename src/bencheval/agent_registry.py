@@ -116,8 +116,27 @@ def load_agent_profile(path: Path | str) -> AgentProfile:
         raise BenchEvalError(f"{p.name}: {e}") from e
 
 
+def _dir_yaml_signature(d: Path) -> tuple[tuple[str, int, int], ...]:
+    if not d.is_dir():
+        return ()
+    sig: list[tuple[str, int, int]] = []
+    for entry in sorted(d.iterdir()):
+        if not entry.is_file() or entry.suffix.lower() not in (".yaml", ".yml"):
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        sig.append((entry.name, st.st_mtime_ns, st.st_size))
+    return tuple(sig)
+
+
 @lru_cache(maxsize=4)
-def _load_agent_catalog_cached(dir_path_str: str) -> AgentCatalog:
+def _load_agent_catalog_cached(
+    dir_path_str: str,
+    entries_sig: tuple[tuple[str, int, int], ...],
+) -> AgentCatalog:
+    del entries_sig
     d = Path(dir_path_str)
     if not d.is_dir():
         raise BenchEvalError(f"agent profiles directory not found: {d}")
@@ -142,8 +161,8 @@ def clear_agent_catalog_cache() -> None:
 
 
 def load_agent_catalog(dir_path: Path | str | None = None) -> AgentCatalog:
-    d = Path(dir_path) if dir_path is not None else default_agents_dir()
-    return _load_agent_catalog_cached(str(d.resolve()))
+    d = (Path(dir_path) if dir_path is not None else default_agents_dir()).resolve()
+    return _load_agent_catalog_cached(str(d), _dir_yaml_signature(d))
 
 
 def resolve_launchable_agent(

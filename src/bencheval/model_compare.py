@@ -15,6 +15,7 @@ from bencheval.evidence import (
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.provenance_gates import (
+    configured_wall_budget_validity_reasons,
     is_captured_axis,
     is_captured_harness_version,
     is_provisional_benchmark_version,
@@ -144,9 +145,15 @@ def is_model_comparison_evidence(
         r.benchmark_id and r.slice_id and r.adapter_id and r.model_id for r in baseline + current
     ):
         return False
+    if any(r.runtime_id and r.agent_id for r in baseline + current):
+        return False
     runtimes_b = {r.runtime_id for r in baseline}
     runtimes_c = {r.runtime_id for r in current}
     if len(runtimes_b) != 1 or len(runtimes_c) != 1 or runtimes_b != runtimes_c:
+        return False
+    agents_b = {r.agent_id for r in baseline}
+    agents_c = {r.agent_id for r in current}
+    if len(agents_b) != 1 or len(agents_c) != 1 or agents_b != agents_c:
         return False
     models_b = {r.model_id for r in baseline}
     models_c = {r.model_id for r in current}
@@ -173,6 +180,8 @@ def assess_model_comparison_validity(
     judge_models = {r.judge_model_id for r in baseline + current}
     runtimes_b = {r.runtime_id for r in baseline}
     runtimes_c = {r.runtime_id for r in current}
+    agents_b = {r.agent_id for r in baseline}
+    agents_c = {r.agent_id for r in current}
     models_b = {r.model_id for r in baseline}
     models_c = {r.model_id for r in current}
 
@@ -210,17 +219,22 @@ def assess_model_comparison_validity(
         or any(not is_captured_axis(v) for v in judge_models)
     ):
         reasons.append("judge_model_id must be present and identical when a judge is used")
+    if any(r.runtime_id and r.agent_id for r in baseline + current):
+        reasons.append("rows cannot set both runtime_id and agent_id")
     if len(runtimes_b) != 1 or len(runtimes_c) != 1 or runtimes_b != runtimes_c:
         reasons.append("runtime_id must match and be constant (hold runtime constant)")
+    if len(agents_b) != 1 or len(agents_c) != 1 or agents_b != agents_c:
+        reasons.append("agent_id must match and be constant (hold agent constant)")
     if len(models_b) != 1 or len(models_c) != 1:
         reasons.append("each file must have exactly one model_id")
     elif models_b == models_c:
         reasons.append("model_id must differ between baseline and current for model comparison")
 
-    # Model-only (all runtime_id None): skip runtime version/hash checks.
-    # Runtime-backed: hold runtime_version and runtime_config_hash constant across both sides.
-    model_only = runtimes_b == {None} and runtimes_c == {None}
-    if not model_only and len(runtimes_b) == 1 and None not in runtimes_b:
+    # Model-only (both runtime_id and agent_id None): skip actor version/hash checks.
+    # Runtime- or agent-backed: hold actor version, config hash, and binding provenance constant.
+    has_runtime = len(runtimes_b) == 1 and runtimes_b == runtimes_c and None not in runtimes_b
+    has_agent = len(agents_b) == 1 and agents_b == agents_c and None not in agents_b
+    if has_runtime or has_agent:
         runtime_versions = {r.runtime_version for r in baseline + current}
         runtime_hashes = {r.runtime_config_hash for r in baseline + current}
         if (
@@ -235,6 +249,21 @@ def assess_model_comparison_validity(
             or any(not is_captured_axis(v) for v in runtime_hashes)
         ):
             reasons.append("runtime_config_hash must be present and identical across all rows")
+        actor_bindings = {
+            r.adapter_metadata.get("actor_binding_sha256") for r in baseline + current
+        }
+        if actor_bindings != {None} and (
+            None in actor_bindings
+            or len(actor_bindings) != 1
+            or any(not is_captured_axis(v) for v in actor_bindings)
+        ):
+            actor_noun = "agent" if has_agent else "runtime"
+            reasons.append(
+                f"actor_binding_sha256 must be present and identical across all {actor_noun} rows",
+            )
+
+    wall_reasons, wall_caveats = configured_wall_budget_validity_reasons(baseline, current)
+    reasons.extend(wall_reasons)
 
     if any(r.interpretation_label != "model_comparison" for r in baseline + current):
         reasons.append(
@@ -275,6 +304,7 @@ def assess_model_comparison_validity(
         caveats.append(
             f"pass@k invalid rows excluded from CIs (baseline={invalid_b}, current={invalid_c})",
         )
+    caveats.extend(wall_caveats)
 
     valid = len(reasons) == 0
     label = "model_comparison" if valid else "diagnostic_only"

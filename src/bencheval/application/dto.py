@@ -156,11 +156,13 @@ class EvidenceSummaryDTO(ViewDTO):
 
 
 class OperationalSummaryDTO(ViewDTO):
-    pass_count: int
-    eligible_count: int
-    invalid_count: int
+    pass_count: int | None = None
+    eligible_count: int | None = None
+    invalid_count: int | None = None
+    pass_unit_label: Literal["items", "all_correct_categories", "whole_slices"] = "items"
+    attempt_conflict_tasks: tuple[str, ...] = ()
     dual_outcome_conflict_count: int
-    total_latency_sec: float
+    total_latency_sec: float | None = None
     phase_timings_sec: dict[str, float] = Field(default_factory=dict)
     pass_hat_k: dict[int, float] = Field(default_factory=dict)
     total_tokens: int = 0

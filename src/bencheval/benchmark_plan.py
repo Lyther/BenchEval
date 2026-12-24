@@ -27,6 +27,7 @@ from bencheval.domain import (
     RunPlan,
     RunPlanInstance,
     RuntimeCatalog,
+    SliceManifest,
     SlicePurpose,
 )
 from bencheval.exceptions import BenchEvalError
@@ -140,14 +141,36 @@ def clear_plan_cache() -> None:
     _slice_lookup_index.cache_clear()
 
 
-def _resolve_slice_yaml(slice_id: str, benchmark_id: str) -> Path:
-    slices_dir = str(default_slices_dir().resolve())
+def _lookup_slice_path(slices_dir: str, slice_id: str, benchmark_id: str) -> Path | None:
     for sid, bid, path_str in _slice_lookup_index(slices_dir):
         if sid == slice_id and bid == benchmark_id:
             return Path(path_str)
+    return None
+
+
+def _resolve_slice_manifest(slice_id: str, benchmark_id: str) -> tuple[Path, SliceManifest]:
+    slices_dir = str(default_slices_dir().resolve())
+    candidate = _lookup_slice_path(slices_dir, slice_id, benchmark_id)
+    if candidate is not None and candidate.is_file():
+        manifest = load_slice_manifest(candidate)
+        if manifest.slice.id == slice_id and manifest.slice.benchmark_id == benchmark_id:
+            return candidate, manifest
+
+    # Refresh the directory index on miss, deleted file, or in-place ID rename.
+    _slice_lookup_index.cache_clear()
+    refreshed = _lookup_slice_path(slices_dir, slice_id, benchmark_id)
+    if refreshed is not None and refreshed.is_file():
+        manifest = load_slice_manifest(refreshed)
+        if manifest.slice.id == slice_id and manifest.slice.benchmark_id == benchmark_id:
+            return refreshed, manifest
+
     raise BenchEvalError(
         f"slice {slice_id!r} not found for benchmark {benchmark_id!r} under {default_slices_dir()}",
     )
+
+
+def _resolve_slice_yaml(slice_id: str, benchmark_id: str) -> Path:
+    return _resolve_slice_manifest(slice_id, benchmark_id)[0]
 
 
 def _instances_source_fingerprint(
@@ -415,8 +438,7 @@ def plan_control_plane(
                 f"model {model_key!r} reaches BFCL through a configured registration; "
                 "such runs are diagnostic only until separately qualified (pass --diagnostic)",
             )
-    slice_path = _resolve_slice_yaml(slice_id, benchmark.id)
-    slice_manifest = load_slice_manifest(slice_path)
+    slice_path, slice_manifest = _resolve_slice_manifest(slice_id, benchmark.id)
     judge_model_id = slice_manifest.slice.judge_model_id
     judge_snapshot = None
     if adapter_id == "hle":
@@ -599,8 +621,7 @@ def dry_run_slice_resolution(
     """Pre-flight slice identity: counts, manifest fingerprint, execution_support."""
     catalog = load_benchmark_catalog()
     benchmark = catalog.by_id_or_alias(benchmark_id)
-    slice_path = _resolve_slice_yaml(slice_id, benchmark.id)
-    slice_manifest = load_slice_manifest(slice_path)
+    slice_path, slice_manifest = _resolve_slice_manifest(slice_id, benchmark.id)
     instance_ids = slice_instance_ids(slice_manifest, slice_path)
     if slice_manifest.slice.instances_source is None:
         fingerprint = _inline_instances_fingerprint(instance_ids)

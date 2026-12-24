@@ -16,6 +16,7 @@ from bencheval.evidence import (
 )
 from bencheval.exceptions import ComparisonError
 from bencheval.provenance_gates import (
+    configured_wall_budget_validity_reasons,
     is_captured_axis,
     is_captured_harness_version,
     is_provisional_benchmark_version,
@@ -315,6 +316,9 @@ def assess_runtime_comparison_validity(
         reasons.append("each file must have exactly one runtime_id")
     elif runtimes_b == runtimes_c:
         reasons.append("runtime_id must differ between baseline and current for runtime comparison")
+    wall_reasons, wall_caveats = configured_wall_budget_validity_reasons(baseline, current)
+    reasons.extend(wall_reasons)
+
     # Diagnostic rows are opt-in evidence from demoted benchmarks; they never
     # qualify a comparison regardless of provenance completeness.
     if any(r.interpretation_label == "diagnostic" for r in baseline + current):
@@ -364,6 +368,7 @@ def assess_runtime_comparison_validity(
     )
     if contamination:
         caveats.append("contaminated_or_legacy")
+    caveats.extend(wall_caveats)
 
     valid = len(reasons) == 0
     if contamination and valid:
@@ -434,18 +439,28 @@ def is_dual_axis_comparison_drift(
     baseline: list[EvidenceRecord],
     current: list[EvidenceRecord],
 ) -> bool:
-    """Both model_id and runtime_id differ between baseline and current files."""
+    """Both model_id and actor (runtime_id/agent_id) differ between baseline and current files."""
     if not baseline or not current:
         return False
-    if not _control_plane_axes_complete(baseline) or not _control_plane_axes_complete(current):
+    all_rows = baseline + current
+    if not all(
+        r.benchmark_id
+        and r.slice_id
+        and r.adapter_id
+        and r.model_id
+        and not (r.runtime_id and r.agent_id)
+        for r in all_rows
+    ):
+        return False
+    if not any(r.runtime_id or r.agent_id for r in all_rows):
         return False
     models_b = {r.model_id for r in baseline}
     models_c = {r.model_id for r in current}
-    runtimes_b = {r.runtime_id for r in baseline}
-    runtimes_c = {r.runtime_id for r in current}
-    if len(models_b) != 1 or len(models_c) != 1 or len(runtimes_b) != 1 or len(runtimes_c) != 1:
+    actors_b = {(r.runtime_id, r.agent_id) for r in baseline}
+    actors_c = {(r.runtime_id, r.agent_id) for r in current}
+    if len(models_b) != 1 or len(models_c) != 1 or len(actors_b) != 1 or len(actors_c) != 1:
         return False
-    return models_b != models_c and runtimes_b != runtimes_c
+    return models_b != models_c and actors_b != actors_c
 
 
 def _fmt_runtime_cost(

@@ -8,8 +8,6 @@ import math
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from bencheval.exceptions import EvidenceValidationError
-
 if TYPE_CHECKING:
     from bencheval.evidence import EvidenceRecord
 
@@ -223,30 +221,17 @@ def aggregate_pass_hat_k(
     aggregate slice or category rows are never treated as repeated attempts of
     a single task.
     """
-    from bencheval.evidence import eligible_for_pass_at_k
     from bencheval.score_summary import (
         PreparedEvidencePopulation,
-        is_non_instance_aggregate_record,
+        prepare_evidence_population,
     )
 
-    if isinstance(prepared, PreparedEvidencePopulation) and prepared.scope_by_config:
-        if prepared.conflicts:
-            raise EvidenceValidationError(
-                "conflicting duplicate attempt records for task(s): "
-                f"{', '.join(prepared.conflicts)}",
-            )
-        eligible = list(prepared.eligible_per_instance_records)
-    else:
-        deduped, conflicts = deduplicate_attempt_records(records, scope_by_config=True)
-        if conflicts:
-            raise EvidenceValidationError(
-                f"conflicting duplicate attempt records for task(s): {', '.join(conflicts)}",
-            )
-        eligible = [
-            r
-            for r in deduped
-            if eligible_for_pass_at_k(r) and not is_non_instance_aggregate_record(r)
-        ]
+    pop = prepare_evidence_population(
+        prepared if isinstance(prepared, PreparedEvidencePopulation) else records,
+        scope_by_config=True,
+        allow_conflicts=False,
+    )
+    eligible = list(pop.eligible_per_instance_records)
     if not eligible:
         return {}
     by_task: dict[tuple[tuple[object, ...], str], tuple[int, int]] = {}

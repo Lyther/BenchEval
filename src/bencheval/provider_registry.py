@@ -85,8 +85,27 @@ def load_provider_profile(path: Path | str) -> ProviderProfile:
         raise BenchEvalError(f"{p.name}: {e}") from e
 
 
+def _dir_yaml_signature(d: Path) -> tuple[tuple[str, int, int], ...]:
+    if not d.is_dir():
+        return ()
+    sig: list[tuple[str, int, int]] = []
+    for entry in sorted(d.iterdir()):
+        if not entry.is_file() or entry.suffix.lower() not in (".yaml", ".yml"):
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        sig.append((entry.name, st.st_mtime_ns, st.st_size))
+    return tuple(sig)
+
+
 @lru_cache(maxsize=4)
-def _load_provider_catalog_cached(dir_path_str: str) -> ProviderCatalog:
+def _load_provider_catalog_cached(
+    dir_path_str: str,
+    entries_sig: tuple[tuple[str, int, int], ...],
+) -> ProviderCatalog:
+    del entries_sig
     d = Path(dir_path_str)
     if not d.is_dir():
         raise BenchEvalError(f"provider profiles directory not found: {d}")
@@ -111,8 +130,8 @@ def clear_provider_catalog_cache() -> None:
 
 
 def load_provider_catalog(dir_path: Path | str | None = None) -> ProviderCatalog:
-    d = Path(dir_path) if dir_path is not None else default_providers_dir()
-    return _load_provider_catalog_cached(str(d.resolve()))
+    d = (Path(dir_path) if dir_path is not None else default_providers_dir()).resolve()
+    return _load_provider_catalog_cached(str(d), _dir_yaml_signature(d))
 
 
 def _normalize_openai_base_url(raw: str, *, env_name: str) -> str:
